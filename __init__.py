@@ -474,7 +474,7 @@ def inject_menu_files(web_content, context):
         web_content.head += f'<script src="{web_assets_root}/delete_deck_dialog.js"></script>'
         if not is_shima:
             web_content.head += f'<script src="{versioned_web_asset("Particles.js")}"></script>'
-            web_content.head += f'<script src="{web_assets_root}/heatmap.js"></script>'
+            web_content.head += f'<script src="{versioned_web_asset("heatmap.js")}"></script>'
             web_content.head += f'<script src="{web_assets_root}/notifications.js"></script>'
         web_content.head += mac_titlebar.inset_css("deck_browser")
 
