@@ -1,13 +1,19 @@
 /* Particles — adapted from Bencho (MIT), https://bencho.dev/licence.
    Original source and explanatory comments: vendor/bencho/Particles.tsx.
-   Each existing day symbol is one particle. Its shape, fill and calendar
-   hitbox stay intact; only the symbol moves and springs home. */
+   Each day symbol is one particle. The heatmap's symbol layer draws the
+   symbols on one canvas and knows their home positions; this module only
+   springs their offsets and asks the layer to repaint. The calendar cells,
+   their hitboxes and tooltips never move, and no element gets a GPU layer. */
 (function () {
     'use strict';
     const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
     class Particles {
-        constructor(grid) {
+        /* layer: { element, homes() -> [{x, y}], move(index, dx, dy), paint() }
+           Positions are relative to layer.element. */
+        constructor(layer) {
+            const grid = layer.element;
+            this.layer = layer;
             this.grid = grid;
             this.dots = [];
             this.hand = null;
@@ -60,7 +66,6 @@
             });
             listen(this.motion, 'change', () => {
                 this.reset();
-                grid.classList.toggle('ptc', !this.motion.matches);
                 if (!this.motion.matches) this.refresh();
             });
             this.resize = new ResizeObserver(() => this.refresh());
@@ -94,22 +99,19 @@
         }
 
         sample() {
-            const rect = this.grid.getBoundingClientRect();
-            if (!rect.width || !rect.height || this.destroyed || this.motion.matches) return;
+            if (this.destroyed || this.motion.matches) return;
+            // The layer derives every home from the grid geometry: no
+            // per-cell layout reads, even on each resize frame.
+            const homes = this.layer.homes();
+            if (!homes.length) return;
             this.reset();
-            this.dots = Array.from(this.grid.querySelectorAll('.heatmap-day-cell:not(.empty)')).map(cell => {
-                const r = cell.getBoundingClientRect();
-                const hx = r.left - rect.left + r.width / 2;
-                const hy = r.top - rect.top + r.height / 2;
-                return { hx, hy, x: hx, y: hy, vx: 0, vy: 0, lastTransform: '', symbol: cell.querySelector('.day-shape') };
-            }).filter(d => d.symbol);
+            this.dots = homes.map(({ x, y }, index) => ({ index, hx: x, hy: y, x, y, vx: 0, vy: 0 }));
             this.buckets.clear();
             for (const d of this.dots) {
                 const key = `${Math.floor(d.hx / 64)},${Math.floor(d.hy / 64)}`;
                 if (!this.buckets.has(key)) this.buckets.set(key, []);
                 this.buckets.get(key).push(d);
             }
-            this.grid.classList.add('ptc');
         }
 
         nearby(p, radius) {
@@ -129,23 +131,9 @@
         }
 
         draw() {
-            for (const d of this.dirty) {
-                const dx = d.x - d.hx, dy = d.y - d.hy;
-                if (!dx && !dy && !d.vx && !d.vy) {
-                    if (d.lastTransform) d.symbol.style.removeProperty('transform');
-                    d.symbol.style.removeProperty('will-change');
-                    d.lastTransform = '';
-                    continue;
-                }
-                // Translate the cached masked symbol; rotating/stretching it
-                // every frame makes WebEngine rasterize the SVG mask again.
-                const transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
-                if (transform !== d.lastTransform) {
-                    if (!d.lastTransform) d.symbol.style.willChange = 'transform';
-                    d.symbol.style.transform = transform;
-                    d.lastTransform = transform;
-                }
-            }
+            if (!this.dirty.size) return;
+            for (const d of this.dirty) this.layer.move(d.index, d.x - d.hx, d.y - d.hy);
+            this.layer.paint();
             this.dirty.clear();
         }
 
@@ -203,14 +191,15 @@
         reset() {
             cancelAnimationFrame(this.raf);
             this.raf = 0;
+            let moved = false;
             for (const d of this.dots) {
+                if (d.x !== d.hx || d.y !== d.hy) moved = true;
                 d.x = d.hx; d.y = d.hy; d.vx = d.vy = 0;
-                if (d.lastTransform) d.symbol.style.removeProperty('transform');
-                d.symbol.style.removeProperty('will-change');
-                d.lastTransform = '';
+                this.layer.move(d.index, 0, 0);
             }
             this.active.clear();
             this.dirty.clear();
+            if (moved) this.layer.paint();
         }
 
         destroy() {
@@ -221,7 +210,6 @@
             this.intersection.disconnect();
             this.removal.disconnect();
             this.events.forEach(remove => remove());
-            this.grid.classList.remove('ptc');
         }
     }
     window.OnigiriParticles = { Particles };

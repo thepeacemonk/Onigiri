@@ -8100,6 +8100,8 @@
 
     if (stage.__heatmapContainer && stage.__heatmapStructKey === structKey) {
       heatmapPaintCosmetics(stage.__heatmapContainer, vals, isDark);
+      // Day symbols are drawn on a canvas: repaint them from the new variables.
+      window.OnigiriHeatmap.refresh(stage.__heatmapContainer);
       if (stage.__heatmapContainer.__particles) stage.__heatmapContainer.__particles.refresh();
       return;
     }

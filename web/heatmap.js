@@ -269,15 +269,8 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             cell.dataset.level = level;
         }
 
-        const shapeDiv = document.createElement('div');
-        shapeDiv.className = 'day-shape';
-        // The mask image itself lives in the --heatmap-shape-mask custom
-        // property on the container (see setShapeMaskVariable). Setting the
-        // data: URI inline on every cell made Chromium track one image
-        // resource per day cell, so each deck browser render piled up hundreds
-        // more of them and the whole webview got slower the longer Anki ran.
-        cell.appendChild(shapeDiv);
-
+        // The cell is an empty box: its symbol is drawn by the grid's shared
+        // canvas (see createSymbolLayer), not by a masked child element.
         cell.setAttribute('data-tooltip', tooltipText);
 
         // Match Review Heatmap's behavior: only days backed by cards are
@@ -311,6 +304,296 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             event.preventDefault();
             openDateInBrowser(cell.dataset.dateKey);
         });
+    }
+
+    // --- FLAT VIEW SYMBOLS ---
+    // Year, Month and Week cells stay plain boxes for layout, tooltips, focus
+    // and clicks. Their symbols are drawn together on one canvas laid over
+    // those empty boxes (it ignores the pointer).
+    // A CSS mask on each cell (~365 in the Year view) made Chromium rebuild
+    // that many effect layers for any repaint anywhere on the page, which
+    // slowed every hover and animation in the deck browser.
+    const SYMBOL_BLEED = 16; // room around the cells for hover growth, glow and particles
+    const HOVER_SCALE = 1.14;
+    const PRESS_SCALE = 0.92;
+    const SCALE_MS = 120;
+    const GLOW_MS = 3000;
+    // heatmap.css only ever made today glow inside these two widgets.
+    const GLOW_HOSTS = new Set(['onigiri-heatmap-container', 'onigiri-profile-heatmap-container']);
+    const symbolImages = new Map();
+
+    function loadSymbolImage(url) {
+        if (symbolImages.has(url)) return symbolImages.get(url);
+        const loaded = new Promise((resolve) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => resolve(null);
+            image.src = url;
+        });
+        if (symbolImages.size >= 24) symbolImages.delete(symbolImages.keys().next().value);
+        symbolImages.set(url, loaded);
+        return loaded;
+    }
+
+    // `url("…")` as written in --heatmap-shape-mask, by this file or Settings.
+    function cssUrl(value) {
+        const match = /^url\(\s*(['"]?)(.*)\1\s*\)$/s.exec(String(value || '').trim());
+        return match ? match[2] : '';
+    }
+
+    const easeOutQuart = t => 1 - (1 - t) ** 4;
+    const easeInOut = t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+
+    function createSymbolLayer(container, cells, flow) {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'heatmap-symbols';
+        canvas.setAttribute('aria-hidden', 'true');
+        // Last child, so the year view's :nth-child tooltip rules still count
+        // only day cells.
+        cells.appendChild(canvas);
+        const ctx = canvas.getContext('2d');
+
+        const slots = Array.from(cells.children).filter(el => el.classList.contains('heatmap-day-cell'));
+        const days = [];
+        slots.forEach((cell, slot) => {
+            if (cell.classList.contains('empty')) return;
+            const future = cell.classList.contains('future-day');
+            days.push({
+                cell, slot, future,
+                level: Number(future ? cell.dataset.dueLevel : cell.dataset.level) || 0,
+                today: cell.classList.contains('today'),
+                browsable: cell.classList.contains('browsable'),
+                dx: 0, dy: 0,
+                from: 1, target: 1, since: 0
+            });
+        });
+        const byCell = new Map(days.map(day => [day.cell, day]));
+        const columns = flow === 'column' ? Math.ceil(slots.length / 7) : 7;
+        const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        // Particles own the symbols' motion and replace the hover effects.
+        const particles = () => container.dataset.particlesAnimation === 'true';
+
+        let frame = 0;
+        let palette = null;
+        let imageUrl = null;
+        let image = null;
+        let imageReady = true;
+        const sprites = new Map();
+        let hovered = null, pressed = null, focused = null, glowSince = null;
+
+        // Every cell is the same square on a uniform grid, so one width read
+        // places all of them: no per-cell layout reads.
+        function measure() {
+            const width = cells.clientWidth, height = cells.clientHeight;
+            if (!(width > 0 && height > 0) || !palette) return null;
+            const size = (width - palette.gap * (columns - 1)) / columns;
+            return size > 0 ? { width, height, size, pitch: size + palette.gap } : null;
+        }
+
+        function center(day, geometry) {
+            const col = flow === 'column' ? Math.floor(day.slot / 7) : day.slot % 7;
+            const row = flow === 'column' ? day.slot % 7 : Math.floor(day.slot / 7);
+            return {
+                x: col * geometry.pitch + geometry.size / 2,
+                y: row * geometry.pitch + geometry.size / 2
+            };
+        }
+
+        function scaleOf(day, now) {
+            if (motion.matches) return day.target;
+            const progress = Math.min(1, (now - day.since) / SCALE_MS);
+            return day.from + (day.target - day.from) * easeOutQuart(progress);
+        }
+
+        function glowOf(now) {
+            if (glowSince === null || motion.matches) return 0;
+            const progress = (now - glowSince) / GLOW_MS;
+            if (progress >= 1) return 0;
+            // glow keyframes: rise to 50%, fall back by 100%, ease-in-out.
+            return progress < 0.5 ? easeInOut(progress * 2) : 1 - easeInOut((progress - 0.5) * 2);
+        }
+
+        // Tinted copy of the shape, cached per colour and pixel size.
+        function sprite(color, px) {
+            const key = `${color}|${px}`;
+            let tinted = sprites.get(key);
+            if (tinted) return tinted;
+            tinted = document.createElement('canvas');
+            tinted.width = tinted.height = px;
+            const g = tinted.getContext('2d');
+            const naturalWidth = image.naturalWidth || 1, naturalHeight = image.naturalHeight || 1;
+            const fit = px / Math.max(naturalWidth, naturalHeight);
+            const w = naturalWidth * fit, h = naturalHeight * fit;
+            // Same as mask-size: contain, centred; the shape's alpha is the mask.
+            g.drawImage(image, (px - w) / 2, (px - h) / 2, w, h);
+            g.globalCompositeOperation = 'source-in';
+            g.fillStyle = color;
+            g.fillRect(0, 0, px, px);
+            sprites.set(key, tinted);
+            return tinted;
+        }
+
+        function paint(now = performance.now()) {
+            frame = 0;
+            if (!ctx || !canvas.isConnected) return;
+            const geometry = measure();
+            if (!geometry) return;
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            const width = geometry.width + SYMBOL_BLEED * 2;
+            const height = geometry.height + SYMBOL_BLEED * 2;
+            const backingWidth = Math.max(1, Math.round(width * dpr));
+            const backingHeight = Math.max(1, Math.round(height * dpr));
+            if (canvas.width !== backingWidth) canvas.width = backingWidth;
+            if (canvas.height !== backingHeight) canvas.height = backingHeight;
+            ctx.setTransform(backingWidth / width, 0, 0, backingHeight / height, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            // A shape that is still loading would otherwise flash as squares.
+            if (!imageReady) return;
+
+            const px = Math.max(1, Math.ceil(geometry.size * dpr * HOVER_SCALE));
+            const glow = glowOf(now);
+            let animating = glow > 0;
+            for (const day of days) {
+                const color = (day.future ? palette.due : palette.reviews)[day.level];
+                const scale = scaleOf(day, now);
+                if (scale !== day.target) animating = true;
+                const { x, y } = center(day, geometry);
+                const side = geometry.size * scale;
+                const left = SYMBOL_BLEED + x + day.dx - side / 2;
+                const top = SYMBOL_BLEED + y + day.dy - side / 2;
+                const symbol = image ? sprite(color, px) : null;
+                const draw = () => {
+                    if (symbol) {
+                        ctx.drawImage(symbol, left, top, side, side);
+                    } else {
+                        ctx.fillStyle = color;
+                        ctx.fillRect(left, top, side, side);
+                    }
+                };
+                if (day.today && glow > 0) {
+                    // drop-shadow(2px→6px) drop-shadow(4px→12px) of currentColor.
+                    // shadowBlur ignores the transform, so scale it by hand.
+                    ctx.save();
+                    ctx.shadowColor = palette.glow;
+                    for (const blur of [2 + 4 * glow, 4 + 8 * glow]) {
+                        ctx.shadowBlur = blur * dpr;
+                        draw();
+                    }
+                    ctx.restore();
+                }
+                draw();
+            }
+            if (animating) schedule();
+        }
+
+        function schedule() {
+            if (!frame) frame = requestAnimationFrame(paint);
+        }
+
+        function retarget() {
+            const now = performance.now();
+            const still = particles();
+            for (const day of days) {
+                let target = 1;
+                if (!still && day.browsable) {
+                    if (day === pressed) target = PRESS_SCALE;
+                    else if (day === hovered || day === focused) target = HOVER_SCALE;
+                }
+                if (target === day.target) continue;
+                day.from = scaleOf(day, now);
+                day.target = target;
+                day.since = now;
+            }
+            schedule();
+        }
+
+        // Re-reads colours, gap and shape from CSS: the live menu and the
+        // Settings preview both publish them as variables on the widget.
+        function refresh() {
+            const style = window.getComputedStyle(cells);
+            const read = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
+            const ramp = prefix => Array.from({ length: 9 }, (_, level) =>
+                read(prefix + level, level === 0 ? '#b0b0b0' : '#0077c8'));
+            palette = {
+                reviews: ramp('--heatmap-level-'),
+                due: ramp('--heatmap-future-'),
+                glow: style.color,
+                gap: parseFloat(style.columnGap) || 0
+            };
+            sprites.clear();
+            const url = cssUrl(style.getPropertyValue('--heatmap-shape-mask'));
+            if (url !== imageUrl) {
+                imageUrl = url;
+                image = null;
+                imageReady = !url;
+                if (url) {
+                    loadSymbolImage(url).then((loaded) => {
+                        if (url !== imageUrl) return;
+                        // A shape that fails to load falls back to squares.
+                        image = loaded;
+                        imageReady = true;
+                        sprites.clear();
+                        schedule();
+                    });
+                }
+            }
+            schedule();
+        }
+
+        const dayAt = target => byCell.get(target && target.closest && target.closest('.heatmap-day-cell'));
+        cells.addEventListener('pointerover', (event) => {
+            hovered = dayAt(event.target) || null;
+            retarget();
+        });
+        cells.addEventListener('pointerleave', () => {
+            hovered = null;
+            pressed = null;
+            retarget();
+        });
+        cells.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            pressed = dayAt(event.target) || null;
+            retarget();
+        });
+        const release = () => {
+            pressed = null;
+            retarget();
+        };
+        cells.addEventListener('pointerup', release);
+        cells.addEventListener('pointercancel', release);
+        cells.addEventListener('focusin', (event) => {
+            const day = dayAt(event.target);
+            focused = day && day.cell.matches(':focus-visible') ? day : null;
+            retarget();
+        });
+        cells.addEventListener('focusout', () => {
+            focused = null;
+            retarget();
+        });
+
+        return {
+            element: cells,
+            refresh,
+            paint: () => paint(),
+            glow(on) {
+                if (!GLOW_HOSTS.has(container.id) || particles()) return;
+                glowSince = on ? performance.now() : null;
+                schedule();
+            },
+            // Particle homes, in the same order as move()'s indexes and
+            // relative to `element`.
+            homes() {
+                const geometry = measure();
+                return geometry ? days.map(day => center(day, geometry)) : [];
+            },
+            move(index, dx, dy) {
+                const day = days[index];
+                if (day) {
+                    day.dx = dx;
+                    day.dy = dy;
+                }
+            }
+        };
     }
 
     const squareFootprint = [[[0, 0], [1, 0], [1, 1], [0, 1]]];
@@ -828,7 +1111,8 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         if (!url && config.heatmapSvgContent) {
             url = `data:image/svg+xml,${encodeURIComponent(config.heatmapSvgContent)}`;
         }
-        // One mask resource for the whole grid instead of one per day cell.
+        // One shape for the whole grid. The flat views' canvas and Terrain read
+        // it back from this variable, which Settings also edits live.
         if (url) {
             container.style.setProperty('--heatmap-shape-mask', `url("${url.replace(/"/g, '%22')}")`);
         } else {
@@ -973,10 +1257,18 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             } else {
                 drawTerrainView(gridContainer, preparedData, config, state.targetDate.getFullYear(), shapeUrl);
             }
+            container.__heatmapSymbols = null;
             if (!gridContainer.refreshTerrain) {
                 bindCellInteractions(gridContainer);
+                const cells = gridContainer.querySelector('.heatmap-cells, .month-cells-grid, .week-cells-grid');
+                const symbols = createSymbolLayer(container, cells, state.view === 'year' ? 'column' : 'row');
+                container.__heatmapSymbols = symbols;
+                symbols.refresh();
+                // A redraw under the pointer (view or year buttons) restarts
+                // the glow, as the old CSS animation did on the new cell.
+                if (container.matches(':hover')) symbols.glow(true);
                 if (config.heatmapParticlesAnimation && window.OnigiriParticles) {
-                    container.__particles = new window.OnigiriParticles.Particles(gridContainer);
+                    container.__particles = new window.OnigiriParticles.Particles(symbols);
                 }
             }
             // Set the final width before painting. Scale from the previous
@@ -1009,7 +1301,10 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 updateFilterPill(container);
                 const grid = container.querySelector('.heatmap-grid');
                 if (grid?.refreshTerrain) grid.refreshTerrain();
-                else if (grid) fitGridToContainer(container, grid);
+                else if (grid) {
+                    fitGridToContainer(container, grid);
+                    container.__heatmapSymbols?.refresh();
+                }
             };
             requestAnimationFrame(reflow);
 
@@ -1080,6 +1375,10 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 if (document.fonts && document.fonts.ready) {
                     document.fonts.ready.then(reflow).catch(() => { });
                 }
+                // Today's glow while the pointer is over the widget. The
+                // container outlives redraws, so it forwards to the current layer.
+                container.addEventListener('pointerenter', () => container.__heatmapSymbols?.glow(true));
+                container.addEventListener('pointerleave', () => container.__heatmapSymbols?.glow(false));
                 // The nav-scoped handler above can't see clicks that land
                 // elsewhere on the page, so close the year dropdown from here.
                 document.addEventListener('click', (e) => {
@@ -1093,6 +1392,20 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         }
 
         draw();
+    };
+
+    // Settings recolours an existing preview, or swaps its shape, by editing
+    // CSS variables only. Canvas views read those once, so they repaint here.
+    exports.refresh = function (containerTarget) {
+        const container = typeof containerTarget === 'string'
+            ? document.getElementById(containerTarget)
+            : containerTarget;
+        if (!container) return;
+        const grid = container.querySelector('.heatmap-grid');
+        if (grid?.refreshTerrain) {
+            grid.refreshTerrain(cssUrl(window.getComputedStyle(container).getPropertyValue('--heatmap-shape-mask')));
+        }
+        container.__heatmapSymbols?.refresh();
     };
 
     // --- AUTO-RENDERER ---
