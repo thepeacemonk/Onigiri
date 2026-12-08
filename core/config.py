@@ -1280,6 +1280,13 @@ def get_config_id():
         config_id = mw.addonManager.addonFromModule(__name__)
     return config_id
 
+def _settings_profile_name() -> str:
+    """Profile whose settings file is current: "default" until a collection is open."""
+    if mw.col and mw.pm and mw.pm.name:
+        return mw.pm.name
+    return "default"
+
+
 def _get_settings_path() -> str:
     """Get the path to the profile-specific settings file."""
     try:
@@ -1287,14 +1294,7 @@ def _get_settings_path() -> str:
         current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         user_files = os.path.join(current_dir, 'user_files')
         os.makedirs(user_files, exist_ok=True)
-        
-        # Determine profile name
-        if mw.col and mw.pm and mw.pm.name:
-            profile_name = mw.pm.name
-        else:
-            profile_name = "default"
-            
-        return os.path.join(user_files, f'settings_{profile_name}.json')
+        return os.path.join(user_files, f'settings_{_settings_profile_name()}.json')
     except Exception as e:
         print(f"Error determining settings path: {e}")
         return ""
@@ -1305,15 +1305,20 @@ def _get_settings_path() -> str:
 # changes on disk (or write_config()/invalidate_config_cache() clears it).
 _CONFIG_CACHE = None
 _CONFIG_CACHE_KEY = None
+# Profile the cache was built for. The TTL shortcut must not outlive a profile
+# open: startup reads the "default" profile before the collection loads, and
+# the first deck-browser render follows within the TTL.
+_CONFIG_CACHE_PROFILE = None
 _CONFIG_STAT_CHECKED_AT = 0.0
 _CONFIG_STAT_TTL = 0.25
 
 
 def invalidate_config_cache():
     """Drops the memoised config so the next read rebuilds it from disk."""
-    global _CONFIG_CACHE, _CONFIG_CACHE_KEY, _CONFIG_STAT_CHECKED_AT
+    global _CONFIG_CACHE, _CONFIG_CACHE_KEY, _CONFIG_CACHE_PROFILE, _CONFIG_STAT_CHECKED_AT
     _CONFIG_CACHE = None
     _CONFIG_CACHE_KEY = None
+    _CONFIG_CACHE_PROFILE = None
     _CONFIG_STAT_CHECKED_AT = 0.0
 
 
@@ -1329,15 +1334,21 @@ def _config_cache_key():
 
 def _cached_config():
     """The shared, merged config. Never hand this out to a caller that mutates."""
-    global _CONFIG_CACHE, _CONFIG_CACHE_KEY, _CONFIG_STAT_CHECKED_AT
+    global _CONFIG_CACHE, _CONFIG_CACHE_KEY, _CONFIG_CACHE_PROFILE, _CONFIG_STAT_CHECKED_AT
     now = time.monotonic()
-    if _CONFIG_CACHE is not None and (now - _CONFIG_STAT_CHECKED_AT) < _CONFIG_STAT_TTL:
+    profile = _settings_profile_name()
+    if (
+        _CONFIG_CACHE is not None
+        and profile == _CONFIG_CACHE_PROFILE
+        and (now - _CONFIG_STAT_CHECKED_AT) < _CONFIG_STAT_TTL
+    ):
         return _CONFIG_CACHE
     key = _config_cache_key()
     _CONFIG_STAT_CHECKED_AT = now
     if _CONFIG_CACHE is None or key != _CONFIG_CACHE_KEY:
         _CONFIG_CACHE = _build_config()
         _CONFIG_CACHE_KEY = key
+    _CONFIG_CACHE_PROFILE = profile
     return _CONFIG_CACHE
 
 

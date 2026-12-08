@@ -48,8 +48,10 @@ class PerformanceOptimizationsTests(unittest.TestCase):
                 "time": fake_time,
                 "_CONFIG_CACHE": None,
                 "_CONFIG_CACHE_KEY": None,
+                "_CONFIG_CACHE_PROFILE": None,
                 "_CONFIG_STAT_CHECKED_AT": 0.0,
                 "_CONFIG_STAT_TTL": 0.25,
+                "_settings_profile_name": lambda: "Axel",
                 "_config_cache_key": fake_cache_key,
                 "_build_config": fake_build,
             },
@@ -78,6 +80,32 @@ class PerformanceOptimizationsTests(unittest.TestCase):
         ns["_cached_config"]()
         self.assertEqual(len(stat_calls), 3)
         self.assertEqual(len(build_calls), 2)
+
+    def test_config_cache_rebuilds_when_profile_opens_within_ttl(self):
+        # Startup reads defaults before the collection loads; the first render
+        # right after the profile opens must see that profile's settings.
+        profile = ["default"]
+        now_val = [100.0]
+        ns = _load_functions(
+            "core/config.py",
+            {"_cached_config", "invalidate_config_cache"},
+            {
+                "time": SimpleNamespace(monotonic=lambda: now_val[0]),
+                "_CONFIG_CACHE": None,
+                "_CONFIG_CACHE_KEY": None,
+                "_CONFIG_CACHE_PROFILE": None,
+                "_CONFIG_STAT_CHECKED_AT": 0.0,
+                "_CONFIG_STAT_TTL": 0.25,
+                "_settings_profile_name": lambda: profile[0],
+                "_config_cache_key": lambda: (f"settings_{profile[0]}.json", 1, 10),
+                "_build_config": lambda: {"userName": "USER" if profile[0] == "default" else "Axel"},
+            },
+        )
+
+        self.assertEqual(ns["_cached_config"]()["userName"], "USER")
+        profile[0] = "Axel"
+        now_val[0] += 0.001
+        self.assertEqual(ns["_cached_config"]()["userName"], "Axel")
 
     def test_read_cached_text_file_caches_until_mtime_changes(self):
         ns = _load_functions(
