@@ -65,12 +65,7 @@
         if (window.OnigiriEngine && typeof OnigiriEngine.preloadMaskIcons === 'function') {
             OnigiriEngine.preloadMaskIcons(urls);
         }
-        return urls.map(function (url) {
-            var img = new Image();
-            img.decoding = 'async';
-            img.src = url;
-            return img;
-        });
+        return [];
     }
 
     // Shared light/dark tokens for Onigiri dialogs. They read the Onigiri palette
@@ -181,43 +176,8 @@
         document.head.appendChild(style);
     }
 
-    function warmDialogSurface() {
-        if (document.getElementById('onigiri-create-deck-warmup')) return;
-        var warmup = document.createElement('div');
-        warmup.id = 'onigiri-create-deck-warmup';
-        warmup.setAttribute('aria-hidden', 'true');
-        warmup.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:540px;height:520px;visibility:hidden;pointer-events:none;contain:layout paint style;overflow:hidden;';
-
-        var modal = document.createElement('div');
-        modal.className = 'onigiri-create-deck-modal';
-        var search = document.createElement('input');
-        search.className = 'onigiri-create-deck-search';
-        var list = document.createElement('div');
-        list.className = 'onigiri-create-deck-list';
-        var row = document.createElement('div');
-        row.className = 'onigiri-create-deck-row is-selected';
-        list.appendChild(row);
-        var footer = document.createElement('div');
-        footer.className = 'onigiri-create-deck-footer';
-        var secondary = document.createElement('span');
-        secondary.className = 'onigiri-create-deck-btn onigiri-create-deck-btn-secondary';
-        secondary.textContent = 'Cancel';
-        var primary = document.createElement('span');
-        primary.className = 'onigiri-create-deck-btn onigiri-create-deck-btn-primary';
-        primary.textContent = 'Create';
-        footer.appendChild(secondary);
-        footer.appendChild(primary);
-        modal.appendChild(search);
-        modal.appendChild(list);
-        modal.appendChild(footer);
-        warmup.appendChild(modal);
-        (document.body || document.documentElement).appendChild(warmup);
-        warmup.getBoundingClientRect();
-    }
-
     ensureStyles();
-    state.preloadedIcons = preloadCommonIcons();
-    warmDialogSurface();
+    preloadCommonIcons();
 
     function close(skipUiClose) {
         var backdrop = document.getElementById('onigiri-create-deck-backdrop');

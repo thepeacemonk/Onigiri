@@ -15,89 +15,130 @@ def build_dashboard_data(
     period: str = "30d",
     custom_start_ms: int = 0,
     custom_end_ms: int = 0,
+    *,
+    compact: bool = False,
 ) -> dict:
-    """Build the complete dashboard data dict matching window.__STUDYLYTICS__.
+    """Build the dashboard data dict matching window.__STUDYLYTICS__.
 
     Args:
         col: Anki collection object (mw.col)
         period: One of "1d", "7d", "30d", "90d", "12m", "all", "custom"
         custom_start_ms: Start epoch ms (only used when period="custom")
         custom_end_ms: End epoch ms (only used when period="custom")
+        compact: When True (used by Kome's inline advanced-stats panel), skips
+            fields Kome does not render (contributionHeatmap, student, cohort,
+            tag children) to minimize SQL work and JSON payload size.
 
     Returns:
-        Dict matching the exact shape expected by the dashboard JS.
+        Dict matching the shape expected by the dashboard JS.
     """
     db = col.db
     offset_s = analyzer.get_rollover_offset(col)
     start_ms, end_ms = analyzer.get_time_range(period, custom_start_ms, custom_end_ms)
 
-    # --- Contribution heatmap: always fetch 1 year for the calendar view ---
-    now_ms = int(__import__('time').time() * 1000)
-    contrib_start = now_ms - 365 * 86_400_000
-    contrib_raw = analyzer.get_contribution_heatmap(db, contrib_start, now_ms, offset_s)
-    contribution_heatmap = _build_contribution_heatmap(contrib_raw, contrib_start, now_ms)
+    # --- Contribution heatmap (only needed in legacy standalone view) ---
+    contribution_heatmap = None
+    if not compact:
+        now_ms = int(__import__('time').time() * 1000)
+        contrib_start = now_ms - 365 * 86_400_000
+        contrib_raw = analyzer.get_contribution_heatmap(db, contrib_start, now_ms, offset_s)
+        contribution_heatmap = _build_contribution_heatmap(contrib_raw, contrib_start, now_ms)
 
-    # --- Raw data extraction ---
-    reviews = analyzer.get_reviews(db, start_ms, end_ms)
-    all_review_days = analyzer.get_all_review_days(db, start_ms, end_ms, offset_s)
-    daily_stats = analyzer.get_daily_review_stats(db, start_ms, end_ms, offset_s)
-    hourly_data = analyzer.get_reviews_by_hour(db, start_ms, end_ms)
-    heatmap_raw = analyzer.get_heatmap_data(db, start_ms, end_ms)
+    # --- Aggregated data extraction (zero full revlog row fetches) ---
+    summary = analyzer.get_review_summary(db, start_ms, end_ms)
+    daily_rollup = analyzer.get_daily_rollup(db, start_ms, end_ms, offset_s)
+    daily_stats = [(r[0], r[1], r[3]) for r in daily_rollup]
+    all_review_days = [r[0] for r in daily_rollup]
+
+    # Derive weekly_data and velocity_data from the single daily rollup
+    weekly_map: dict[int, list[int]] = {}
+    velocity_map: dict[int, int] = {}
+    for day_epoch, cnt, correct, total_time, new_cnt in daily_rollup:
+        week = day_epoch // 86400 // 7
+        bucket = weekly_map.get(week)
+        if bucket is None:
+            weekly_map[week] = [cnt, correct, total_time, 1]
+        else:
+            bucket[0] += cnt
+            bucket[1] += correct
+            bucket[2] += total_time
+            bucket[3] += 1
+        if new_cnt:
+            velocity_map[week] = velocity_map.get(week, 0) + new_cnt
+    weekly_data = [
+        (w, vals[0], vals[1], vals[2], vals[3])
+        for w, vals in sorted(weekly_map.items())
+    ]
+    velocity_data = sorted(velocity_map.items())
+
+    dow_hour_rollup = analyzer.get_dow_hour_rollup(db, start_ms, end_ms)
+    heatmap_raw = [(r[0], r[1], r[2]) for r in dow_hour_rollup]
+    hourly_map: dict[int, list[int]] = {}
+    for _dow, hour, cnt, correct, total_time in dow_hour_rollup:
+        h_bucket = hourly_map.get(hour)
+        if h_bucket is None:
+            hourly_map[hour] = [cnt, correct, total_time]
+        else:
+            h_bucket[0] += cnt
+            h_bucket[1] += correct
+            h_bucket[2] += total_time
+    hourly_data = [
+        (hour, vals[0], vals[1], vals[2])
+        for hour, vals in sorted(hourly_map.items())
+    ]
+
     retention_by_ivl = analyzer.get_retention_by_interval(db, start_ms, end_ms)
-    review_timestamps = analyzer.get_review_timestamps(db, start_ms, end_ms)
-    lapses_by_deck = analyzer.get_lapses_by_deck(db, start_ms, end_ms)
-    velocity_data = analyzer.get_learning_velocity(db, start_ms, end_ms, offset_s)
-    topic_raw = analyzer.get_topic_performance(db, start_ms, end_ms)
+    session_durations = analyzer.get_session_durations(db, start_ms, end_ms)
+    deck_rollup = analyzer.get_deck_performance_and_lapses(db, start_ms, end_ms)
+    topic_raw = [(r[0], r[1], r[2], r[3]) for r in deck_rollup]
+    lapses_by_deck = sorted(
+        ((r[0], r[4]) for r in deck_rollup if r[4]),
+        key=lambda item: item[1],
+        reverse=True,
+    )
     tag_raw = analyzer.get_tag_performance(db, start_ms, end_ms)
-    weekly_data = analyzer.get_weekly_metrics(db, start_ms, end_ms, offset_s)
     mature_stats = analyzer.get_mature_card_stats(db)
     deck_names = analyzer.get_deck_names(col)
-    mature_correct, mature_total = analyzer.get_mature_retention(db, start_ms, end_ms)
 
     # --- Computed metrics ---
-    # Day values from rollover-aware queries are epoch seconds at start-of-day
     start_day = all_review_days[0] if all_review_days else (start_ms // 1000)
     end_day = all_review_days[-1] if all_review_days else (end_ms // 1000)
 
-    retention = metrics.compute_retention(reviews)
+    retention = metrics.compute_retention_from_summary(summary)
     consistency = metrics.compute_consistency(all_review_days, start_day, end_day)
-    efficiency = metrics.compute_efficiency(reviews)
+    efficiency = metrics.compute_efficiency_from_summary(summary)
     usage_trends = metrics.compute_usage_trends(daily_stats, start_ms, end_ms, period)
     time_of_day = metrics.compute_time_of_day(hourly_data)
-    sessions = metrics.compute_sessions(review_timestamps)
+    sessions = metrics.compute_sessions_from_durations(
+        session_durations, summary["utc_days"]
+    )
     heatmap = metrics.compute_heatmap(heatmap_raw)
     ret_by_interval = metrics.compute_retention_by_interval(retention_by_ivl)
-    lapse_analysis = metrics.compute_lapse_analysis(reviews, lapses_by_deck, deck_names)
-    mature_card_stats = metrics.compute_mature_retention(mature_correct, mature_total, mature_stats)
-    learning_velocity = metrics.compute_learning_velocity(velocity_data, reviews, start_ms, end_ms)
+    lapse_analysis = metrics.compute_lapse_analysis_from_total(
+        summary["total"], lapses_by_deck, deck_names
+    )
+    mature_card_stats = metrics.compute_mature_retention(
+        summary["mature_correct"], summary["mature_total"], mature_stats
+    )
+    learning_velocity = metrics.compute_learning_velocity_from_summary(
+        velocity_data, summary, start_ms, end_ms
+    )
     topics = metrics.compute_topic_performance(topic_raw, deck_names)
-    tags = metrics.compute_tag_performance(tag_raw)
+    tags = metrics.compute_tag_performance(tag_raw, include_children=not compact)
     metrics_over_time = metrics.compute_metrics_over_time(weekly_data)
 
-    # --- Student info ---
-    student = _build_student_info(col, all_review_days)
-
-    # --- Activity summary ---
     activity = {
         "daysActive": consistency["daysActive"],
         "longestStreak": consistency["longestStreak"],
         "avgStreak": consistency["avgStreak"],
         "currentStreak": consistency["currentStreak"],
     }
-
-    # --- Score distributions (placeholders for peer comparison) ---
     scores = _build_scores(retention, consistency, efficiency)
 
-    # --- Cohort comparison (placeholders — use own values) ---
-    cohort = _build_cohort_placeholder(usage_trends)
-
-    return {
-        "student": student,
-        "contributionHeatmap": contribution_heatmap,
+    payload = {
         "activity": activity,
         "scores": scores,
         "usageTrends": usage_trends,
-        "cohort": cohort,
         "timeOfDay": time_of_day,
         "topics": topics,
         "tagPerformance": tags,
@@ -109,6 +150,11 @@ def build_dashboard_data(
         "matureCardStats": mature_card_stats,
         "learningVelocity": learning_velocity,
     }
+    if not compact:
+        payload["student"] = _build_student_info(col, all_review_days)
+        payload["contributionHeatmap"] = contribution_heatmap
+        payload["cohort"] = _build_cohort_placeholder(usage_trends)
+    return payload
 
 
 # ---------------------------------------------------------------------------

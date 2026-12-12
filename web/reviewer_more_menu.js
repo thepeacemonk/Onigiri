@@ -297,6 +297,10 @@
     if (!document.body) return null;
     host = document.getElementById(HOST_ID);
     if (!host) {
+      shadow = null;
+      root = null;
+      backdrop = null;
+      panel = null;
       host = document.createElement("div");
       host.id = HOST_ID;
       host.style.cssText = [
@@ -309,6 +313,11 @@
         "contain: layout style paint !important"
       ].join("; ");
       document.body.appendChild(host);
+    } else if (shadow && host.shadowRoot !== shadow) {
+      shadow = null;
+      root = null;
+      backdrop = null;
+      panel = null;
     }
     if (!shadow) {
       shadow = host.shadowRoot || host.attachShadow({ mode: "open" });

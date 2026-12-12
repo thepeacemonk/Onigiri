@@ -218,46 +218,76 @@ def bottom_bar_assets() -> str:
             return svg;
         }
 
+        let obs = null;
+        let queued = false;
+
         function upgradeMoreButtonArrow() {
             const btn = findMoreButton();
             if (!btn) return;
-            btn.classList.add('onigiri-more-btn');
-            const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-            const matchedNodes = [];
-            let node;
-            while ((node = walker.nextNode())) {
-                ARROW_RE.lastIndex = 0;
-                if (ARROW_RE.test(node.nodeValue || '')) {
-                    matchedNodes.push(node);
-                }
+            ARROW_RE.lastIndex = 0;
+            const hasArrow = ARROW_RE.test(btn.textContent || '');
+            const hasChevron = Boolean(btn.querySelector('.onigiri-more-chevron'));
+            if (
+                btn.classList.contains('onigiri-more-btn') &&
+                hasChevron &&
+                !hasArrow &&
+                btn.classList.contains('onigiri-more-menu-open') === isOpen
+            ) {
+                return;
             }
-            matchedNodes.forEach(function (tn) {
-                ARROW_RE.lastIndex = 0;
-                const cleaned = (tn.nodeValue || '').replace(ARROW_RE, '').replace(/\s+$/, '');
-                if (cleaned) {
-                    tn.nodeValue = cleaned;
-                } else if (tn.parentNode && tn.parentNode !== btn && tn.parentNode.childNodes.length === 1) {
-                    const parentEl = tn.parentNode;
-                    const prev = parentEl.previousSibling;
-                    parentEl.remove();
-                    if (prev && prev.nodeType === Node.TEXT_NODE && prev.nodeValue) {
-                        prev.nodeValue = prev.nodeValue.replace(/\s+$/, '');
+            btn.classList.add('onigiri-more-btn');
+            if (hasArrow) {
+                const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+                const matchedNodes = [];
+                let node;
+                while ((node = walker.nextNode())) {
+                    ARROW_RE.lastIndex = 0;
+                    if (ARROW_RE.test(node.nodeValue || '')) {
+                        matchedNodes.push(node);
                     }
-                } else {
-                    tn.nodeValue = '';
                 }
-            });
-            if (!btn.querySelector('.onigiri-more-chevron')) {
+                matchedNodes.forEach(function (tn) {
+                    ARROW_RE.lastIndex = 0;
+                    const cleaned = (tn.nodeValue || '').replace(ARROW_RE, '').replace(/\s+$/, '');
+                    if (cleaned) {
+                        tn.nodeValue = cleaned;
+                    } else if (tn.parentNode && tn.parentNode !== btn && tn.parentNode.childNodes.length === 1) {
+                        const parentEl = tn.parentNode;
+                        const prev = parentEl.previousSibling;
+                        parentEl.remove();
+                        if (prev && prev.nodeType === Node.TEXT_NODE && prev.nodeValue) {
+                            prev.nodeValue = prev.nodeValue.replace(/\s+$/, '');
+                        }
+                    } else {
+                        tn.nodeValue = '';
+                    }
+                });
+            }
+            if (!hasChevron) {
                 btn.appendChild(createMoreChevron());
             }
             btn.classList.toggle('onigiri-more-menu-open', isOpen);
+            if (obs) obs.takeRecords();
         }
 
         function startObserver() {
             upgradeMoreButtonArrow();
-            if (typeof MutationObserver === 'function' && document.documentElement) {
-                const obs = new MutationObserver(upgradeMoreButtonArrow);
-                obs.observe(document.documentElement, { childList: true, subtree: true });
+            const target = document.getElementById('outer') || document.body || document.documentElement;
+            if (typeof MutationObserver === 'function' && target) {
+                obs = new MutationObserver(function () {
+                    if (queued) return;
+                    queued = true;
+                    const flush = function () {
+                        queued = false;
+                        upgradeMoreButtonArrow();
+                    };
+                    if (typeof queueMicrotask === 'function') queueMicrotask(flush);
+                    else Promise.resolve().then(flush);
+                });
+                obs.observe(target, { childList: true, subtree: true });
+                window.addEventListener('pagehide', function () {
+                    if (obs) obs.disconnect();
+                }, { once: true });
             }
         }
 
@@ -595,12 +625,14 @@ def close_menu(from_js: bool = False, immediate: bool = False) -> None:
     """Dismiss the custom Reviewer More menu and clean up transient state."""
     global _is_open
     was_open = _is_open
+    if not was_open and _active_qmenu is None and _dismiss_filter is None:
+        return
     _is_open = False
     _remove_dismiss_filter()
     _cleanup_qmenu()
     if was_open or not from_js:
         _sync_bottom_button_state(False)
-    if not from_js and mw is not None:
+    if was_open and not from_js and mw is not None:
         r_web = getattr(getattr(mw, "reviewer", None), "web", None)
         if r_web is not None:
             fn = "closeImmediate" if immediate else "close"

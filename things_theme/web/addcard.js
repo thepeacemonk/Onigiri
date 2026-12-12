@@ -44,6 +44,10 @@
     var btns = nt.querySelectorAll(".label-button");
     if (!btns.length) return false;
     btns.forEach(function (b) {
+      var curText = b.textContent || "";
+      if (b.dataset.baLabelCleaned === curText && !/[…]|\.{2,}/.test(curText)) {
+        return;
+      }
       // The label text lives in a leaf text node; walk to find it.
       var walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
       var n;
@@ -55,6 +59,7 @@
           n.nodeValue = stripped;
         }
       }
+      b.dataset.baLabelCleaned = b.textContent || "";
     });
     // Truthy = setup ran (buttons present) regardless of whether dots
     // were actually stripped this pass. settleAndReveal needs this so
@@ -69,16 +74,52 @@
   // The field labels and the tag label both use .collapse-label; field
   // labels carry title="Collapse field" / "Expand field", the tag label
   // uses bare "Collapse" / "Expand". Scope strictly to the tag label.
+  function findTagParts() {
+    var tagEditor = document.querySelector(".tag-editor");
+    var tagCollapsible = tagEditor && tagEditor.closest ? tagEditor.closest(".collapsible") : null;
+    var label = null;
+    if (tagCollapsible) {
+      var prev = tagCollapsible.previousElementSibling;
+      while (prev) {
+        if (prev.classList && prev.classList.contains("collapse-label")) {
+          label = prev;
+          break;
+        }
+        prev = prev.previousElementSibling;
+      }
+    }
+    if (!label) {
+      label = document.querySelector(
+        '.collapse-label[title="Collapse"], .collapse-label[title="Expand"]'
+      );
+      if (label && !tagCollapsible) {
+        var node = label.nextElementSibling;
+        while (node) {
+          if (node.classList && node.classList.contains("collapsible")
+              && node.querySelector(".tag-editor")) {
+            tagCollapsible = node;
+            break;
+          }
+          node = node.nextElementSibling;
+        }
+      }
+    }
+    return { label: label, collapsible: tagCollapsible };
+  }
+
   function keepTagsOpen() {
-    var label = document.querySelector(
-      '.collapse-label[title="Collapse"], .collapse-label[title="Expand"]'
-    );
+    var parts = findTagParts();
+    var label = parts.label;
     if (!label) return false;
-    if (label.getAttribute("title") === "Expand") {
+    var collapsible = parts.collapsible;
+    var isCollapsed = label.getAttribute("title") === "Expand"
+      || label.getAttribute("aria-expanded") === "false"
+      || (collapsible && (collapsible.hidden || collapsible.classList.contains("collapsed")));
+    if (isCollapsed) {
       try { label.click(); } catch (_) {}
     }
-    label.style.pointerEvents = "none";
-    label.style.cursor = "default";
+    if (label.style.pointerEvents !== "none") label.style.pointerEvents = "none";
+    if (label.style.cursor !== "default") label.style.cursor = "default";
     return true;
   }
 
@@ -92,24 +133,10 @@
   // DOM reparenting sidesteps the whole flex chain.
   function moveTagsIntoFields() {
     var scrollContent = document.querySelector(".scroll-content");
-    var tagLabel = document.querySelector(
-      '.collapse-label[title="Collapse"], .collapse-label[title="Expand"]'
-    );
-    if (!scrollContent || !tagLabel) return false;
-    // The .collapsible that wraps the tag-editor is the next element
-    // sibling after the label (or somewhere nearby — find it by checking
-    // each sibling for a descendant .tag-editor).
-    var tagCollapsible = null;
-    var node = tagLabel.nextElementSibling;
-    while (node) {
-      if (node.classList && node.classList.contains("collapsible")
-          && node.querySelector(".tag-editor")) {
-        tagCollapsible = node;
-        break;
-      }
-      node = node.nextElementSibling;
-    }
-    if (!tagCollapsible) return false;
+    var parts = findTagParts();
+    var tagLabel = parts.label;
+    var tagCollapsible = parts.collapsible;
+    if (!scrollContent || !tagLabel || !tagCollapsible) return false;
     // Already moved? Stop polling.
     if (scrollContent.contains(tagLabel)) return true;
     scrollContent.appendChild(tagLabel);
@@ -117,12 +144,16 @@
     return true;
   }
 
+  var activePoll = 0;
   function poll(fn, max) {
     if (fn()) return;
     var n = 0;
-    var iv = setInterval(function () {
+    activePoll = setInterval(function () {
       n += 1;
-      if (fn() || n > (max || 30)) clearInterval(iv);
+      if (fn() || n > (max || 30)) {
+        clearInterval(activePoll);
+        activePoll = 0;
+      }
     }, 200);
   }
 
@@ -157,16 +188,31 @@
   }
   // Safety net: 700ms after script start, reveal unconditionally so a
   // partial init never traps the user in a blank pane.
-  setTimeout(reveal, 700);
+  var revealTimeout = setTimeout(reveal, 700);
 
   // Re-apply whenever the toolbar mutates (Anki re-renders on field focus
-  // change, notetype switch, etc.).
+  // change, notetype switch, etc.), coalesced per animation frame with
+  // takeRecords() drain so our own DOM edits never re-trigger the observer.
   try {
-    new MutationObserver(function () {
-      reorderToolbar();
-      cleanFieldsCardsLabels();
-      keepTagsOpen();
-      moveTagsIntoFields();
-    }).observe(document.body, { childList: true, subtree: true });
+    var moRaf = 0;
+    var mo = new MutationObserver(function () {
+      if (moRaf) return;
+      moRaf = requestAnimationFrame(function () {
+        moRaf = 0;
+        reorderToolbar();
+        cleanFieldsCardsLabels();
+        keepTagsOpen();
+        moveTagsIntoFields();
+        mo.takeRecords();
+      });
+    });
+    var observeTarget = document.querySelector(".editor-outer, .editor, main") || document.body;
+    mo.observe(observeTarget, { childList: true, subtree: true });
+    window.addEventListener("pagehide", function () {
+      if (moRaf) cancelAnimationFrame(moRaf);
+      if (activePoll) clearInterval(activePoll);
+      clearTimeout(revealTimeout);
+      mo.disconnect();
+    }, { once: true });
   } catch (_) {}
 })();

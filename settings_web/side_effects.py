@@ -206,6 +206,12 @@ def _onigimon_hud(store):
     onigimon_hud.refresh_live_hud(store.config)
 
 
+def _oneko(store):
+    from ..gamification.oneko import runtime
+
+    runtime.refresh(store.config)
+
+
 def _hexagon_land(store):
     """`theme` is not a user setting — it is the one theme that exists — but the
     reader still expects the key beside `enabled`."""
@@ -225,6 +231,7 @@ HOOKS = {
     "study_tool_visibility": _study_tool_visibility,
     "gamification": _gamification,
     "onigimon_hud": _onigimon_hud,
+    "oneko": _oneko,
     "nook_level": _nook_level,
     "mochi_messages": _mochi_messages,
     "hexagon_land": _hexagon_land,
@@ -253,6 +260,17 @@ def run(names, store):
 
 def refresh_anki():
     """Everything the legacy dialog did after config.write_config()."""
+    try:
+        import sys
+        from ..core import config
+
+        if config.get_config_readonly().get("onigiri_ui_theme", "classic") != "things3":
+            pkg = __package__.rsplit(".", 1)[0]
+            things_mod = sys.modules.get(f"{pkg}.things_theme")
+            if things_mod is not None and hasattr(things_mod, "close_all_inline_embeds"):
+                things_mod.close_all_inline_embeds()
+    except Exception:
+        pass
     try:
         from ..rendering import heatmap
 

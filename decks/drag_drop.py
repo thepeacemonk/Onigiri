@@ -69,7 +69,7 @@ def apply_drag_drop(payload: Mapping[str, Any]) -> bool:
                 mw.col.decks.rename(deck, planned_name)
 
     final_names = _deck_names_by_id()
-    final_base_order = _merge_orders(payload_new_order, base_order, _current_tree_order())
+    final_base_order = _merge_orders(payload_new_order, base_order, list(final_names.keys()))
     final_order = _build_custom_order(
         final_names,
         final_base_order,
@@ -78,6 +78,7 @@ def apply_drag_drop(payload: Mapping[str, Any]) -> bool:
         drop_type,
         affected_parent,
     )
+    final_order = [did for did in final_order if did in final_names]
     if not final_order:
         return False
 

@@ -57,6 +57,21 @@ def get_translated_labels():
         "no_results": tr("no_results_found", "No results found."),
     }
 
+_CARD_STATS_CACHE = {}
+_CARD_STATS_CACHE_MAX = 32
+
+
+def _card_stats_cache_token():
+    if not mw.col or not getattr(mw.col, "db", None):
+        return None
+    try:
+        max_rev_id = int(mw.col.db.scalar("select coalesce(max(id), 0) from revlog") or 0)
+        col_mod = int(getattr(mw.col, "mod", 0) or 0)
+        return (id(mw.col), max_rev_id, col_mod)
+    except Exception:
+        return None
+
+
 def get_card_stats(selected_did, all_decks):
     """Card counts using Anki's own bucketing rules.
 
@@ -79,6 +94,11 @@ def get_card_stats(selected_did, all_decks):
 
     if not mw.col:
         return (new_cnt, learn_cnt, relearn_cnt, mature_cnt, young_cnt, learned_cnt, unseen_cnt, buried_cnt, suspended_cnt, total_cnt)
+
+    token = _card_stats_cache_token()
+    cache_key = (token, str(selected_did)) if token is not None else None
+    if cache_key is not None and cache_key in _CARD_STATS_CACHE:
+        return _CARD_STATS_CACHE[cache_key]
 
     if selected_did == "all":
         rows = mw.col.db.all("""
@@ -136,7 +156,12 @@ def get_card_stats(selected_did, all_decks):
             else:
                 young_cnt += count
 
-    return (new_cnt, learn_cnt, relearn_cnt, mature_cnt, young_cnt, learned_cnt, unseen_cnt, buried_cnt, suspended_cnt, total_cnt)
+    result = (new_cnt, learn_cnt, relearn_cnt, mature_cnt, young_cnt, learned_cnt, unseen_cnt, buried_cnt, suspended_cnt, total_cnt)
+    if cache_key is not None:
+        if len(_CARD_STATS_CACHE) >= _CARD_STATS_CACHE_MAX:
+            _CARD_STATS_CACHE.clear()
+        _CARD_STATS_CACHE[cache_key] = result
+    return result
 
 # Category -> (CSS variable, hard fallback). The variables are emitted per
 # theme from the Deck Stats settings section; the fallbacks are Anki's own Card
@@ -220,7 +245,36 @@ def _get_data_uri(path):
     _DATA_URI_CACHE[path] = (key, uri)
     return uri
 
-def _get_deck_icon_data(did, name, has_children, custom_deck_icons=None):
+from urllib.parse import quote as _url_quote
+
+_ADDON_PACKAGE = (__package__ or "").split(".")[0] or "1011095603"
+
+
+def _addon_asset_url(rel_path: str) -> str:
+    clean = str(rel_path or "").lstrip("/")
+    return f"/_addons/{_ADDON_PACKAGE}/{_url_quote(clean, safe='/')}"
+
+
+def _resolve_icon_url(addon_dir: str, rel_path: str, exists_cache=None) -> str:
+    full_path = os.path.join(addon_dir, rel_path)
+    if exists_cache is not None and full_path in exists_cache:
+        exists = exists_cache[full_path]
+    else:
+        exists = os.path.exists(full_path)
+        if exists_cache is not None:
+            exists_cache[full_path] = exists
+    return _addon_asset_url(rel_path) if exists else ""
+
+
+def _get_deck_icon_data(
+    did,
+    name,
+    has_children,
+    custom_deck_icons=None,
+    is_filtered=None,
+    default_icon_cache=None,
+    exists_cache=None,
+):
     addon_dir = os.path.dirname(os.path.dirname(__file__))
     # The picker calls this once per deck; the caller reads the icon map once
     # and passes it in rather than paying a collection read per row.
@@ -228,27 +282,30 @@ def _get_deck_icon_data(did, name, has_children, custom_deck_icons=None):
         custom_deck_icons = config.get_collection_config("onigiri_custom_deck_icons", {})
     custom_data = custom_deck_icons.get(str(did), {})
     icon_file = custom_data.get("icon")
-    
+
     if icon_file:
         is_emoji = icon_file.startswith("emoji:") or (len(icon_file) <= 8 and "." not in icon_file and not icon_file.startswith("system:"))
         if is_emoji:
             emoji_char = icon_file[len("emoji:"):] if icon_file.startswith("emoji:") else icon_file
             return {"type": "emoji", "content": emoji_char}
         if icon_file.startswith("system:"):
-            path = os.path.join(addon_dir, "system_files", "system_icons", "available_for_users", icon_file[7:])
-            if os.path.exists(path):
-                return {"type": "url", "url": _get_data_uri(path)}
+            url = _resolve_icon_url(
+                addon_dir, f"system_files/system_icons/available_for_users/{icon_file[7:]}", exists_cache
+            )
+            if url:
+                return {"type": "url", "url": url}
         else:
             for folder in ("custom_deck_icons", "icons"):
-                path = os.path.join(addon_dir, "user_files", folder, icon_file)
-                if os.path.exists(path):
-                    return {"type": "url", "url": _get_data_uri(path)}
+                url = _resolve_icon_url(addon_dir, f"user_files/{folder}/{icon_file}", exists_cache)
+                if url:
+                    return {"type": "url", "url": url}
 
-    is_filtered = False
-    deck = mw.col.decks.get(did)
-    if deck:
-        is_filtered = deck.get("dyn", 0) != 0
-        
+    if is_filtered is None:
+        is_filtered = False
+        deck = mw.col.decks.get(did)
+        if deck:
+            is_filtered = deck.get("dyn", 0) != 0
+
     icon_key = "deck"
     if is_filtered:
         icon_key = "filtered_deck"
@@ -256,37 +313,54 @@ def _get_deck_icon_data(did, name, has_children, custom_deck_icons=None):
         icon_key = "folder"
     elif "::" in name:
         icon_key = "subdeck"
-        
+
+    if default_icon_cache is not None and icon_key in default_icon_cache:
+        return default_icon_cache[icon_key]
+
+    resolved = None
     filename = mw.col.conf.get(f"modern_menu_icon_{icon_key}", "")
     if filename:
         if str(filename).startswith("system:"):
             system_filename = str(filename)[len("system:"):]
-            path = os.path.join(addon_dir, "system_files", "system_icons", "available_for_users", system_filename)
-            if os.path.exists(path):
-                return {"type": "url", "url": _get_data_uri(path)}
+            url = _resolve_icon_url(
+                addon_dir, f"system_files/system_icons/available_for_users/{system_filename}", exists_cache
+            )
+            if url:
+                resolved = {"type": "url", "url": url}
         else:
             for folder in ("custom_deck_icons", "icons"):
-                path = os.path.join(addon_dir, "user_files", folder, filename)
-                if os.path.exists(path):
-                    return {"type": "url", "url": _get_data_uri(path)}
-        
-    system_filename = f"{icon_key}.svg"
-    if icon_key == "filtered_deck": 
-        system_filename = "filtered-deck.svg"
-    path = os.path.join(addon_dir, "system_files", "system_icons", "unavailable_for_users", system_filename)
-    return {"type": "url", "url": _get_data_uri(path)}
+                url = _resolve_icon_url(addon_dir, f"user_files/{folder}/{filename}", exists_cache)
+                if url:
+                    resolved = {"type": "url", "url": url}
+                    break
+
+    if resolved is None:
+        system_filename = "filtered-deck.svg" if icon_key == "filtered_deck" else f"{icon_key}.svg"
+        resolved = {
+            "type": "url",
+            "url": _addon_asset_url(f"system_files/system_icons/unavailable_for_users/{system_filename}"),
+        }
+
+    if default_icon_cache is not None:
+        default_icon_cache[icon_key] = resolved
+    return resolved
+
+
+class _PickerTreeNode:
+    """Shallow read-only copy of a deck tree node so tree_updater filters/sorts
+    never mutate `deck_browser._render_data.tree` in place."""
+
+    __slots__ = ("deck_id", "name", "filtered", "children")
+
+    def __init__(self, node):
+        self.deck_id = getattr(node, "deck_id", 0)
+        self.name = getattr(node, "name", "")
+        self.filtered = getattr(node, "filtered", None)
+        self.children = [_PickerTreeNode(c) for c in (getattr(node, "children", None) or ())]
+
 
 def _flatten_picker_nodes(nodes, out, depth=0, prefix=""):
-    """Depth-first walk of the deck tree into a flat list.
-
-    The picker mirrors the Create New Deck dialog, which is a flat searchable
-    list rather than a collapsible tree -- searching a tree means either hiding
-    matches inside collapsed parents or expanding everything, and neither reads
-    well in a modal this size. Rows are indented by depth and carry their full
-    `::` path, so folders, decks and same-named subdecks stay distinguishable.
-
-    `node.name` is only the leaf component, so the full path is rebuilt here.
-    """
+    """Depth-first walk of the deck tree into a flat list."""
     for node in nodes:
         full_path = f"{prefix}::{node.name}" if prefix else str(node.name or "")
         out.append((node, depth, full_path))
@@ -299,7 +373,6 @@ def _picker_row_html(did, icon_html, name, path, is_selected, depth=0) -> str:
     row_classes = "learner-stats-picker-row"
     if is_selected:
         row_classes += " learner-stats-picker-selected"
-    # Indent nested decks so the hierarchy is readable in the flat list.
     indent = f' style="padding-left: {10 + depth * 18}px;"' if depth else ""
     path_html = (
         f'<div class="learner-stats-picker-path">{html.escape(path)}</div>'
@@ -317,11 +390,15 @@ def _picker_row_html(did, icon_html, name, path, is_selected, depth=0) -> str:
     """
 
 
+_PICKER_RENDER_CACHE = {"token": None, "emitted_for_token": False}
+
+
 def _render_deck_picker_html(deck_browser: DeckBrowser, selected_did, labels) -> str:
-    if getattr(deck_browser, "_render_data", None):
-        tree_data = deck_browser._render_data.tree
+    render_data = getattr(deck_browser, "_render_data", None)
+    if render_data:
+        tree_data = _PickerTreeNode(render_data.tree)
     else:
-        tree_data = mw.col.sched.deck_due_tree()
+        tree_data = _PickerTreeNode(mw.col.sched.deck_due_tree())
 
     try:
         from ..decks import tree_updater
@@ -329,9 +406,7 @@ def _render_deck_picker_html(deck_browser: DeckBrowser, selected_did, labels) ->
     except Exception:
         pass
 
-    addon_dir = os.path.dirname(os.path.dirname(__file__))
-    all_decks_icon_path = os.path.join(addon_dir, "system_files", "system_icons", "unavailable_for_users", "deck.svg")
-    all_decks_icon_url = _get_data_uri(all_decks_icon_path)
+    all_decks_icon_url = _addon_asset_url("system_files/system_icons/unavailable_for_users/deck.svg")
     all_decks_icon = f'<span class="learner-stats-picker-icon" style="-webkit-mask-image: url(\'{all_decks_icon_url}\'); mask-image: url(\'{all_decks_icon_url}\');"></span>'
 
     rows = [_picker_row_html(
@@ -343,9 +418,17 @@ def _render_deck_picker_html(deck_browser: DeckBrowser, selected_did, labels) ->
     )]
 
     custom_deck_icons = config.get_collection_config("onigiri_custom_deck_icons", {})
+    default_icon_cache = {}
+    exists_cache = {}
     for node, depth, full_path in _flatten_picker_nodes(tree_data.children, []):
         icon_data = _get_deck_icon_data(
-            node.deck_id, full_path, bool(node.children), custom_deck_icons
+            node.deck_id,
+            full_path,
+            bool(node.children),
+            custom_deck_icons=custom_deck_icons,
+            is_filtered=node.filtered,
+            default_icon_cache=default_icon_cache,
+            exists_cache=exists_cache,
         )
         if icon_data["type"] == "emoji":
             icon_html = f'<span class="learner-stats-picker-icon emoji-icon">{html.escape(icon_data["content"])}</span>'
@@ -511,7 +594,19 @@ def _render_widget(
 
     deck_label = _selected_deck_label(selected_did, all_decks, labels)
     escaped_widget_id = html.escape(str(widget_id), quote=True)
-    picker_html = _render_deck_picker_html(deck_browser, selected_did, labels)
+    render_data = getattr(deck_browser, "_render_data", None)
+    render_token = id(render_data) if render_data is not None else None
+    emit_picker_template = True
+    if render_token is not None:
+        if _PICKER_RENDER_CACHE["token"] == render_token and _PICKER_RENDER_CACHE["emitted_for_token"]:
+            emit_picker_template = False
+        else:
+            _PICKER_RENDER_CACHE["token"] = render_token
+            _PICKER_RENDER_CACHE["emitted_for_token"] = True
+    picker_template_html = (
+        f'<template class="learner-stats-deck-template">{_render_deck_picker_html(deck_browser, selected_did, labels)}</template>'
+        if emit_picker_template else ""
+    )
     picker_payload = html.escape(json.dumps({
         "widgetId": str(widget_id),
         "selectedDid": str(selected_did),
@@ -524,14 +619,8 @@ def _render_widget(
         "preparing": labels["preparing"],
         # Header glyph, so this modal reads as the same family as the
         # Create New Deck dialog (accent icon + title + close).
-        "titleIcon": _get_data_uri(os.path.join(
-            os.path.dirname(os.path.dirname(__file__)),
-            "system_files", "system_icons", "unavailable_for_users", "deck.svg",
-        )),
-        "searchIcon": _get_data_uri(os.path.join(
-            os.path.dirname(os.path.dirname(__file__)),
-            "system_files", "system_icons", "unavailable_for_users", "search.svg",
-        )),
+        "titleIcon": _addon_asset_url("system_files/system_icons/unavailable_for_users/deck.svg"),
+        "searchIcon": _addon_asset_url("system_files/system_icons/unavailable_for_users/search.svg"),
     }), quote=True)
 
     # Generate CSS
@@ -562,7 +651,7 @@ def _render_widget(
             open(trigger) {
                 const widget = trigger && trigger.closest ? trigger.closest('.learner-stats-widget') : null;
                 if (!widget) return;
-                const template = widget.querySelector('.learner-stats-deck-template');
+                const template = widget.querySelector('.learner-stats-deck-template') || document.querySelector('.learner-stats-deck-template');
                 if (!template) return;
                 const payload = JSON.parse(widget.dataset.pickerPayload || '{}');
                 const selectedDid = widget.dataset.selectedDid || 'all';
@@ -847,11 +936,14 @@ def _render_widget(
 
     # Donut puts Buried/Suspended in its own tile grid, so its footer carries
     # the two counts that have nowhere else to go: Unseen and the total.
+    # On a 1x2 card the total is already beside the ring and Unseen overlaps
+    # New, so omit the footer to give the hero and metric tiles cleaner room.
+    include_donut_footer = not (col_span == 1 and row_span == 2)
     donut_footer_html = f"""
             <div class="learner-stats-footer-row">
                 <span class="learner-stats-footer-item">{labels["unseen"]} <b>{unseen_cnt}</b></span>
                 <span class="learner-stats-footer-item is-total">{labels["total"]} <b>{total_cnt}</b></span>
-            </div>"""
+            </div>""" if include_donut_footer else ""
 
     if is_full_chart:
         # No In Progress / Mastered split: every category is one untitled grid,
@@ -1047,9 +1139,7 @@ def _render_widget(
         <div class="learner-stats-body">
             {body_html}
         </div>
-        <template class="learner-stats-deck-template">
-            {picker_html}
-        </template>
+        {picker_template_html}
     </div>
     {script_html}
     """

@@ -22,9 +22,8 @@
 # scene background and Mochi's messenger image are stored that way and are read
 # back by code outside this dialog, so the stored shape cannot change.
 #
-# Edits are staged in memory and only land in `config.write_config()` /
-# `mw.col.conf` when `commit()` runs, so Cancel is a true no-op and a failing
-# page cannot half-write another page's keys.
+# Each auto-save patch is applied to the latest settings, then persisted.
+# Failed fields are returned to the page; only successful fields trigger hooks.
 
 import copy
 import os
@@ -54,29 +53,23 @@ def _col_get(col, key, default=None):
 
 
 def _col_set(col, key, value):
-    """Write via the modern col.set_config, falling back to col.conf. Mirrors
-    onigiri_renderer._col_conf_set."""
-    try:
-        col.set_config(key, value)
+    """Use the supported setter; use legacy storage only when it is absent."""
+    setter = getattr(col, "set_config", None)
+    if callable(setter):
+        setter(key, value)
         return
-    except Exception:
-        pass
-    try:
-        col.conf[key] = value
+    col.conf[key] = value
+    if hasattr(col, "setMod"):
         col.setMod()
-    except Exception:
-        pass
 
 
 class Store:
-    """Reads current values, stages edits, writes them all at once."""
+    """Reads bound fields and persists small auto-save patches."""
 
     def __init__(self):
-        # config.get_config() returns the fully-built config (defaults merged in).
-        # We hold one instance for the dialog's lifetime, exactly like the legacy
-        # dialog's self.current_config, and write it back on commit.
         self.config = config.get_config()
-        self._staged = {}          # field id -> value
+        self._collection = getattr(mw, "col", None)
+        self._profile = getattr(getattr(mw, "pm", None), "name", None)
         self._bindings = {}        # field id -> bind descriptor
         self._defaults = {}        # field id -> default value
 
@@ -93,9 +86,7 @@ class Store:
     # ─── reading ───────────────────────────────────────────────────────────────
 
     def read(self, field_id):
-        """Current value: staged edit if there is one, else what is persisted."""
-        if field_id in self._staged:
-            return self._staged[field_id]
+        """Current value from this field's storage location."""
         bind = self._bindings.get(field_id)
         if bind is None:
             return self._defaults.get(field_id)
@@ -151,47 +142,6 @@ class Store:
                 return default
             node = node[part]
         return default if node is None else node
-
-    # ─── staging ───────────────────────────────────────────────────────────────
-
-    def stage(self, field_id, value):
-        """Record an edit without persisting it."""
-        self._staged[field_id] = value
-
-    def stage_many(self, values):
-        for field_id, value in (values or {}).items():
-            self.stage(field_id, value)
-
-    def discard(self):
-        self._staged.clear()
-
-    @property
-    def dirty(self):
-        return bool(self._staged)
-
-    def staged_ids(self):
-        return set(self._staged)
-
-    # ─── committing ────────────────────────────────────────────────────────────
-
-    def apply_staged(self):
-        """Fold every staged edit into self.config / mw.col.conf in memory.
-
-        Returns the list of (field_id, error) pairs that failed, so one bad
-        binding can never abort the rest of the save (the legacy dialog learned
-        this the hard way — see the `_safe` wrapper in _dialog_core.save_settings).
-        """
-        failures = []
-        for field_id, value in self._staged.items():
-            bind = self._bindings.get(field_id)
-            if bind is None:
-                failures.append((field_id, "no binding registered"))
-                continue
-            try:
-                self._write_bound(bind, value)
-            except Exception as exc:  # noqa: BLE001 - reported, never fatal
-                failures.append((field_id, repr(exc)))
-        return failures
 
     def _write_bound(self, bind, value):
         kind = bind.get("kind", "config")
@@ -250,28 +200,43 @@ class Store:
         node[path[-1]] = value
 
     def apply_now(self, values):
-        """Stage a patch, fold it in and persist it in one go.
-
-        This is the auto-save path: the page sends small patches as the user
-        edits, so there is no "pending until Save" window to lose. Returns
-        (touched_field_ids, failures)."""
-        self.stage_many(values)
-        touched = set(values or {})
-        failures = self.apply_staged()
-        # Everything in this patch is now persisted, so it is no longer pending.
-        for field_id in touched:
-            self._staged.pop(field_id, None)
-        self.write_config()
+        """Return (saved field ids, failures), preserving unrelated newer edits."""
+        values = values or {}
+        try:
+            self.reload()
+        except RuntimeError as exc:
+            return set(), [(field_id, str(exc)) for field_id in values]
+        touched, config_fields, failures = set(), set(), []
+        for field_id, value in values.items():
+            try:
+                bind = self._bindings.get(field_id)
+                if bind is None:
+                    raise MissingBinding("no binding registered")
+                self._write_bound(bind, value)
+                touched.add(field_id)
+                if bind.get("kind", "config") == "config":
+                    config_fields.add(field_id)
+            except Exception as exc:
+                failures.append((field_id, repr(exc)))
+        if config_fields:
+            try:
+                self.write_config()
+            except Exception as exc:
+                touched.difference_update(config_fields)
+                failures.extend((field_id, repr(exc)) for field_id in sorted(config_fields))
+                self.config = config.get_config()
         return touched, failures
 
+    def _check_profile(self):
+        if (getattr(mw, "col", None) is not self._collection
+                or getattr(getattr(mw, "pm", None), "name", None) != self._profile):
+            raise RuntimeError("The Anki profile changed; reopen Onigiri settings.")
+
+    def reload(self):
+        self._check_profile()
+        self.config = config.get_config()
+
     def write_config(self):
-        config.write_config(self.config)
-
-    # ─── helpers used by side effects ──────────────────────────────────────────
-
-    def effective(self, field_id):
-        """Value a post-save hook should act on (staged or persisted)."""
-        return self.read(field_id)
-
-    def snapshot(self):
-        return copy.deepcopy(self.config)
+        self._check_profile()
+        if config.write_config(self.config) is False:
+            raise OSError("Could not save Onigiri settings.")

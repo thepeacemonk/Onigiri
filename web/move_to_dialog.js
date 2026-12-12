@@ -151,7 +151,38 @@
             '.onigiri-move-btn:disabled:hover{filter:none !important;}',
             '.onigiri-move-list::-webkit-scrollbar{width:10px;background:transparent;}',
             '.onigiri-move-list::-webkit-scrollbar-thumb{background:rgba(128,128,128,0.38);border-radius:999px;border:2px solid transparent;background-clip:content-box;}',
-            '.onigiri-move-list::-webkit-scrollbar-track{background:transparent;}'
+            '.onigiri-move-list::-webkit-scrollbar-track{background:transparent;}',
+            '#onigiri-move-backdrop.onigiri-merge-backdrop{box-sizing:border-box;margin:0;padding:12px;border:0;width:100%;height:100%;max-width:none;max-height:none;',
+            '  font-family:var(--font-main,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif);color:var(--odlg-fg);}',
+            '.onigiri-merge-backdrop::backdrop{background:transparent;}',
+            '.onigiri-merge-backdrop .onigiri-move-modal{width:460px;max-width:100%;height:auto;max-height:100%;}',
+            '.onigiri-merge-backdrop .onigiri-move-header{align-items:center;padding-top:16px;padding-bottom:10px;border:0;flex-shrink:0;}',
+            '.onigiri-merge-backdrop .onigiri-move-title{margin:0;}',
+            '.onigiri-merge-label{margin:0 18px 8px;font-size:13px;font-weight:650;line-height:1.35;}',
+            '.onigiri-merge-backdrop .onigiri-move-search-wrap{margin-top:0;}',
+            '.onigiri-merge-backdrop .onigiri-move-list{flex:0 1 auto;min-height:0;max-height:280px;margin-bottom:0;}',
+            '.onigiri-merge-backdrop .onigiri-move-row{gap:9px;padding:7px 9px;}',
+            '.onigiri-merge-backdrop .onigiri-move-row:hover{background:var(--odlg-inset);}',
+            '.onigiri-merge-backdrop .onigiri-move-row.is-selected{background:var(--odlg-inset);box-shadow:inset 0 0 0 1px var(--odlg-accent);}',
+            '.onigiri-merge-backdrop .onigiri-move-row:has(:focus-visible){outline:2px solid var(--odlg-accent);outline-offset:-2px;}',
+            '.onigiri-merge-backdrop .onigiri-move-row-name,.onigiri-merge-backdrop .onigiri-move-row-path{display:block;}',
+            '.onigiri-merge-radio{display:block;flex:0 0 15px;width:15px;height:15px;margin:0;border:1px solid var(--odlg-fg-subtle);',
+            '  border-radius:50%;background:var(--odlg-inset);cursor:pointer;}',
+            '.onigiri-merge-radio:focus-visible{outline:none;}',
+            '.onigiri-merge-radio:checked{border-color:var(--odlg-accent);background:var(--odlg-accent);box-shadow:inset 0 0 0 3px var(--odlg-inset);}',
+            '.onigiri-merge-description{margin:11px 18px 0;color:var(--odlg-fg-subtle);font-size:12px;line-height:1.5;}',
+            '.onigiri-merge-backdrop .onigiri-move-error{margin:10px 18px 0;color:#a32626;}',
+            '.night-mode .onigiri-merge-backdrop .onigiri-move-error,.nightMode .onigiri-merge-backdrop .onigiri-move-error{color:#ffabab;}',
+            '.onigiri-merge-backdrop .onigiri-move-footer{border:0;padding-top:13px;flex-shrink:0;}',
+            '#onigiri-move-backdrop.onigiri-merge-backdrop button:focus-visible{outline:2px solid var(--odlg-accent) !important;outline-offset:2px;}',
+            '.onigiri-merge-backdrop[aria-busy="true"] .onigiri-move-row,.onigiri-merge-backdrop[aria-busy="true"] button{cursor:progress;}',
+            '@media(max-height:380px){.onigiri-merge-backdrop .onigiri-move-modal{overflow:auto;}',
+            '  .onigiri-merge-backdrop .onigiri-move-header{padding-top:12px;padding-bottom:6px;}',
+            '  .onigiri-merge-backdrop .onigiri-move-search-wrap{margin-bottom:8px;}',
+            '  .onigiri-merge-backdrop .onigiri-move-search{height:32px;}',
+            '  .onigiri-merge-backdrop .onigiri-move-list{min-height:56px;max-height:28vh;}',
+            '  .onigiri-merge-description{margin-top:8px;line-height:1.4;}',
+            '  .onigiri-merge-backdrop .onigiri-move-footer{padding-top:9px;padding-bottom:12px;}}'
         ].join('');
         document.head.appendChild(style);
     }
@@ -159,6 +190,7 @@
     function close(skipUiClose) {
         var backdrop = document.getElementById('onigiri-move-backdrop');
         runCleanup();
+        if (backdrop && backdrop.open) backdrop.close();
         if (backdrop) backdrop.remove();
 
         if (window.OnigiriEngine && typeof OnigiriEngine.clearDialogFocus === 'function') {
@@ -178,6 +210,7 @@
         state.selectedLayer = null;
         state.preloadedIcons = [];
         state.hoverId = null;
+        state.isMerge = false;
         if (state.highlightRaf) {
             cancelAnimationFrame(state.highlightRaf);
             state.highlightRaf = 0;
@@ -209,57 +242,17 @@
     }
 
     function preloadCommonIcons() {
-        var urls = ['move_deck.svg', 'cancel.svg', 'search.svg', 'deck.svg', 'subdeck.svg', 'folder.svg', 'filtered_deck.svg']
+        var urls = ['move_deck.svg', 'merge.svg', 'cancel.svg', 'search.svg', 'deck.svg', 'subdeck.svg', 'folder.svg', 'filtered_deck.svg']
             .map(resolveIconUrl)
             .filter(Boolean);
         if (window.OnigiriEngine && typeof OnigiriEngine.preloadMaskIcons === 'function') {
             OnigiriEngine.preloadMaskIcons(urls);
         }
-        return urls.map(function (url) {
-            var img = new Image();
-            img.decoding = 'async';
-            img.src = url;
-            return img;
-        });
-    }
-
-    function warmDialogSurface() {
-        if (document.getElementById('onigiri-move-warmup')) return;
-        var warmup = document.createElement('div');
-        warmup.id = 'onigiri-move-warmup';
-        warmup.setAttribute('aria-hidden', 'true');
-        warmup.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:540px;height:620px;visibility:hidden;pointer-events:none;contain:layout paint style;overflow:hidden;';
-
-        var modal = document.createElement('div');
-        modal.className = 'onigiri-move-modal';
-        var search = document.createElement('input');
-        search.className = 'onigiri-move-search';
-        var list = document.createElement('div');
-        list.className = 'onigiri-move-list';
-        var row = document.createElement('div');
-        row.className = 'onigiri-move-row is-selected';
-        list.appendChild(row);
-        var footer = document.createElement('div');
-        footer.className = 'onigiri-move-footer';
-        var secondary = document.createElement('span');
-        secondary.className = 'onigiri-move-btn onigiri-move-btn-secondary';
-        secondary.textContent = T('cancel', 'Cancel');
-        var primary = document.createElement('span');
-        primary.className = 'onigiri-move-btn onigiri-move-btn-primary';
-        primary.textContent = T('move_action', 'Move');
-        footer.appendChild(secondary);
-        footer.appendChild(primary);
-        modal.appendChild(search);
-        modal.appendChild(list);
-        modal.appendChild(footer);
-        warmup.appendChild(modal);
-        (document.body || document.documentElement).appendChild(warmup);
-        warmup.getBoundingClientRect();
+        return [];
     }
 
     ensureStyles();
-    state.preloadedIcons = preloadCommonIcons();
-    warmDialogSurface();
+    preloadCommonIcons();
 
     function revealWhenStable(backdrop, focusTarget) {
         if (!backdrop) return;
@@ -311,27 +304,49 @@
     }
 
     function queueHighlightUpdate() {
-        if (state.highlightRaf) return;
+        if (state.isMerge || state.highlightRaf) return;
         state.highlightRaf = requestAnimationFrame(updateHighlights);
     }
 
     function updateConfirmState() {
         var confirmBtn = document.getElementById('onigiri-move-confirm');
         if (!confirmBtn) return;
-        var selected = state.destinations.filter(function (dest) {
+        var selected = state.destinations.find(function (dest) {
             return String(dest.id) === String(state.selectedId);
-        })[0];
+        });
         confirmBtn.disabled = !selected || !!selected.disabled || !!state.busy;
     }
 
+    function setBusy(busy) {
+        state.busy = busy;
+        if (state.isMerge) {
+            var backdrop = document.getElementById('onigiri-move-backdrop');
+            backdrop.setAttribute('aria-busy', String(busy));
+            backdrop.querySelectorAll('button,input').forEach(function (control) {
+                control.disabled = busy;
+            });
+            if (!busy) {
+                var selected = getRowById(state.selectedId);
+                if (selected) selected.querySelector('input').focus({ preventScroll: true });
+            }
+        }
+        updateConfirmState();
+    }
+
     function selectDestination(destinationId) {
+        var previous = getRowById(state.selectedId);
+        if (previous) {
+            previous.classList.remove('is-selected');
+            if (state.isMerge) previous.querySelector('input').checked = false;
+        }
         state.selectedId = destinationId === null || destinationId === undefined
             ? null
             : String(destinationId);
-
-        Object.keys(state.rowById || {}).forEach(function (id) {
-            state.rowById[id].classList.toggle('is-selected', id === state.selectedId);
-        });
+        var selected = getRowById(state.selectedId);
+        if (selected) {
+            selected.classList.add('is-selected');
+            if (state.isMerge) selected.querySelector('input').checked = true;
+        }
 
         var err = document.getElementById('onigiri-move-error');
         if (err) err.style.display = 'none';
@@ -348,48 +363,67 @@
         list.innerHTML = '';
         state.rowById = {};
 
-        state.hoverLayer = document.createElement('div');
-        state.hoverLayer.className = 'onigiri-move-highlight onigiri-move-hover-layer';
-        state.selectedLayer = document.createElement('div');
-        state.selectedLayer.className = 'onigiri-move-highlight onigiri-move-selected-layer';
-        list.appendChild(state.hoverLayer);
-        list.appendChild(state.selectedLayer);
+        if (!state.isMerge) {
+            state.hoverLayer = document.createElement('div');
+            state.hoverLayer.className = 'onigiri-move-highlight onigiri-move-hover-layer';
+            state.selectedLayer = document.createElement('div');
+            state.selectedLayer.className = 'onigiri-move-highlight onigiri-move-selected-layer';
+            list.appendChild(state.hoverLayer);
+            list.appendChild(state.selectedLayer);
+        }
 
         state.destinations.forEach(function (dest) {
-            var row = document.createElement('div');
+            var row = document.createElement(state.isMerge ? 'label' : 'div');
+            var childTag = state.isMerge ? 'span' : 'div';
             row.className = 'onigiri-move-row';
             row.dataset.destinationId = String(dest.id);
             if (dest.disabled) row.classList.add('is-disabled');
 
-            var iconWrap = document.createElement('div');
+            var iconWrap = document.createElement(childTag);
             iconWrap.className = 'onigiri-move-row-icon';
             iconWrap.appendChild(makeIcon(dest.iconUrl || (dest.kind === 'root' ? 'folder.svg' : 'deck.svg'), 'onigiri-move-row-svg', 15, 'currentColor'));
             row.appendChild(iconWrap);
 
-            var text = document.createElement('div');
+            var text = document.createElement(childTag);
             text.className = 'onigiri-move-row-text';
-            var name = document.createElement('div');
+            var name = document.createElement(childTag);
             name.className = 'onigiri-move-row-name';
             name.textContent = dest.name || dest.path || 'Untitled deck';
             text.appendChild(name);
 
-            var path = document.createElement('div');
+            var path = document.createElement(childTag);
             path.className = 'onigiri-move-row-path';
             path.textContent = dest.kind === 'root' ? 'Move to the deck browser root' : (dest.path || dest.name || '');
-            text.appendChild(path);
+            if (state.isMerge) {
+                row.title = dest.path;
+                path.textContent = String(dest.path || '').split('::').slice(0, -1).join(' / ');
+            }
+            if (path.textContent) text.appendChild(path);
             row.appendChild(text);
 
             if (dest.reason) {
-                var reason = document.createElement('div');
+                var reason = document.createElement(childTag);
                 reason.className = 'onigiri-move-row-reason';
                 reason.textContent = dest.reason;
                 row.appendChild(reason);
             }
 
-            row.addEventListener('click', function () {
-                if (dest.disabled || state.busy) return;
-                selectDestination(dest.id);
-            });
+            if (state.isMerge) {
+                var radio = document.createElement('input');
+                radio.type = 'radio';
+                radio.name = 'onigiri-merge-target';
+                radio.className = 'onigiri-merge-radio';
+                radio.setAttribute('aria-label', dest.path || dest.name);
+                radio.addEventListener('change', function () {
+                    if (radio.checked && !state.busy) selectDestination(dest.id);
+                });
+                row.appendChild(radio);
+            } else {
+                row.addEventListener('click', function () {
+                    if (dest.disabled || state.busy) return;
+                    selectDestination(dest.id);
+                });
+            }
 
             state.rowById[String(dest.id)] = row;
             list.appendChild(row);
@@ -433,18 +467,19 @@
     }
 
     function showError(message) {
-        state.busy = false;
         var error = document.getElementById('onigiri-move-error');
-        if (error) {
-            error.textContent = message || 'Could not move deck.';
-            error.style.display = 'block';
-        }
-        updateConfirmState();
+        if (!error) return;
+        setBusy(false);
+        error.textContent = message || (state.isMerge
+            ? T('deck_merge_failed', 'Could not merge the decks.')
+            : 'Could not move deck.');
+        error.style.display = 'block';
     }
 
     function buildModal(data) {
         ensureStyles();
 
+        var isMerge = state.isMerge = data.mode === 'merge';
         state.source = data.source || {};
         if (!Array.isArray(state.source.ids) || !state.source.ids.length) {
             state.source.ids = state.source.id ? [state.source.id] : [];
@@ -457,9 +492,16 @@
         state.hoverId = null;
         state.highlightRaf = 0;
 
-        var backdrop = document.createElement('div');
+        var backdrop = document.createElement(isMerge ? 'dialog' : 'div');
         backdrop.id = 'onigiri-move-backdrop';
-        backdrop.className = 'is-preparing';
+        backdrop.className = isMerge ? 'onigiri-merge-backdrop' : 'is-preparing';
+        if (isMerge) {
+            backdrop.setAttribute('aria-labelledby', 'onigiri-move-title');
+            backdrop.setAttribute('aria-describedby', 'onigiri-merge-description');
+        }
+        function dismiss() {
+            if (!isMerge || !state.busy) close(false);
+        }
 
         var modal = document.createElement('div');
         modal.className = 'onigiri-move-modal';
@@ -471,14 +513,17 @@
 
         var headerIcon = document.createElement('div');
         headerIcon.className = 'onigiri-move-header-icon';
-        headerIcon.appendChild(makeIcon('move_deck.svg', 'onigiri-move-header-svg', 18, 'currentColor'));
+        headerIcon.appendChild(makeIcon(isMerge ? 'merge.svg' : 'move_deck.svg', 'onigiri-move-header-svg', 18, 'currentColor'));
         header.appendChild(headerIcon);
 
         var titleWrap = document.createElement('div');
         titleWrap.className = 'onigiri-move-title-wrap';
         var title = document.createElement('div');
+        title.id = 'onigiri-move-title';
         title.className = 'onigiri-move-title';
-        title.textContent = state.source.count > 1 ? 'Move Decks' : 'Move Deck';
+        title.textContent = isMerge
+            ? T('ctx_merge_decks', 'Merge Decks')
+            : (state.source.count > 1 ? 'Move Decks' : 'Move Deck');
         titleWrap.appendChild(title);
 
         var subtitle = document.createElement('div');
@@ -493,38 +538,51 @@
             : (state.source.name || '');
         sourceName.textContent = state.source.label || state.source.name || 'Selected deck';
         subtitle.appendChild(sourceName);
-        titleWrap.appendChild(subtitle);
+        if (!isMerge) titleWrap.appendChild(subtitle);
         header.appendChild(titleWrap);
 
-        var closeBtn = document.createElement('span');
-        closeBtn.setAttribute('role', 'button');
-        closeBtn.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
         closeBtn.className = 'onigiri-move-close';
         closeBtn.title = T('close', 'Close');
+        closeBtn.setAttribute('aria-label', closeBtn.title);
         closeBtn.appendChild(makeIcon('cancel.svg', 'onigiri-move-close-svg', 14, 'currentColor'));
-        closeBtn.addEventListener('click', function () { close(false); });
+        closeBtn.addEventListener('click', dismiss);
         header.appendChild(closeBtn);
         modal.appendChild(header);
 
-        var searchWrap = document.createElement('div');
-        searchWrap.className = 'onigiri-move-search-wrap';
-        searchWrap.appendChild(makeIcon('search.svg', 'onigiri-move-search-icon', 15, 'currentColor'));
-        var search = document.createElement('input');
-        search.id = 'onigiri-move-search';
-        search.className = 'onigiri-move-search';
-        search.type = 'text';
-        search.placeholder = T('search_destination_decks', 'Search destination decks');
-        search.autocomplete = 'off';
-        search.spellcheck = false;
-        search.addEventListener('input', applyFilter);
-        searchWrap.appendChild(search);
-        modal.appendChild(searchWrap);
+        if (isMerge) {
+            var label = document.createElement('div');
+            label.id = 'onigiri-merge-label';
+            label.className = 'onigiri-merge-label';
+            label.textContent = T('deck_merge_destination', 'Destination deck');
+            modal.appendChild(label);
+        }
+        var search;
+        if (!isMerge || state.destinations.length > 8) {
+            var searchWrap = document.createElement('div');
+            searchWrap.className = 'onigiri-move-search-wrap';
+            searchWrap.appendChild(makeIcon('search.svg', 'onigiri-move-search-icon', 15, 'currentColor'));
+            search = document.createElement('input');
+            search.id = 'onigiri-move-search';
+            search.className = 'onigiri-move-search';
+            search.type = 'text';
+            search.placeholder = T('search_destination_decks', 'Search destination decks');
+            search.setAttribute('aria-label', search.placeholder);
+            search.autocomplete = 'off';
+            search.spellcheck = false;
+            search.addEventListener('input', applyFilter);
+            searchWrap.appendChild(search);
+            modal.appendChild(searchWrap);
+        }
 
         var list = document.createElement('div');
         list.id = 'onigiri-move-list';
         list.className = 'onigiri-move-list';
+        if (isMerge) {
+            list.setAttribute('role', 'radiogroup');
+            list.setAttribute('aria-labelledby', 'onigiri-merge-label');
+        }
         var onListPointerOver = function (evt) {
             var row = evt.target && evt.target.closest ? evt.target.closest('.onigiri-move-row') : null;
             if (!row || row.parentElement !== list || row.classList.contains('is-disabled') || state.busy) {
@@ -545,12 +603,14 @@
             state.hoverId = null;
             queueHighlightUpdate();
         };
-        list.addEventListener('pointerover', onListPointerOver);
-        list.addEventListener('pointerleave', onListPointerLeave);
-        addCleanup(function () {
-            list.removeEventListener('pointerover', onListPointerOver);
-            list.removeEventListener('pointerleave', onListPointerLeave);
-        });
+        if (!isMerge) {
+            list.addEventListener('pointerover', onListPointerOver);
+            list.addEventListener('pointerleave', onListPointerLeave);
+            addCleanup(function () {
+                list.removeEventListener('pointerover', onListPointerOver);
+                list.removeEventListener('pointerleave', onListPointerLeave);
+            });
+        }
         var empty = document.createElement('div');
         empty.id = 'onigiri-move-empty';
         empty.className = 'onigiri-move-empty';
@@ -558,9 +618,19 @@
         list.appendChild(empty);
         modal.appendChild(list);
 
+        if (isMerge) {
+            var description = document.createElement('p');
+            description.id = 'onigiri-merge-description';
+            description.className = 'onigiri-merge-description';
+            description.textContent = T('deck_merge_description',
+                'The other selected decks will be removed after their cards are moved. Unselected subdecks will be kept under the destination.');
+            modal.appendChild(description);
+        }
+
         var error = document.createElement('div');
         error.id = 'onigiri-move-error';
         error.className = 'onigiri-move-error';
+        error.setAttribute('role', 'alert');
         modal.appendChild(error);
 
         var footer = document.createElement('div');
@@ -568,28 +638,25 @@
         var spacer = document.createElement('div');
         spacer.className = 'onigiri-move-spacer';
 
-        var cancelBtn = document.createElement('span');
-        cancelBtn.setAttribute('role', 'button');
-        cancelBtn.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
         cancelBtn.className = 'onigiri-move-btn onigiri-move-btn-secondary';
         cancelBtn.textContent = T('cancel', 'Cancel');
-        cancelBtn.addEventListener('click', function () { close(false); });
+        cancelBtn.addEventListener('click', dismiss);
 
-        var confirmBtn = document.createElement('span');
-        confirmBtn.setAttribute('role', 'button');
-        confirmBtn.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+        var confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
         confirmBtn.id = 'onigiri-move-confirm';
         confirmBtn.className = 'onigiri-move-btn onigiri-move-btn-primary';
         confirmBtn.disabled = true;
-        confirmBtn.textContent = T('move_action', 'Move');
+        confirmBtn.textContent = isMerge ? T('deck_merge_action', 'Merge') : T('move_action', 'Move');
         confirmBtn.addEventListener('click', function () {
-            if (!state.selectedId || state.busy) return;
-            state.busy = true;
-            updateConfirmState();
+            if (confirmBtn.disabled) return;
+            setBusy(true);
+            if (isMerge) {
+                pycmd('onigiri_confirm_deck_merge:' + state.selectedId);
+                return;
+            }
             var payload = {
                 source_dids: state.source.ids || (state.source.id ? [state.source.id] : []),
                 target_did: state.selectedId
@@ -606,23 +673,31 @@
         document.body.appendChild(backdrop);
 
         backdrop.addEventListener('pointerdown', function (evt) {
-            if (evt.target === backdrop) close(false);
-        });
-
-        var keyHandler = function (evt) {
-            if (evt.key === 'Escape') {
-                evt.preventDefault();
-                evt.stopPropagation();
-                close(false);
-            }
-        };
-        document.addEventListener('keydown', keyHandler, true);
-        addCleanup(function () {
-            document.removeEventListener('keydown', keyHandler, true);
+            if (evt.target === backdrop) dismiss();
         });
 
         buildRows();
-        revealWhenStable(backdrop, search);
+        if (isMerge) {
+            backdrop.addEventListener('cancel', function (evt) {
+                evt.preventDefault();
+                dismiss();
+            });
+            backdrop.showModal();
+            (search || list.querySelector('input') || closeBtn).focus({ preventScroll: true });
+        } else {
+            var keyHandler = function (evt) {
+                if (evt.key === 'Escape') {
+                    evt.preventDefault();
+                    evt.stopPropagation();
+                    dismiss();
+                }
+            };
+            document.addEventListener('keydown', keyHandler, true);
+            addCleanup(function () {
+                document.removeEventListener('keydown', keyHandler, true);
+            });
+            revealWhenStable(backdrop, search);
+        }
     }
 
     window.OnigiriMoveToDialog = {

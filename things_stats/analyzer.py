@@ -157,36 +157,165 @@ def get_heatmap_data(db, start_ms: int, end_ms: int) -> list[tuple]:
     )
 
 
+def get_review_summary(db, start_ms: int, end_ms: int) -> dict:
+    """Single-pass aggregate over revlog replacing full raw-row fetches."""
+    row = db.first(
+        "SELECT "
+        "COUNT(*) AS total, "
+        "COALESCE(SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END), 0) AS correct, "
+        "COALESCE(SUM(CASE WHEN time > 60000 THEN 60000 ELSE time END), 0) AS capped_time, "
+        "COALESCE(SUM(CASE WHEN type = 1 AND lastIvl >= 21 THEN 1 ELSE 0 END), 0) AS mature_total, "
+        "COALESCE(SUM(CASE WHEN type = 1 AND lastIvl >= 21 AND ease >= 2 THEN 1 ELSE 0 END), 0) AS mature_correct, "
+        "COALESCE(SUM(CASE WHEN type = 0 THEN 1 ELSE 0 END), 0) AS learn_count, "
+        "COALESCE(SUM(CASE WHEN type = 1 AND lastIvl = 0 THEN 1 ELSE 0 END), 0) AS graduated_count, "
+        "COALESCE(SUM(CASE WHEN type = 0 THEN (CASE WHEN time > 60000 THEN 60000 ELSE time END) ELSE 0 END), 0) AS learn_time, "
+        "COUNT(DISTINCT id / 86400000) AS utc_days "
+        "FROM revlog WHERE id BETWEEN ? AND ?",
+        start_ms,
+        end_ms,
+    )
+    if not row or not row[0]:
+        return {
+            "total": 0,
+            "correct": 0,
+            "capped_time": 0,
+            "mature_total": 0,
+            "mature_correct": 0,
+            "learn_count": 0,
+            "graduated_count": 0,
+            "learn_time": 0,
+            "utc_days": 0,
+        }
+    return {
+        "total": int(row[0] or 0),
+        "correct": int(row[1] or 0),
+        "capped_time": int(row[2] or 0),
+        "mature_total": int(row[3] or 0),
+        "mature_correct": int(row[4] or 0),
+        "learn_count": int(row[5] or 0),
+        "graduated_count": int(row[6] or 0),
+        "learn_time": int(row[7] or 0),
+        "utc_days": int(row[8] or 0),
+    }
+
+
+def get_daily_rollup(db, start_ms: int, end_ms: int, offset_s: int = 0) -> list[tuple]:
+    """(day_number, review_count, correct_count, total_time_ms, new_count) grouped by day.
+
+    Single query feeding daily_stats, all_review_days, weekly_metrics, and
+    learning_velocity without scanning revlog three times.
+    """
+    day = _day_expr(offset_s)
+    return db.all(
+        f"SELECT {day} AS day, COUNT(*) AS cnt, "
+        "SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END) AS correct, "
+        "SUM(time) AS total_time, "
+        "SUM(CASE WHEN type = 0 THEN 1 ELSE 0 END) AS new_cnt "
+        "FROM revlog WHERE id BETWEEN ? AND ? GROUP BY day ORDER BY day",
+        start_ms,
+        end_ms,
+    )
+
+
+def get_dow_hour_rollup(db, start_ms: int, end_ms: int) -> list[tuple]:
+    """(dow, hour, count, correct, total_time_ms) — max 168 rows for both hourly & heatmap."""
+    return db.all(
+        "SELECT CAST(strftime('%w', id/1000, 'unixepoch', 'localtime') AS int) AS dow, "
+        "CAST(strftime('%H', id/1000, 'unixepoch', 'localtime') AS int) AS hour, "
+        "COUNT(*) AS cnt, "
+        "SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END) AS correct, "
+        "SUM(time) AS total_time "
+        "FROM revlog WHERE id BETWEEN ? AND ? GROUP BY dow, hour",
+        start_ms,
+        end_ms,
+    )
+
+
+def get_session_durations(db, start_ms: int, end_ms: int) -> list[float]:
+    """Session durations in minutes (30-min gap = new session) computed in SQLite."""
+    try:
+        rows = db.all(
+            "WITH ordered AS ("
+            "  SELECT id, "
+            "    CASE WHEN id - LAG(id) OVER (ORDER BY id) > 1800000 THEN 1 ELSE 0 END AS is_new "
+            "  FROM revlog WHERE id BETWEEN ? AND ?"
+            "), grouped AS ("
+            "  SELECT id, "
+            "    SUM(is_new) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS grp "
+            "  FROM ordered"
+            ") "
+            "SELECT (MAX(id) - MIN(id)) / 60000.0 FROM grouped GROUP BY grp",
+            start_ms,
+            end_ms,
+        )
+        return [float(r[0] or 0.0) for r in rows]
+    except Exception:
+        # Fallback for SQLite builds without window functions
+        ids = db.list(
+            "SELECT id FROM revlog WHERE id BETWEEN ? AND ? ORDER BY id",
+            start_ms,
+            end_ms,
+        )
+        if not ids:
+            return []
+        sessions = []
+        session_start = ids[0]
+        session_end = ids[0]
+        for ts in ids[1:]:
+            if ts - session_end > 1_800_000:
+                sessions.append((session_end - session_start) / 60000.0)
+                session_start = ts
+            session_end = ts
+        sessions.append((session_end - session_start) / 60000.0)
+        return sessions
+
+
+def get_deck_performance_and_lapses(db, start_ms: int, end_ms: int) -> list[tuple]:
+    """(deck_id, total_reviews, correct, total_time_ms, lapses) in one join pass."""
+    return db.all(
+        "SELECT c.did, COUNT(*) AS total, "
+        "SUM(CASE WHEN r.ease >= 2 THEN 1 ELSE 0 END) AS correct, "
+        "SUM(r.time) AS total_time, "
+        "SUM(CASE WHEN r.ease = 1 AND r.type = 1 THEN 1 ELSE 0 END) AS lapses "
+        "FROM revlog r JOIN cards c ON r.cid = c.id "
+        "WHERE r.id BETWEEN ? AND ? "
+        "GROUP BY c.did ORDER BY total DESC",
+        start_ms,
+        end_ms,
+    )
+
+
 def get_retention_by_interval(db, start_ms: int, end_ms: int) -> list[tuple]:
-    """Per-interval-bucket retention for mature reviews.
+    """Per-interval-bucket retention for mature reviews in a single scan.
 
     Returns (bucket_label, total, correct) for predefined interval ranges.
     """
-    buckets = [
-        ("1d", 0, 1),
-        ("3d", 2, 3),
-        ("7d", 4, 7),
-        ("14d", 8, 14),
-        ("30d", 15, 30),
-        ("60d", 31, 60),
-        ("90d", 61, 90),
-        ("180d", 91, 180),
-        ("365d", 181, 365),
-    ]
+    labels = ("1d", "3d", "7d", "14d", "30d", "60d", "90d", "180d", "365d")
+    rows = db.all(
+        "SELECT "
+        "CASE "
+        "  WHEN lastIvl <= 1 THEN 0 "
+        "  WHEN lastIvl <= 3 THEN 1 "
+        "  WHEN lastIvl <= 7 THEN 2 "
+        "  WHEN lastIvl <= 14 THEN 3 "
+        "  WHEN lastIvl <= 30 THEN 4 "
+        "  WHEN lastIvl <= 60 THEN 5 "
+        "  WHEN lastIvl <= 90 THEN 6 "
+        "  WHEN lastIvl <= 180 THEN 7 "
+        "  ELSE 8 "
+        "END AS bucket, "
+        "COUNT(*) AS total, "
+        "SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END) AS correct "
+        "FROM revlog WHERE id BETWEEN ? AND ? AND type = 1 "
+        "AND lastIvl >= 0 AND lastIvl <= 365 "
+        "GROUP BY bucket ORDER BY bucket",
+        start_ms,
+        end_ms,
+    )
     results = []
-    for label, lo, hi in buckets:
-        row = db.first(
-            "SELECT COUNT(*) AS total, "
-            "SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END) AS correct "
-            "FROM revlog WHERE id BETWEEN ? AND ? AND type = 1 "
-            "AND lastIvl >= ? AND lastIvl <= ?",
-            start_ms,
-            end_ms,
-            lo,
-            hi,
-        )
-        if row and row[0] > 0:
-            results.append((label, row[0], row[1]))
+    for bucket, total, correct in rows:
+        if total and 0 <= bucket < len(labels):
+            results.append((labels[bucket], total, correct or 0))
     return results
 
 
@@ -241,17 +370,20 @@ def get_topic_performance(db, start_ms: int, end_ms: int) -> list[tuple]:
 
 
 def get_tag_performance(db, start_ms: int, end_ms: int) -> list[tuple]:
-    """(note_id, tags_string, ease, time_ms) for tag-level performance.
+    """(tags_string, total, correct, capped_time_ms) pre-aggregated per distinct tag set.
 
-    Returns per-review rows with the note's tags so we can aggregate
-    in Python (SQL can't split space-separated tags).
+    Aggregating in SQL avoids duplicating full note tag strings per review in
+    Python RAM (often 100x+ fewer rows on large collections).
     """
     return db.all(
-        "SELECT n.tags, r.ease, r.time "
+        "SELECT n.tags, COUNT(*) AS total, "
+        "SUM(CASE WHEN r.ease >= 2 THEN 1 ELSE 0 END) AS correct, "
+        "SUM(CASE WHEN r.time > 60000 THEN 60000 ELSE r.time END) AS capped_time "
         "FROM revlog r "
         "JOIN cards c ON r.cid = c.id "
         "JOIN notes n ON c.nid = n.id "
-        "WHERE r.id BETWEEN ? AND ?",
+        "WHERE r.id BETWEEN ? AND ? AND n.tags != '' AND n.tags != ' ' "
+        "GROUP BY n.tags",
         start_ms,
         end_ms,
     )

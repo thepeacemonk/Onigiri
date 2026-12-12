@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
 import requests
-from aqt import mw
 from ..core import safe_storage
 
 # (connect, read). The read side is generous on purpose: an Apps Script
@@ -35,6 +35,7 @@ REDEEM_TIMEOUT: Tuple[float, float] = (10, 90)
 CONNECT_ATTEMPTS = 3
 
 _PENDING_FILE = "redemption_requests.json"
+_PENDING_LOCK = threading.Lock()
 
 
 def _pending_path() -> str:
@@ -53,7 +54,7 @@ def _load_pending() -> Dict[str, str]:
 
 
 def _save_pending(data: Dict[str, str]) -> None:
-    if not safe_storage.atomic_write_json(_pending_path(), data):
+    if not safe_storage.atomic_write_json(_pending_path(), data, mirror=False):
         raise OSError("Could not save the reward request ID; redemption was not sent")
 
 
@@ -63,24 +64,26 @@ def request_id_for_code(code: str) -> str:
     if not key:
         return uuid.uuid4().hex
 
-    pending = _load_pending()
-    request_id = pending.get(key)
+    with _PENDING_LOCK:
+        pending = _load_pending()
+        request_id = pending.get(key)
 
-    if not request_id:
-        request_id = uuid.uuid4().hex
-        pending[key] = request_id
-        _save_pending(pending)
+        if not request_id:
+            request_id = uuid.uuid4().hex
+            pending[key] = request_id
+            _save_pending(pending)
 
-    return request_id
+        return request_id
 
 
 def clear_request_id(code: str) -> None:
     """Forget the id once the server has given a definitive answer."""
     key = _normalize(code)
-    pending = _load_pending()
+    with _PENDING_LOCK:
+        pending = _load_pending()
 
-    if pending.pop(key, None) is not None:
-        _save_pending(pending)
+        if pending.pop(key, None) is not None:
+            _save_pending(pending)
 
 
 def post_redeem(

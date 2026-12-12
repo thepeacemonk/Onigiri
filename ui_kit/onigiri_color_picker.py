@@ -82,17 +82,29 @@ def _is_dark_mode():
         return False
 
 
+_SVG_RENDERER_CACHE = {}
+
+
 def _render_svg_icon(painter, path, rect, color):
     try:
-        svg = _SVG_CACHE.get(path)
-        if svg is None:
-            with open(path, "r", encoding="utf-8") as handle:
-                svg = handle.read()
-            _SVG_CACHE[path] = svg
-        tinted = svg.replace("currentColor", color.name())
-        if tinted == svg and "<path " in tinted:
-            tinted = tinted.replace("<path ", f'<path fill="{color.name()}" ', 1)
-        renderer = QSvgRenderer(QByteArray(tinted.encode("utf-8")))
+        color_hex = color.name()
+        rkey = (path, color_hex)
+        renderer = _SVG_RENDERER_CACHE.get(rkey)
+        if renderer is None:
+            svg = _SVG_CACHE.get(path)
+            if svg is None:
+                with open(path, "r", encoding="utf-8") as handle:
+                    svg = handle.read()
+                if len(_SVG_CACHE) >= 64:
+                    _SVG_CACHE.pop(next(iter(_SVG_CACHE)))
+                _SVG_CACHE[path] = svg
+            tinted = svg.replace("currentColor", color_hex)
+            if tinted == svg and "<path " in tinted:
+                tinted = tinted.replace("<path ", f'<path fill="{color_hex}" ', 1)
+            renderer = QSvgRenderer(QByteArray(tinted.encode("utf-8")))
+            if len(_SVG_RENDERER_CACHE) >= 64:
+                _SVG_RENDERER_CACHE.pop(next(iter(_SVG_RENDERER_CACHE)))
+            _SVG_RENDERER_CACHE[rkey] = renderer
         renderer.render(painter, QRectF(rect))
     except Exception:
         pass
@@ -663,7 +675,21 @@ class OnigiriColorDialog:
             loop.quit()
 
         popup.finished.connect(finish)
-        popup.show_at_top()
-        loop.exec()
-        popup.deleteLater()
+        popup.destroyed.connect(loop.quit)
+        try:
+            root.destroyed.connect(loop.quit)
+        except Exception:
+            pass
+        try:
+            popup.show_at_top()
+            loop.exec()
+        finally:
+            try:
+                root.destroyed.disconnect(loop.quit)
+            except Exception:
+                pass
+            try:
+                popup.deleteLater()
+            except Exception:
+                pass
         return result["color"], result["ok"]

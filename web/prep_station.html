@@ -590,16 +590,32 @@ function barChart(data, id) {
 }
 function bindBarHover(root, data) {
   const totals = data.counts || [], labels = data.labels || [], series = seriesFor(data);
+  let activeDay = null;
   root.querySelectorAll('[data-bar]').forEach(bar => {
-    bar.addEventListener('pointermove', event => {
+    bar.addEventListener('pointerenter', () => {
       const day = Number(bar.dataset.bar);
-      tip.innerHTML = `<div class="tip-title"><span>${esc(labels[day] || '')}</span><b>${totals[day] || 0} cards</b></div>` +
-        kinds.map(([key, label, color]) => `<div class="tip-row"><i style="--kind-color:${color}"></i><span>${label}</span><b>${series[key][day] || 0}</b></div>`).join('');
+      if (activeDay !== day) {
+        activeDay = day;
+        tip.innerHTML = `<div class="tip-title"><span>${esc(labels[day] || '')}</span><b>${totals[day] || 0} cards</b></div>` +
+          kinds.map(([key, label, color]) => `<div class="tip-row"><i style="--kind-color:${color}"></i><span>${label}</span><b>${series[key][day] || 0}</b></div>`).join('');
+      }
+      tip.style.display = 'block';
+    });
+    bar.addEventListener('pointermove', event => {
+      if (activeDay !== Number(bar.dataset.bar)) {
+        const day = Number(bar.dataset.bar);
+        activeDay = day;
+        tip.innerHTML = `<div class="tip-title"><span>${esc(labels[day] || '')}</span><b>${totals[day] || 0} cards</b></div>` +
+          kinds.map(([key, label, color]) => `<div class="tip-row"><i style="--kind-color:${color}"></i><span>${label}</span><b>${series[key][day] || 0}</b></div>`).join('');
+      }
       tip.style.display = 'block';
       tip.style.left = event.clientX + 'px';
       tip.style.top = event.clientY + 'px';
     });
-    bar.addEventListener('pointerleave', () => tip.style.display = 'none');
+    bar.addEventListener('pointerleave', () => {
+      activeDay = null;
+      tip.style.display = 'none';
+    });
   });
 }
 function pulse(plan) {

@@ -2,7 +2,7 @@ import os
 import platform
 from datetime import datetime
 from aqt import mw
-from aqt.qt import QDialog, QVBoxLayout, Qt, QPoint, QUrl, QPixmap
+from aqt.qt import QDialog, QVBoxLayout, Qt, QPoint, QUrl, QPixmap, QTimer
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
 from aqt.webview import AnkiWebView
 from aqt.theme import theme_manager
@@ -99,10 +99,34 @@ class BirthdayDialog(QDialog):
         # Inject images
         html_content = html_content.replace("%%ICON_DATA%%", f"data:image/png;base64,{icon_data}")
 
+        self._cleaned_up = False
         self.web.stdHtml(html_content)
         
         # Bridge for the close button
         self.web.set_bridge_command(self._on_bridge_cmd, self)
+        self.finished.connect(self._cleanup)
+
+    def _cleanup(self, *_args):
+        global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _dialog is self:
+            _dialog = None
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self._cleanup()
+        super().closeEvent(event)
         
     def _pixmap_to_base64(self, pixmap: QPixmap) -> str:
         ba = QByteArray()
@@ -113,7 +137,7 @@ class BirthdayDialog(QDialog):
 
     def _on_bridge_cmd(self, cmd: str):
         if cmd == "close_dialog":
-            self.accept()
+            QTimer.singleShot(0, self.accept)
             
     # Allow closing by clicking outside (optional, but handled better in HTML overlay)
     # or Escape key (handled by QDialog automatically)
@@ -187,7 +211,10 @@ def show_birthday_dialog(user_name: str, user_age: int):
     """Creates and shows the birthday dialog."""
     global _dialog
     if _dialog:
-        _dialog.close()
+        try:
+            _dialog.close()
+        except RuntimeError:
+            _dialog = None
 
     _dialog = BirthdayDialog(user_name, user_age, mw)
     _dialog.show()

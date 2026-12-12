@@ -48,11 +48,25 @@ def safe_json(value) -> str:
     return json.dumps(value, ensure_ascii=False).replace("</", "<\\/")
 
 
-_IMAGE_URI_CACHE: Dict[tuple, str] = {}
+from collections import OrderedDict
+
+_IMAGE_URI_CACHE: "OrderedDict[tuple, str]" = OrderedDict()
+_IMAGE_URI_CACHE_MAX_ENTRIES = 24
+_IMAGE_URI_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_IMAGE_URI_CACHE_MAX_ITEM_BYTES = 8 * 1024 * 1024
+_IMAGE_URI_CACHE_BYTES = 0
+
+
+def clear_image_uri_cache() -> None:
+    """Release cached base64 image data URIs."""
+    global _IMAGE_URI_CACHE_BYTES
+    _IMAGE_URI_CACHE.clear()
+    _IMAGE_URI_CACHE_BYTES = 0
 
 
 def image_data_uri(path: str) -> str:
     """Inline a Bento logo so the WebUI never depends on web-export order."""
+    global _IMAGE_URI_CACHE_BYTES
     if not path or not os.path.isfile(path):
         return ""
     extension = os.path.splitext(path)[1].lower()
@@ -67,11 +81,21 @@ def image_data_uri(path: str) -> str:
         cache_key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
         cached = _IMAGE_URI_CACHE.get(cache_key)
         if cached is not None:
+            _IMAGE_URI_CACHE.move_to_end(cache_key)
             return cached
         with open(path, "rb") as handle:
             encoded = base64.b64encode(handle.read()).decode("ascii")
         uri = f"data:{mime};base64,{encoded}"
-        _IMAGE_URI_CACHE[cache_key] = uri
+        uri_size = len(uri)
+        if uri_size <= _IMAGE_URI_CACHE_MAX_ITEM_BYTES:
+            while _IMAGE_URI_CACHE and (
+                len(_IMAGE_URI_CACHE) >= _IMAGE_URI_CACHE_MAX_ENTRIES
+                or _IMAGE_URI_CACHE_BYTES + uri_size > _IMAGE_URI_CACHE_MAX_BYTES
+            ):
+                _, evicted = _IMAGE_URI_CACHE.popitem(last=False)
+                _IMAGE_URI_CACHE_BYTES = max(0, _IMAGE_URI_CACHE_BYTES - len(evicted))
+            _IMAGE_URI_CACHE[cache_key] = uri
+            _IMAGE_URI_CACHE_BYTES += uri_size
         return uri
     except OSError:
         return ""
@@ -632,4 +656,5 @@ class BentoSettingsDialog(QDialog):
             self.web.cleanup()
         except Exception:
             pass
+        clear_image_uri_cache()
         self.deleteLater()

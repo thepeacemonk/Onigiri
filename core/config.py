@@ -5,6 +5,7 @@ import time
 from aqt import mw
 
 from . import safe_storage
+from ..gamification.oneko.preferences import migrate_layout as _migrate_oneko_layout
 
 DEFAULT_ACCENT_COLOR = "#33AEBF"
 DEFAULT_PROFILE_LEVEL_COLOR = "#95D5E0"
@@ -334,6 +335,8 @@ DEFAULTS = {
         "total_xp": 0,
         "level": 0,
         "difficulty": "Apprendice",
+        "custom_difficulty_multiplier": 5,
+        "multiple_orders_per_day": False,
         "notifications_enabled": True,
         "show_profile_bar_progress": True,
         "show_profile_page_progress": True,
@@ -398,8 +401,10 @@ DEFAULTS = {
         # Replace Ankimon's Reviewer HUD and floating tooltips with Onigimon's
         # minimal, Onigiri-aligned HUD and notifications by default.
         "reviewer_hud_enabled": True,
+        "reviewer_hud_ankimon_notifications_enabled": True,
         "reviewer_hud_mode": "battle",  # "minimal", "battle", "war"
         "reviewer_hud_motion": "animated",  # "animated", "static"
+        "reviewer_hud_main_sprite_view": "back",  # "back", "front"
         "reviewer_hud_scale": 100,  # 75..135 (%)
         "reviewer_hud_opacity": 88,  # 0..100 (%)
         "reviewer_hud_bg_color_light": "#ffffff",
@@ -412,6 +417,7 @@ DEFAULTS = {
         "theme": "island",
         "sounds_enabled": True,
     },
+    "oneko": {"enabled": False},
     "heatmapShape": "square.svg",
     "heatmapStreakIcon": "system:fire.svg",
     "heatmapStreakIconColor": "#ff6b35",
@@ -499,6 +505,7 @@ DEFAULTS = {
     "onigiri_reviewer_slideshow_interval": 10,
     # --- Reviewer Header Dock ---
     "onigiri_reviewer_dock_mode": "static",  # "static", "minimal", "island"
+    "onigiri_island_notification_style": "expanding",
     "onigiri_reviewer_dock_icons": {},
     "onigiri_reviewer_dock_icon_colors_light": {},
     "onigiri_reviewer_dock_icon_colors_dark": {},
@@ -1403,8 +1410,11 @@ def _build_config():
         user_config = safe_storage.read_json(
             settings_path, default={}, label="Your Onigiri settings"
         )
-        raw, valid = safe_storage._try_load(settings_path)
-        loaded_from_file = bool(user_config) or (valid and isinstance(raw, dict))
+        if user_config:
+            loaded_from_file = True
+        else:
+            raw, valid = safe_storage._try_load(settings_path)
+            loaded_from_file = valid and isinstance(raw, dict)
 
     # If not found (First run for this profile), try migration from legacy shared config
     if not loaded_from_file and mw.col:
@@ -1421,6 +1431,17 @@ def _build_config():
     # Merge user settings into defaults.
     if user_config:
         merge_config(clean_config, user_config)
+    if "oneko" not in user_config and getattr(mw, "col", None):
+        legacy_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "Oneko")
+        if os.path.isfile(os.path.join(legacy_dir, "manifest.json")):
+            try:
+                from ..gamification.oneko.preferences import sanitize
+
+                legacy_oneko = mw.addonManager.getConfig("Oneko")
+                if isinstance(legacy_oneko, dict) and legacy_oneko:
+                    clean_config["oneko"] = sanitize(legacy_oneko)
+            except Exception as exc:
+                print(f"Onigiri: could not read old Oneko settings: {exc}")
     if clean_config["heatmapDefaultView"] == "terrain":
         if "heatmapTerrainEnabled" not in user_config:
             clean_config["heatmapTerrainEnabled"] = True
@@ -1800,6 +1821,7 @@ def _build_config():
                     row_span = 2
                 widget_conf["row_span"] = max(2, row_span)
             _place_external_widgets(layout_conf, external_grid_conf)
+    _migrate_oneko_layout(clean_config)
 
     # --- NEW: Sidebar Gamification Button Migration ---
     # Ensure "gamification" is in the visible list if not present anywhere
@@ -1825,22 +1847,13 @@ def _build_config():
     return clean_config
 
 
-def write_config(config):
-    """
-    Saves the provided configuration dictionary to the profile-specific JSON file.
-    """
+def write_config(config) -> bool:
+    """Save profile settings atomically and report whether they reached disk."""
     settings_path = _get_settings_path()
-    if settings_path:
-        # Atomic: the old file survives intact if the write or the app dies
-        # halfway, and a .bak plus dated snapshots are kept alongside it.
-        safe_storage.atomic_write_json(settings_path, config)
+    if not settings_path or not safe_storage.atomic_write_json(settings_path, config):
+        return False
     invalidate_config_cache()
-            
-    # Optional: We could also write to Anki's config as a backup, 
-    # but we want to simulate isolation, so maybe better not to, 
-    # or obscure it to avoid confusion in the Add-on Config dialog.
-    # For user clarity, let's NOT write to the shared config.
-    # mw.addonManager.writeConfig(get_config_id(), config)
+    return True
 
 
 def log_perf(message: str):

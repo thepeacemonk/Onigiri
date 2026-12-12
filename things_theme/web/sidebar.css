@@ -33,9 +33,8 @@ body.ba-with-side {
     var(--rf-sidebar-bg, var(--rf-paper)) var(--rf-sidebar-opacity, 100%),
     transparent
   );
-  -webkit-backdrop-filter: blur(var(--rf-sidebar-blur, 0px));
-  backdrop-filter: blur(var(--rf-sidebar-blur, 0px));
-  will-change: backdrop-filter;
+  -webkit-backdrop-filter: var(--rf-sidebar-backdrop, none);
+  backdrop-filter: var(--rf-sidebar-backdrop, none);
 }
 .ba-side, .ba-side * {
   box-sizing: border-box;
@@ -964,7 +963,7 @@ body.ba-with-side {
   background: var(--rf-accent, #0077c8);
   box-shadow: 0 0 0 2px color-mix(in srgb,
                 var(--rf-accent, #0077c8) 22%, transparent);
-  animation: ba-sync-breathe 2.8s ease-in-out infinite;
+  animation: ba-sync-breathe 2.4s ease-in-out 2;
 }
 /* "Full" — warning amber, no pulse (it's a stronger signal than pending). */
 .ba-side-item[data-cmd="sync"].ba-sync-full { color: var(--rf-learn); }

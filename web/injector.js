@@ -4,14 +4,21 @@
 
 (function () {
     // This function is now globally accessible so the engine can call it.
+    // Batch DOM writes before reads to avoid O(N) interleaved layout thrashing.
     window.updateDeckLayouts = function () {
-        document.querySelectorAll('.deck-table .decktd').forEach(cell => {
-            cell.classList.remove('is-cramped');
-            if (cell.scrollWidth > cell.clientWidth) {
-                cell.classList.add('is-cramped');
-            }
-        });
-    }
+        const cells = Array.from(document.querySelectorAll('.deck-table .decktd'));
+        if (!cells.length) return;
+        for (let i = 0; i < cells.length; i++) {
+            cells[i].classList.remove('is-cramped');
+        }
+        const cramped = new Array(cells.length);
+        for (let i = 0; i < cells.length; i++) {
+            cramped[i] = cells[i].scrollWidth > cells[i].clientWidth;
+        }
+        for (let i = 0; i < cells.length; i++) {
+            if (cramped[i]) cells[i].classList.add('is-cramped');
+        }
+    };
 
     function T(key, fallback) {
         if (window.OnigiriI18n && typeof OnigiriI18n.t === 'function') {
@@ -21,14 +28,14 @@
     }
 
     function updateDeckFocusLayout() {
-        const sidebar = document.querySelector('.sidebar-left');
+        const expandedContent = document.querySelector('.sidebar-left .sidebar-expanded-content');
         const header = document.getElementById('deck-list-header');
-        const expandedContent = sidebar ? sidebar.querySelector('.sidebar-expanded-content') : null;
         const deckListContainer = document.getElementById('deck-list-container');
+        const listSection = deckListContainer?.parentElement;
 
-        if (!sidebar || !header || !expandedContent || !deckListContainer) return;
-        if (header.parentElement !== expandedContent) {
-            expandedContent.insertBefore(header, deckListContainer);
+        if (!header || !listSection || !expandedContent?.contains(listSection)) return;
+        if (header.nextElementSibling !== deckListContainer) {
+            listSection.insertBefore(header, deckListContainer);
         }
     }
 
@@ -704,6 +711,9 @@
                     hitbox.setPointerCapture(activePointerId);
                 }
             } catch (_) {}
+            document.addEventListener('pointermove', pointermoveHandler, { passive: false });
+            document.addEventListener('pointerup', finishPointer);
+            document.addEventListener('pointercancel', finishPointer);
         };
 
         const pointermoveHandler = (e) => {
@@ -717,6 +727,9 @@
         };
 
         const finishPointer = (e) => {
+            document.removeEventListener('pointermove', pointermoveHandler);
+            document.removeEventListener('pointerup', finishPointer);
+            document.removeEventListener('pointercancel', finishPointer);
             if (!isResizing) return;
             isResizing = false;
             activePointerId = null;
@@ -776,9 +789,6 @@
 
         hitbox.addEventListener('pointerdown', pointerdownHandler);
         handle.setAttribute('aria-pressed', 'false');
-        document.addEventListener('pointermove', pointermoveHandler, { passive: false });
-        document.addEventListener('pointerup', finishPointer);
-        document.addEventListener('pointercancel', finishPointer);
         document.addEventListener('pointerdown', documentPointerdownHandler);
     }
 
@@ -1216,8 +1226,13 @@
                 if (shouldPrepareAnimation) void edgePill.offsetWidth;
                 setEdgeHover(true);
             };
-            const edgeHoverHandler = (event) => {
-                if (!edgePill || !sidebarEl) return;
+            let edgeHoverRaf = 0;
+            let pendingHoverEvent = null;
+            const processEdgeHover = () => {
+                edgeHoverRaf = 0;
+                const event = pendingHoverEvent;
+                pendingHoverEvent = null;
+                if (!event || !edgePill || !sidebarEl) return;
                 if (sidebarEl.classList.contains('sidebar-collapsed')) return;
                 if (edgePill.classList.contains('is-resizing')) return;
                 if (edgePill.contains(event.target)) {
@@ -1248,9 +1263,15 @@
                     setEdgeHover(false, 180);
                 }
             };
+            const edgeHoverHandler = (event) => {
+                pendingHoverEvent = { clientX: event.clientX, clientY: event.clientY, target: event.target };
+                if (!edgeHoverRaf) {
+                    edgeHoverRaf = requestAnimationFrame(processEdgeHover);
+                }
+            };
             edgePill.addEventListener('mouseenter', showEdgeHover);
             edgePill.addEventListener('mouseleave', () => setEdgeHover(false, 180));
-            document.addEventListener('mousemove', edgeHoverHandler);
+            document.addEventListener('mousemove', edgeHoverHandler, { passive: true });
             edgeToggleBtn.addEventListener('click', () => {
                 toggleSidebar();
                 edgeToggleBtn.blur();
@@ -1264,10 +1285,18 @@
                 });
             }
             window.addEventListener('resize', scheduleSidebarEdgeToggle);
+            let edgeToggleObserver = null;
             if (typeof ResizeObserver !== 'undefined') {
-                const edgeToggleObserver = new ResizeObserver(scheduleSidebarEdgeToggle);
+                edgeToggleObserver = new ResizeObserver(scheduleSidebarEdgeToggle);
                 edgeToggleObserver.observe(sidebarEl);
             }
+            window.addEventListener('pagehide', () => {
+                if (edgeHoverRaf) { cancelAnimationFrame(edgeHoverRaf); edgeHoverRaf = 0; }
+                pendingHoverEvent = null;
+                document.removeEventListener('mousemove', edgeHoverHandler);
+                window.removeEventListener('resize', scheduleSidebarEdgeToggle);
+                if (edgeToggleObserver) { edgeToggleObserver.disconnect(); edgeToggleObserver = null; }
+            }, { once: true });
             scheduleSidebarEdgeToggle();
         }
 
@@ -1277,7 +1306,7 @@
         setupActionButtons(); // Initialize action buttons
         setupArchivedHomeButton();
         updateDeckLayouts(); // Initial call
-        updateDeckFocusLayout(); // Add this line to handle initial state
+        updateDeckFocusLayout();
 
     }
 

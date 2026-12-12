@@ -190,8 +190,8 @@ html body .ba-as-reveal-button:hover {
     var(--rf-panel) var(--rf-widgets-opacity, 100%),
     transparent
   );
-  -webkit-backdrop-filter: blur(var(--rf-widgets-blur, 0));
-  backdrop-filter: blur(var(--rf-widgets-blur, 0));
+  -webkit-backdrop-filter: var(--rf-widgets-backdrop, none);
+  backdrop-filter: var(--rf-widgets-backdrop, none);
 }
 
 .ba-as-section-head {

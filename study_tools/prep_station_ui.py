@@ -94,6 +94,21 @@ def _write_qss_icon(svg: str, name: str) -> str:
     if not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as f:
             f.write(svg)
+        try:
+            entries = [
+                os.path.join(cache_dir, fn)
+                for fn in os.listdir(cache_dir)
+                if fn.endswith(".svg")
+            ]
+            if len(entries) > 48:
+                entries.sort(key=lambda p: os.path.getmtime(p))
+                for stale in entries[:-48]:
+                    try:
+                        os.remove(stale)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return path.replace(os.sep, "/")
 
 
@@ -239,6 +254,34 @@ def circular_pixmap(source_image: QImage, size: int) -> QPixmap:
     return target
 
 
+from collections import OrderedDict
+
+_ICON_PIXMAP_CACHE: "OrderedDict[tuple, QPixmap]" = OrderedDict()
+_ICON_PIXMAP_CACHE_MAX = 128
+_COVER_PIXMAP_CACHE: "OrderedDict[tuple, QPixmap]" = OrderedDict()
+_COVER_PIXMAP_CACHE_MAX = 32
+_BLURRED_BAND_CACHE: "OrderedDict[tuple, QPixmap]" = OrderedDict()
+_BLURRED_BAND_CACHE_MAX = 32
+
+
+def _lru_put(cache: "OrderedDict", key, value, max_size: int):
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > max_size:
+        cache.popitem(last=False)
+    return value
+
+
+def _file_stat_sig(path: str) -> tuple:
+    if not path:
+        return ("", 0, 0)
+    try:
+        st = os.stat(path)
+        return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path, 0, 0)
+
+
 def render_icon_pixmap(addon_path: str, icon_value: str, color: str, size: int) -> QPixmap:
     """Resolve a deck-icon-picker value (emoji:/system:/filename) into a pixmap.
 
@@ -249,12 +292,20 @@ def render_icon_pixmap(addon_path: str, icon_value: str, color: str, size: int) 
     from ..ui_kit.emoji_sprites import path_for_emoji
 
     size = max(1, int(size))
+    if not icon_value:
+        pixmap = QPixmap(size * 2, size * 2)
+        pixmap.setDevicePixelRatio(2.0)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        return pixmap
+    icon_value = str(icon_value)
+    cache_key = (addon_path, icon_value, str(color), size)
+    cached = _ICON_PIXMAP_CACHE.get(cache_key)
+    if cached is not None:
+        _ICON_PIXMAP_CACHE.move_to_end(cache_key)
+        return cached
     pixmap = QPixmap(size * 2, size * 2)
     pixmap.setDevicePixelRatio(2.0)
     pixmap.fill(Qt.GlobalColor.transparent)
-    if not icon_value:
-        return pixmap
-    icon_value = str(icon_value)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -301,7 +352,7 @@ def render_icon_pixmap(addon_path: str, icon_value: str, color: str, size: int) 
     except Exception:
         pass
     painter.end()
-    return pixmap
+    return _lru_put(_ICON_PIXMAP_CACHE, cache_key, pixmap, _ICON_PIXMAP_CACHE_MAX)
 
 
 PREP_THUMBNAIL_DIR = "prep_station_thumbnails"
@@ -319,6 +370,11 @@ def load_cover_pixmap(path: str, target_w: int, target_h: int) -> QPixmap | None
     """Load an image scaled+center-cropped to fill a target_w x target_h box."""
     if not path or target_w <= 0 or target_h <= 0:
         return None
+    cache_key = (_file_stat_sig(path), int(target_w), int(target_h))
+    cached = _COVER_PIXMAP_CACHE.get(cache_key)
+    if cached is not None:
+        _COVER_PIXMAP_CACHE.move_to_end(cache_key)
+        return cached
     source = QPixmap(path)
     if source.isNull():
         return None
@@ -326,7 +382,8 @@ def load_cover_pixmap(path: str, target_w: int, target_h: int) -> QPixmap | None
                             Qt.TransformationMode.SmoothTransformation)
     x = max(0, (scaled.width() - target_w) // 2)
     y = max(0, (scaled.height() - target_h) // 2)
-    return scaled.copy(x, y, target_w, target_h)
+    cropped = scaled.copy(x, y, target_w, target_h)
+    return _lru_put(_COVER_PIXMAP_CACHE, cache_key, cropped, _COVER_PIXMAP_CACHE_MAX)
 
 
 def resolve_plan_color(plan: dict, dark: bool | None = None) -> str:
@@ -373,11 +430,27 @@ def paint_plan_band(painter: "QPainter", band_rect: QRectF, plan: dict, addon_pa
     painter.fillRect(band_rect, QBrush(color))
 
     thumb_path = "" if plan.get("color_only") else plan_thumbnail_path(addon_path, plan)
-    thumb = load_cover_pixmap(thumb_path, int(band_rect.width()), int(band_rect.height())) if thumb_path else None
-    if thumb is not None:
-        blur = max(0, min(100, plan.get("thumbnail_blur", 0)))
+    tw, th = int(band_rect.width()), int(band_rect.height())
+    blur = max(0, min(100, plan.get("thumbnail_blur", 0)))
+    thumb = None
+    if thumb_path and tw > 0 and th > 0:
         if blur:
-            thumb = blur_pixmap(thumb, blur * 0.3)
+            blur_key = (_file_stat_sig(thumb_path), tw, th, blur)
+            thumb = _BLURRED_BAND_CACHE.get(blur_key)
+            if thumb is not None:
+                _BLURRED_BAND_CACHE.move_to_end(blur_key)
+            else:
+                base = load_cover_pixmap(thumb_path, tw, th)
+                if base is not None:
+                    thumb = _lru_put(
+                        _BLURRED_BAND_CACHE,
+                        blur_key,
+                        blur_pixmap(base, blur * 0.3),
+                        _BLURRED_BAND_CACHE_MAX,
+                    )
+        else:
+            thumb = load_cover_pixmap(thumb_path, tw, th)
+    if thumb is not None:
         opacity = max(0, min(100, plan.get("thumbnail_opacity", 100))) / 100.0
         painter.save()
         painter.setOpacity(opacity)
@@ -595,10 +668,12 @@ class WeeklyChart(QWidget):
     def mouseMoveEvent(self, event) -> None:
         if self._number_mode == "hover" and self._points:
             idx = self._nearest_index(event.position().x())
-            if idx is not None:
-                self._show_bubble(idx)
-            else:
-                self._hide_bubble()
+            if idx != getattr(self, "_hover_idx", None):
+                self._hover_idx = idx
+                if idx is not None:
+                    self._show_bubble(idx)
+                else:
+                    self._hide_bubble()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -623,6 +698,7 @@ class WeeklyChart(QWidget):
         self._bubble.show_for(value, label, anchor)
 
     def _hide_bubble(self) -> None:
+        self._hover_idx = None
         if self._bubble is not None:
             self._bubble.hide()
 
@@ -2460,7 +2536,10 @@ class IconButton(QPushButton):
                     pg.x() + (pg.width() - dg.width()) // 2,
                     pg.y() + (pg.height() - dg.height()) // 2,
                 )
-            dlg.exec()
+            try:
+                dlg.exec()
+            finally:
+                dlg.deleteLater()
         except Exception as e:
             try:
                 from aqt.utils import tooltip

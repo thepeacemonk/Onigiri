@@ -1,0 +1,139 @@
+/* Shared by the live Overview and its Settings preview. */
+.onigiri-overview-segments {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 4px;
+    overflow: hidden;
+    border: 1px solid var(--overview-box-border, var(--ovstyle-box-border, var(--border, #565656)));
+    /* Keep wrapped rows clear of the corners on very narrow windows. */
+    border-radius: min(26px, var(--overview-study-button-radius, var(--ovstyle-study-btn-radius, 999px)));
+    background: var(--overview-action-button-bg, var(--ovstyle-box-bg, transparent));
+}
+.onigiri-overview-segments > .onigiri-segment,
+.onigiri-overview-segments > #study,
+.onigiri-overview-segments > #onigiri-reveal-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px !important;
+    height: 44px;
+    margin: 0 !important;
+    padding: 10px !important;
+    border: 0 !important;
+    border-radius: var(--overview-study-button-radius, var(--ovstyle-study-btn-radius, 999px)) !important;
+    box-shadow: none !important;
+    transform: none !important;
+    cursor: pointer;
+    text-decoration: none;
+}
+.onigiri-overview-segments > .onigiri-segment:hover {
+    filter: brightness(1.12);
+}
+.onigiri-overview-segments > .onigiri-segment:focus-visible {
+    outline: 2px solid var(--accent-color, var(--ovstyle-accent, #00b3c4));
+    outline-offset: -4px;
+}
+.onigiri-segment-icon {
+    display: block;
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+    background-color: currentColor;
+    -webkit-mask-image: var(--segment-icon);
+    mask-image: var(--segment-icon);
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    pointer-events: none;
+}
+.onigiri-segment-icon.is-emoji {
+    background: none;
+    font-size: 22px;
+    line-height: 1;
+}
+
+/* The Dock's shared spring controller moves this pill between actions. */
+.onigiri-overview-segments {
+    position: relative;
+    isolation: isolate;
+    touch-action: pan-y;
+}
+.onigiri-overview-segments > .onigiri-segment {
+    position: relative;
+    z-index: 1;
+}
+.onigiri-overview-segments.has-selection > .onigiri-segment {
+    background: transparent !important;
+    filter: none;
+}
+.onigiri-overview-segments > #study.add-button-dashed,
+.onigiri-overview-segments > #study.add-button-dashed:hover {
+    transform: none !important;
+}
+.onigiri-overview-segments.has-selection > #study.add-button-dashed {
+    background: transparent !important;
+    color: var(--fg, var(--ovstyle-text, inherit)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+.onigiri-overview-segments > .onigiri-dock-indicator {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+    background: var(--overview-study-button-bg, var(--ovstyle-study-btn-bg, var(--accent-color, #00b3c4)));
+    opacity: 0;
+    transition: opacity 150ms ease;
+}
+.onigiri-overview-segments > .onigiri-dock-ink {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    color: var(--overview-study-button-fg, var(--ovstyle-study-btn-fg, #000)) !important;
+    opacity: 0;
+    transition: opacity 150ms ease;
+}
+.onigiri-overview-segments.has-selection > .onigiri-dock-indicator,
+.onigiri-overview-segments.has-selection > .onigiri-dock-ink {
+    opacity: 1;
+}
+.onigiri-overview-segments .onigiri-dock-ink .onigiri-compact-ink-icon {
+    position: absolute;
+    display: block;
+    width: 22px;
+    height: 22px;
+    pointer-events: none;
+    transform-origin: center;
+    background-color: currentColor;
+    -webkit-mask-image: var(--segment-icon);
+    mask-image: var(--segment-icon);
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+}
+.onigiri-overview-segments .onigiri-compact-ink-icon.is-emoji {
+    background: none;
+    font-size: 22px;
+    line-height: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+    .onigiri-overview-segments > .onigiri-dock-indicator,
+    .onigiri-overview-segments > .onigiri-dock-ink {
+        transition: none;
+    }
+}

@@ -165,10 +165,13 @@ def _normalize_source_ids(source_dids: Any, deck_names: Mapping[str, str]) -> Li
         raw_ids.append(did)
         seen.add(did)
 
-    try:
-        base_order = deck_drag_drop._current_tree_order()
-    except Exception:
+    if len(raw_ids) <= 1:
         base_order = list(deck_names.keys())
+    else:
+        try:
+            base_order = deck_drag_drop._current_tree_order()
+        except Exception:
+            base_order = list(deck_names.keys())
     return deck_drag_drop._normalize_source_ids(raw_ids, base_order, deck_names)
 
 

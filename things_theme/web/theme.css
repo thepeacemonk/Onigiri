@@ -250,27 +250,27 @@ body::before {
   background: var(--rf-glow);
 }
 
-/* Optional Kome wallpaper. Surface effects are scoped to the deck browser
-   and only activate when a picture is selected, preserving the plain theme's
-   established appearance. */
+/* Optional Kome wallpaper. Rendered once on a fixed compositor layer so
+   scrolling stays compositor-threaded (no duplicate background-attachment:fixed
+   repaints on html + body) while backdrop-filter surfaces still sample it. */
 :root[data-rf-background="image"] {
   background-color: var(--rf-paper) !important;
-  background-image: var(--rf-background-image) !important;
-  background-position: center !important;
-  background-repeat: no-repeat !important;
-  background-size: cover !important;
-  background-attachment: fixed !important;
+  background-image: none !important;
+}
+:root[data-rf-background="image"]::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--rf-background-image);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 :root[data-rf-background="image"] body {
-  /* Paint the same fixed wallpaper on the body layer as well as the canvas.
-     Chromium can then sample it reliably for fixed-element backdrop filters
-     such as the Things sidebar. */
   background-color: transparent !important;
-  background-image: var(--rf-background-image) !important;
-  background-position: center !important;
-  background-repeat: no-repeat !important;
-  background-size: cover !important;
-  background-attachment: fixed !important;
+  background-image: none !important;
 }
 .descfont { color: var(--rf-ink-dim) !important; }
 
@@ -574,8 +574,8 @@ body::before {
     var(--rf-panel) var(--rf-widgets-opacity, 100%),
     transparent
   );
-  -webkit-backdrop-filter: blur(var(--rf-widgets-blur, 0px));
-  backdrop-filter: blur(var(--rf-widgets-blur, 0px));
+  -webkit-backdrop-filter: var(--rf-widgets-backdrop, none);
+  backdrop-filter: var(--rf-widgets-backdrop, none);
 }
 .ba-analytics-head {
   display: flex;
@@ -950,9 +950,13 @@ body::before {
   flex: none;
   color: var(--rf-hm-l4);
   /* Pivot near the base so the flicker reads as the tip dancing,
-     not the whole glyph drifting. */
+     not the whole glyph drifting. Finite pulse on mount/hover keeps the
+     compositor idle when the user isn't interacting. */
   transform-origin: 50% 82%;
-  animation: ba-streak-flicker 4.4s ease-in-out infinite;
+  animation: ba-streak-flicker 2.2s ease-in-out 1;
+}
+.ba-streak:hover .ba-streak-fire {
+  animation: ba-streak-flicker 1.8s ease-in-out 1;
 }
 .ba-streak-n {
   font: 700 36px/1 var(--rf-sans);

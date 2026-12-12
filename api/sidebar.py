@@ -244,6 +244,11 @@ def render_sidebar_entry(entry_id: str) -> str:
 
 def _ensure_layout_entry(entry: SidebarEntry) -> None:
     try:
+        ro_conf = config.get_config_readonly()
+        ro_layout = ro_conf.get("sidebarButtonLayout")
+        if isinstance(ro_layout, dict):
+            if entry.entry_id in (ro_layout.get("visible") or ()) or entry.entry_id in (ro_layout.get("archived") or ()):
+                return
         conf = config.get_config()
         layout = conf.setdefault("sidebarButtonLayout", {"visible": [], "archived": []})
         visible = layout.setdefault("visible", [])
@@ -259,6 +264,9 @@ def _ensure_layout_entry(entry: SidebarEntry) -> None:
 
 
 _ICON_OVERRIDE_CACHE: Dict[str, str] = {}
+_ICON_OVERRIDE_CACHE_MAX = 128
+_RASTER_MASK_CACHE: Dict[bytes, str] = {}
+_RASTER_MASK_CACHE_MAX = 64
 
 
 def _load_icon_override(entry_id: str) -> str:
@@ -287,6 +295,8 @@ def _load_icon_override(entry_id: str) -> str:
     except Exception:
         content = ""
 
+    if len(_ICON_OVERRIDE_CACHE) >= _ICON_OVERRIDE_CACHE_MAX:
+        _ICON_OVERRIDE_CACHE.pop(next(iter(_ICON_OVERRIDE_CACHE)))
     _ICON_OVERRIDE_CACHE[cache_key] = content
     return content
 
@@ -486,6 +496,12 @@ def _raster_to_luminance_mask_data_uri(raw: bytes) -> str:
     - We auto-detect if inversion is needed using corner luminance.
     - Original alpha (if present) is preserved by multiplying with luminance alpha.
     """
+    import hashlib
+
+    cache_key = hashlib.sha256(raw).digest()
+    cached = _RASTER_MASK_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     # Import Qt lazily so this module still loads in non-GUI contexts.
     try:
         from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -568,7 +584,11 @@ def _raster_to_luminance_mask_data_uri(raw: bytes) -> str:
                 open_mode = QIODevice.OpenModeFlag.WriteOnly
     qbuf.open(open_mode)
     image.save(qbuf, "PNG")
-    return f"data:image/png;base64,{base64.b64encode(bytes(buffer)).decode('ascii')}"
+    result = f"data:image/png;base64,{base64.b64encode(bytes(buffer)).decode('ascii')}"
+    if len(_RASTER_MASK_CACHE) >= _RASTER_MASK_CACHE_MAX:
+        _RASTER_MASK_CACHE.pop(next(iter(_RASTER_MASK_CACHE)))
+    _RASTER_MASK_CACHE[cache_key] = result
+    return result
 
 
 def _reset_toolbar_entries() -> None:

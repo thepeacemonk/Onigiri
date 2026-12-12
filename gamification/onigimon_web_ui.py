@@ -32,6 +32,7 @@ from .onigimon import (
     _onigimon_scene_image_url,
     manager,
 )
+from .onigimon_hud import _inventory_sort_key
 from .reward_redemption import REWARD_API_URL, apply_reward
 
 
@@ -124,6 +125,11 @@ def onigimon_payload() -> Dict[str, Any]:
             {"key": item_key, "label": _label(item_key), "count": int(inventory.get(item_key, 0) or 0), "icon": _item_asset_url(ITEMS.get(item_key, {})), "status": _item_status(item_key)}
             for item_key in definition["items"] if int(inventory.get(item_key, 0) or 0) > 0
         ]
+        status_items.sort(
+            key=lambda item: _inventory_sort_key(
+                item["key"], item["label"], item["count"], True, ITEMS.get(item["key"], {})
+            )
+        )
         status_label = tr(f"onigimon_status_{key}", key.title())
         statuses.append({
             "id": key,
@@ -143,6 +149,11 @@ def onigimon_payload() -> Dict[str, Any]:
             if item["key"] not in backpack_keys:
                 backpack.append(item)
                 backpack_keys.add(item["key"])
+    backpack.sort(
+        key=lambda item: _inventory_sort_key(
+            item["key"], item["label"], item["count"], True, ITEMS.get(item["key"], {})
+        )
+    )
     market = []
     bought = set(raw.get("marketPurchased") or [])
     for offer in raw.get("marketItems") or []:
@@ -241,15 +252,36 @@ class OnigimonWebDialog(QDialog):
         self.setWindowTitle(tr("onigimon_care_window_title"))
         self.resize(980, 720)
         self.setMinimumSize(720, 540)
+        self._cleaned_up = False
         self.web = AnkiWebView(self)
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._cleanup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.web)
         self._render()
 
-    def closeEvent(self, event) -> None:
+    def _cleanup(self, *_args) -> None:
+        global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _dialog is self:
+            _dialog = None
         self._refresh_deck_browser()
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._cleanup()
         super().closeEvent(event)
 
     def _render(self) -> None:
@@ -293,6 +325,8 @@ class OnigimonWebDialog(QDialog):
         )
 
     def _push(self, notice: Dict[str, Any] | None = None) -> None:
+        if self._cleaned_up:
+            return
         payload = json.dumps(onigimon_payload(), ensure_ascii=False).replace("</", "<\\/")
         try:
             self.web.eval(f"window.onOnigimonData && window.onOnigimonData({payload}, {json.dumps(notice or {}, ensure_ascii=False)});")
@@ -363,8 +397,14 @@ class OnigimonWebDialog(QDialog):
 
     def _redeem(self, code: str) -> None:
         self._push({"message": tr("verifying", "Verifying…"), "kind": "pending"})
+        profile = getattr(getattr(mw, "pm", None), "name", "default")
+        try:
+            request_id = redeem_net.request_id_for_code(code)
+        except Exception:
+            self._push({"message": tr("redeem_failed", "Could not redeem this code."), "kind": "error"})
+            return
         def request():
-            return redeem_net.post_redeem(REWARD_API_URL, {"code": code, "client": "onigiri", "profile": getattr(mw.pm, "name", "default"), "context": "onigimon", "request_id": redeem_net.request_id_for_code(code)})
+            return redeem_net.post_redeem(REWARD_API_URL, {"code": code, "client": "onigiri", "profile": profile, "context": "onigimon", "request_id": request_id})
         def done(future):
             try:
                 response = future.result()
@@ -405,9 +445,13 @@ class OnigimonWebDialog(QDialog):
 _dialog = None
 
 
-def open_onigimon_care_dialog() -> None:
+def open_onigimon_care_dialog():
     global _dialog
     if _dialog is not None:
-        _dialog.close()
+        try:
+            _dialog.close()
+        except RuntimeError:
+            _dialog = None
     _dialog = OnigimonWebDialog(mw)
     _dialog.show()
+    return _dialog

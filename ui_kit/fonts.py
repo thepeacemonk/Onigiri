@@ -76,6 +76,34 @@ FONTS = {
 }
 
 _USER_FONTS_CACHE = {}
+_REGISTERED_FONTS = {}
+
+
+def register_application_font(font_path: str) -> list:
+    """Keep a single Qt registration for the current version of a font file."""
+    if not font_path:
+        return []
+    abs_path = os.path.abspath(font_path)
+    try:
+        st = os.stat(abs_path)
+    except OSError:
+        return []
+    signature = (st.st_mtime_ns, st.st_size)
+    cached = _REGISTERED_FONTS.get(abs_path)
+    if cached is not None and cached[0] == signature:
+        return list(cached[2])
+    _unregister_application_font(abs_path)
+    font_id = QFontDatabase.addApplicationFont(abs_path)
+    families = list(QFontDatabase.applicationFontFamilies(font_id)) if font_id != -1 else []
+    if font_id != -1:
+        _REGISTERED_FONTS[abs_path] = (signature, font_id, tuple(families))
+    return families
+
+
+def _unregister_application_font(abs_path: str) -> None:
+    registered = _REGISTERED_FONTS.pop(abs_path, None)
+    if registered is not None:
+        QFontDatabase.removeApplicationFont(registered[1])
 
 
 def _fonts_dir_signature(fonts_dir: str):
@@ -103,22 +131,24 @@ def load_user_fonts(addon_path: str) -> dict:
     cached = _USER_FONTS_CACHE.get(addon_path)
     if cached and cached[0] == signature:
         return cached[1].copy()
+    if cached:
+        removed_files = cached[1].keys() - {filename for filename, _, _ in signature}
+        for filename in removed_files:
+            _unregister_application_font(os.path.abspath(os.path.join(fonts_dir, filename)))
 
     user_fonts = {}
     for filename, _, _ in signature:
         font_path = os.path.join(fonts_dir, filename)
-        font_id = QFontDatabase.addApplicationFont(font_path)
-        if font_id != -1:
-            font_families = QFontDatabase.applicationFontFamilies(font_id)
-            if font_families:
-                display_name = font_families[0]
-                pretty_name = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").title()
-                user_fonts[filename] = {
-                    "name": pretty_name,
-                    "family": display_name,
-                    "file": filename,
-                    "user": True,  # Flag to identify as a user-added font
-                }
+        font_families = register_application_font(font_path)
+        if font_families:
+            display_name = font_families[0]
+            pretty_name = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").title()
+            user_fonts[filename] = {
+                "name": pretty_name,
+                "family": display_name,
+                "file": filename,
+                "user": True,  # Flag to identify as a user-added font
+            }
     _USER_FONTS_CACHE[addon_path] = (signature, user_fonts.copy())
     return user_fonts
 
@@ -144,7 +174,7 @@ def register_poppins_qt(addon_path: str) -> None:
     for filename, _weight, _style in POPPINS_WEIGHTS:
         path = os.path.join(base, filename)
         try:
-            QFontDatabase.addApplicationFont(path)
+            register_application_font(path)
         except Exception:
             pass
     _POPPINS_QT_REGISTERED.add(addon_path)
@@ -169,3 +199,37 @@ def poppins_font_face_css(addon_package: str) -> str:
         )
     return "".join(faces)
 # <<< END NEW CODE >>>
+
+
+def import_user_font(addon_path: str, source: str) -> str:
+    """Copy a validated TTF into the persistent font library without replacing files."""
+    import shutil
+
+    filename = os.path.basename(source)
+    stem, extension = os.path.splitext(filename)
+    if extension.lower() != ".ttf":
+        raise ValueError("Select a .ttf font file.")
+    fonts_dir = os.path.join(addon_path, "user_files", "fonts")
+    os.makedirs(fonts_dir, exist_ok=True)
+    counter = 1
+    while True:
+        filename = stem + (f"_{counter}" if counter > 1 else "") + extension
+        destination = os.path.join(fonts_dir, filename)
+        try:
+            output = open(destination, "xb")
+            break
+        except FileExistsError:
+            counter += 1
+    try:
+        with output, open(source, "rb") as input_file:
+            shutil.copyfileobj(input_file, output)
+        if not register_application_font(destination):
+            raise ValueError("This file could not be loaded as a font.")
+    except Exception:
+        _unregister_application_font(os.path.abspath(destination))
+        try:
+            os.remove(destination)
+        except OSError:
+            pass
+        raise
+    return filename

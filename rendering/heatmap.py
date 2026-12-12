@@ -52,9 +52,10 @@ def browser_search_for_date(date_key: str, today_date_key: str) -> str:
 
 
 def invalidate_heatmap_cache():
-    global _HEATMAP_CACHE, _HEATMAP_CACHE_TIME
+    global _HEATMAP_CACHE, _HEATMAP_CACHE_TIME, _HEATMAP_CACHE_KEY
     _HEATMAP_CACHE = None
     _HEATMAP_CACHE_TIME = 0
+    _HEATMAP_CACHE_KEY = None
 
 def _past_reviews_by_day(offset_seconds, today_start_ms):
     """(day_key, count) for every day before today, cached for the session.
@@ -245,14 +246,39 @@ def get_heatmap_data():
         "firstYear": first_year,
     }
 
+_HEATMAP_CACHE_KEY = None
+
+
 def get_heatmap_and_config():
     """Helper to bundle heatmap data and configuration together for JavaScript."""
-    global _HEATMAP_CACHE, _HEATMAP_CACHE_TIME
+    global _HEATMAP_CACHE, _HEATMAP_CACHE_TIME, _HEATMAP_CACHE_KEY
+    conf = config.get_config_readonly()
+    from ..core.translations import current_language, tr
+    cache_key = (
+        id(getattr(mw, "col", None)),
+        getattr(getattr(mw, "pm", None), "name", ""),
+        current_language(),
+        conf.get("heatmapShape", DEFAULTS["heatmapShape"]),
+        conf.get("heatmapStreakIcon", DEFAULTS.get("heatmapStreakIcon", "system:fire.svg")),
+        conf.get("heatmapStreakIconColor", DEFAULTS.get("heatmapStreakIconColor", "#ff6b35")),
+        conf.get("heatmapStreakIconZeroColor", DEFAULTS.get("heatmapStreakIconZeroColor", "#8f8f8f")),
+        conf.get("heatmapShowStreak", DEFAULTS["heatmapShowStreak"]),
+        conf.get("heatmapShowMonths", DEFAULTS["heatmapShowMonths"]),
+        conf.get("heatmapShowWeekdays", DEFAULTS["heatmapShowWeekdays"]),
+        conf.get("heatmapShowWeekHeader", DEFAULTS["heatmapShowWeekHeader"]),
+        conf.get("heatmapParticlesAnimation", DEFAULTS["heatmapParticlesAnimation"]),
+        conf.get("heatmapTerrainEnabled", DEFAULTS["heatmapTerrainEnabled"]),
+        conf.get("heatmapDefaultView", DEFAULTS["heatmapDefaultView"]),
+        conf.get("heatmapWeekStart", DEFAULTS.get("heatmapWeekStart", "monday")),
+    )
     now = time.time()
-    if _HEATMAP_CACHE is not None and (now - _HEATMAP_CACHE_TIME) < _HEATMAP_CACHE_TTL:
+    if (
+        _HEATMAP_CACHE is not None
+        and _HEATMAP_CACHE_KEY == cache_key
+        and (now - _HEATMAP_CACHE_TIME) < _HEATMAP_CACHE_TTL
+    ):
         return _HEATMAP_CACHE
 
-    conf = config.get_config_readonly()
     heatmap_data = get_heatmap_data()
 
     addon_path = os.path.dirname(os.path.dirname(__file__))
@@ -306,6 +332,7 @@ def get_heatmap_and_config():
         return svg
 
     svg_content = icon_svg_content(shape_filename, "square.svg")
+    system_square = system_icon_path("square.svg")
     streak_icon_filename = conf.get("heatmapStreakIcon", DEFAULTS.get("heatmapStreakIcon", "system:fire.svg"))
     if str(streak_icon_filename).startswith("emoji:"):
         streak_icon_filename = DEFAULTS.get("heatmapStreakIcon", "system:fire.svg")
@@ -314,6 +341,11 @@ def get_heatmap_and_config():
     from ..core.translations import current_language, tr
     heatmap_config = {
         "heatmapSvgContent": svg_content,
+        "heatmapNativeSquare": bool(
+            system_square
+            and not str(shape_filename).startswith("emoji:")
+            and shape_file_path(shape_filename) == system_square
+        ),
         "heatmapStreakIconSvgContent": streak_svg_content,
         "heatmapStreakIconColor": conf.get("heatmapStreakIconColor", DEFAULTS.get("heatmapStreakIconColor", "#ff6b35")),
         "heatmapStreakIconZeroColor": conf.get("heatmapStreakIconZeroColor", DEFAULTS.get("heatmapStreakIconZeroColor", "#8f8f8f")),
@@ -338,5 +370,6 @@ def get_heatmap_and_config():
         }
     }
     _HEATMAP_CACHE = (heatmap_data, heatmap_config)
+    _HEATMAP_CACHE_KEY = cache_key
     _HEATMAP_CACHE_TIME = now
     return _HEATMAP_CACHE

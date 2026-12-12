@@ -26,10 +26,35 @@ _HP_DELTA_RE = re.compile(r"^\s*([+-]\s*\d+)\s*HP\s*$", re.IGNORECASE)
 
 VALID_HUD_MODES = ("minimal", "battle", "war")
 VALID_HUD_MOTIONS = ("animated", "static")
+VALID_HUD_SPRITE_VIEWS = ("back", "front")
 _EXCLUDED_INVENTORY_KEYS = frozenset(
     {"berries", "play_action", "train_action", "daily_gift_action"}
 )
 _PASSIVE_INVENTORY_KEYS = frozenset({"pokeballs"})
+_PRIMARY_HP_XP_KEYS = frozenset({"medicine", "exp_candy", "petal_red", "mints"})
+# Known battle HP / XP / Bond XP effects from onigimon.py's use_item()
+# (used alongside numeric fields on ITEMS metadata so items with hardcoded
+# effects like exp_candy, curry_ingredients, mints, and poke_candies rank accurately).
+_ITEM_STAT_FALLBACKS: Dict[str, Tuple[int, int, int]] = {
+    "medicine": (50, 0, 0),
+    "petal_red": (18, 0, 0),
+    "mints": (10, 8, 0),
+    "exp_candy": (0, 50, 20),
+    "curry_ingredients": (0, 15, 0),
+    "mint_attack_food": (0, 8, 0),
+    "poke_candies": (0, 5, 8),
+    "held_macho_brace": (0, 0, 12),
+    "held_power_weight": (0, 0, 10),
+    "berry_lum": (50, 3, 0),
+    "berry_sitrus": (30, 3, 0),
+    "berry_oran": (20, 3, 0),
+    "berry_leppa": (15, 3, 6),
+    "berry_aspear": (10, 3, 0),
+    "berry_pecha": (8, 3, 0),
+    "berry_rawst": (8, 3, 0),
+    "berry_cheri": (5, 3, 0),
+    "berry_chesto": (5, 3, 0),
+}
 
 _BOOST_MULTS = {
     1: "×1.5",
@@ -122,9 +147,16 @@ def get_hud_style_settings(conf: Optional[Dict[str, Any]] = None) -> Dict[str, A
     if motion not in VALID_HUD_MOTIONS:
         motion = "animated"
 
+    main_sprite_view = str(
+        og.get("reviewer_hud_main_sprite_view", "back") or "back"
+    ).strip().lower()
+    if main_sprite_view not in VALID_HUD_SPRITE_VIEWS:
+        main_sprite_view = "back"
+
     return {
         "mode": mode,
         "motion": motion,
+        "main_sprite_view": main_sprite_view,
         "scale": _clamp_int(og.get("reviewer_hud_scale", 100), 75, 135, 100),
         "opacity": _clamp_int(og.get("reviewer_hud_opacity", 88), 0, 100, 88),
         "bg_color_light": _normalize_hex(og.get("reviewer_hud_bg_color_light", "#ffffff"), "#ffffff"),
@@ -132,6 +164,28 @@ def get_hud_style_settings(conf: Optional[Dict[str, Any]] = None) -> Dict[str, A
         "shadow": bool(og.get("reviewer_hud_shadow", True)),
         "position": _normalize_position(og.get("reviewer_hud_position")),
     }
+
+
+def _notification_preference(key: str, conf: Optional[Dict[str, Any]] = None) -> bool:
+    if conf is None:
+        try:
+            conf = config.get_config_readonly()
+        except Exception:
+            return True
+    onigimon_conf = conf.get("onigimon", {}) if isinstance(conf, dict) else {}
+    if not isinstance(onigimon_conf, dict):
+        return True
+    return bool(onigimon_conf.get(key, True))
+
+
+def is_notifications_enabled(conf: Optional[Dict[str, Any]] = None) -> bool:
+    """Return True when reviewer notifications from both games are allowed."""
+    return _notification_preference("reviewer_notifications_enabled", conf)
+
+
+def is_ankimon_hud_notifications_enabled(conf: Optional[Dict[str, Any]] = None) -> bool:
+    """Return the HUD preference for Ankimon's battle notices."""
+    return _notification_preference("reviewer_hud_ankimon_notifications_enabled", conf)
 
 
 def is_hud_enabled(conf: Optional[Dict[str, Any]] = None) -> bool:
@@ -184,9 +238,17 @@ def _hud_labels() -> Dict[str, str]:
         "hideHud": tr("onigimon_hud_hide", "Minimize HUD"),
         "showHud": tr("onigimon_hud_show", "Onigimon"),
         "fainted": tr("onigimon_hud_fainted", "Fainted"),
+        "victoryLabel": tr("onigimon_hud_victory", "Victory!"),
+        "caughtLabel": tr("onigimon_hud_caught", "Caught!"),
+        "defeatedLabel": tr("onigimon_hud_defeated", "Defeat"),
+        "koLabel": tr("onigimon_hud_ko", "KO!"),
         "itemsTitle": tr("onigimon_hud_items", "Items"),
         "itemsEmpty": tr("onigimon_hud_items_empty", "No items in your bag yet."),
         "dragHint": tr("onigimon_hud_drag_hint", "Drag to move · Double-click to reset"),
+        "inspectHint": tr("onigimon_hud_inspect_hint", "Hold to enlarge"),
+        "muteNotifications": tr("onigimon_hud_mute_notifications", "Silence Ankimon notifications"),
+        "unmuteNotifications": tr("onigimon_hud_unmute_notifications", "Enable Ankimon notifications"),
+        "closeLabel": tr("close", "Close"),
         "roundLabel": tr("onigimon_hud_round", "Round"),
     }
 
@@ -303,6 +365,20 @@ def _extract_combat_stats(pokemon: Any) -> Dict[str, int]:
     return stats
 
 
+_HUD_SPRITE_EXISTS_CACHE: Dict[str, bool] = {}
+
+
+def _sprite_exists_cached(path_str: str) -> bool:
+    cached = _HUD_SPRITE_EXISTS_CACHE.get(path_str)
+    if cached is not None:
+        return cached
+    if len(_HUD_SPRITE_EXISTS_CACHE) > 2048:
+        _HUD_SPRITE_EXISTS_CACHE.clear()
+    exists = os.path.exists(path_str)
+    _HUD_SPRITE_EXISTS_CACHE[path_str] = exists
+    return exists
+
+
 def _resolve_sprite_url(
     pokemon: Any,
     side: str,
@@ -322,7 +398,7 @@ def _resolve_sprite_url(
             abs_path = pokemon.get_sprite_path(side, fmt)
             norm = str(abs_path).replace("\\", "/")
             # When checking for animated GIFs on disk, skip missing files and fall back to PNG.
-            if fmt == "gif" and os.path.isabs(str(abs_path)) and not os.path.exists(str(abs_path)):
+            if fmt == "gif" and os.path.isabs(str(abs_path)) and not _sprite_exists_cached(str(abs_path)):
                 if allow_png_fallback:
                     continue
             marker = "user_files/sprites/"
@@ -371,6 +447,51 @@ def _compute_xp_next(pkg: Optional[str], main_pokemon: Any, settings_obj: Any) -
     except Exception:
         pass
     return max(1, _safe_int(getattr(main_pokemon, "xp", 0), 0) or 100)
+
+
+def _item_hp_xp_stats(
+    key: str, meta: Optional[Dict[str, Any]] = None
+) -> Tuple[int, int, int]:
+    """Return (hp, xp, bond_xp) potency for an Onigimon item."""
+    m = meta if isinstance(meta, dict) else {}
+    fb_hp, fb_xp, fb_bond = _ITEM_STAT_FALLBACKS.get(key, (0, 0, 0))
+    hp = max(_safe_int(m.get("hp"), 0), fb_hp)
+    xp = max(_safe_int(m.get("xp"), 0), _safe_int(m.get("exp"), 0), fb_xp)
+    bond_xp = max(_safe_int(m.get("bond_xp"), 0), fb_bond)
+    if key.startswith("berry_") and xp == 0:
+        xp = 3
+    return hp, xp, bond_xp
+
+
+def _inventory_sort_key(
+    key: str,
+    label: str,
+    count: int,
+    usable: bool = True,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Tuple[Any, ...]:
+    """Prioritize HP and XP items first, ordered by potency, then bond XP, then other items."""
+    hp, xp, bond_xp = _item_hp_xp_stats(key, meta)
+    if not usable:
+        tier = 3
+    elif hp > 0 or xp > 0:
+        tier = 0
+    elif bond_xp > 0:
+        tier = 1
+    else:
+        tier = 2
+    primary = 0 if key in _PRIMARY_HP_XP_KEYS else 1
+    return (
+        tier,
+        -max(hp, xp),
+        primary,
+        -(hp + xp),
+        -hp,
+        -xp,
+        -bond_xp,
+        -int(count),
+        str(label or key).lower(),
+    )
 
 
 def build_inventory_snapshot(addon_package: Optional[str] = None) -> Dict[str, Any]:
@@ -433,7 +554,15 @@ def build_inventory_snapshot(addon_package: Optional[str] = None) -> Dict[str, A
                     "usable": key not in _PASSIVE_INVENTORY_KEYS,
                 }
             )
-    items.sort(key=lambda entry: (-int(entry["count"]), entry["label"].lower()))
+    items.sort(
+        key=lambda entry: _inventory_sort_key(
+            entry["key"],
+            entry["label"],
+            entry["count"],
+            bool(entry.get("usable", True)),
+            items_catalog.get(entry["key"], {}) if isinstance(items_catalog, dict) else None,
+        )
+    )
 
     return {
         "currencies": currencies,
@@ -446,6 +575,7 @@ def build_hud_payload(
     reviewer_mgr: Any,
     pkg: Optional[str] = None,
     conf: Optional[Dict[str, Any]] = None,
+    outcome: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a structured, JSON-serializable HUD state payload from Ankimon's Reviewer_Manager."""
     if reviewer_mgr is None:
@@ -503,22 +633,23 @@ def build_hud_payload(
 
     show_main = show_mode > 0
     main_sprite_url = ""
+    main_front_url = ""
     main_flip = False
     if show_main:
-        side = "back"
-        if image_format == "gif":
-            try:
-                if settings_obj and settings_obj.compute_special_variable("view_main_front") == -1:
-                    side = "front"
-                    main_flip = True
-            except Exception:
-                pass
-        main_sprite_url = _resolve_sprite_url(main_pokemon, side, image_format, addon_package)
-        if not main_sprite_url:
-            main_sprite_url = _resolve_sprite_url(main_pokemon, "front", image_format, addon_package)
-            main_flip = True
-        elif side == "back":
-            main_flip = False
+        main_front_url = _resolve_sprite_url(main_pokemon, "front", image_format, addon_package)
+        preferred_view = style_cfg.get("main_sprite_view", "back")
+        if preferred_view == "front":
+            main_sprite_url = main_front_url or _resolve_sprite_url(
+                main_pokemon, "back", image_format, addon_package
+            )
+            main_flip = bool(main_front_url)
+        else:
+            main_sprite_url = _resolve_sprite_url(main_pokemon, "back", image_format, addon_package)
+            if not main_sprite_url:
+                main_sprite_url = main_front_url
+                main_flip = True
+            else:
+                main_flip = False
 
     xp_current = max(0, _safe_int(getattr(main_pokemon, "xp", 0), 0))
     xp_next = _compute_xp_next(resolved_pkg, main_pokemon, settings_obj)
@@ -531,14 +662,7 @@ def build_hud_payload(
         except Exception:
             auto_override = None
 
-    can_cycle_team = False
-    try:
-        cycle_count = _safe_int(_setting(settings_obj, "controls.team_cycle_count", 3), 3)
-        db = getattr(services, "db", None)
-        if cycle_count > 1 and db is not None and hasattr(db, "get_team"):
-            can_cycle_team = len(db.get_team() or []) >= 2
-    except Exception:
-        can_cycle_team = False
+    can_cycle_team = _cached_can_cycle_team(settings_obj, services)
 
     current_keys = getattr(reviewer_ui_mod, "_current_keys", None)
     shortcuts = {
@@ -578,6 +702,7 @@ def build_hud_payload(
         "show_shiny": bool(_setting(settings_obj, "gui.hud_player_shiny_indicator", True)),
         "show_sprite": bool(_setting(settings_obj, "gui.hud_player_sprite", True)),
         "sprite_url": main_sprite_url,
+        "inspect_sprite_url": main_front_url or main_sprite_url,
         "flip": main_flip,
         "shake": allow_shake and float(getattr(reviewer_mgr, "myseconds", 0) or 0) > 0,
         "boosts": _extract_boosts(main_pokemon),
@@ -596,6 +721,7 @@ def build_hud_payload(
         "show_shiny": bool(_setting(settings_obj, "gui.hud_enemy_shiny_indicator", True)),
         "show_sprite": bool(_setting(settings_obj, "gui.hud_enemy_sprite", True)),
         "sprite_url": enemy_sprite_url,
+        "inspect_sprite_url": enemy_sprite_url,
         "owned": bool(is_owned),
         "flip": False,
         "shake": allow_shake and float(getattr(reviewer_mgr, "seconds", 0) or 0) > 0,
@@ -618,7 +744,7 @@ def build_hud_payload(
         "enemy_tier": str(getattr(enemy_pokemon, "tier", "") or ""),
     }
 
-    return {
+    payload = {
         "hidden": False,
         "hidden_on_startup": bool(_setting(settings_obj, "gui.hud_hidden_on_startup", False)),
         "night_mode": _anki_night_mode(),
@@ -626,14 +752,116 @@ def build_hud_payload(
         "automatic_battle": auto_battle,
         "auto_battle_override": auto_override,
         "can_cycle_team": can_cycle_team,
+        "ankimon_notifications_enabled": is_ankimon_hud_notifications_enabled(conf),
         "shortcuts": shortcuts,
         "flags": flags,
         "style": style_cfg,
         "war": war_info,
-        "inventory": build_inventory_snapshot(),
+        "inventory": _cached_inventory_snapshot(),
         "main": main_data,
         "enemy": enemy_data,
     }
+    if isinstance(outcome, dict) and outcome.get("kind"):
+        payload["outcome"] = outcome
+    return payload
+
+
+_HUD_TEAM_CYCLE_CACHE: Dict[str, Any] = {"ts": 0.0, "val": False}
+_HUD_INVENTORY_CACHE: Dict[str, Any] = {"ts": 0.0, "val": None}
+_PENDING_OUTCOME: Dict[str, Any] = {"event": None, "ts": 0.0, "seq": 0}
+_OUTCOME_PRIORITY: Dict[str, int] = {
+    "ko": 1,
+    "victory": 2,
+    "catch": 3,
+    "defeat": 4,
+}
+
+
+def _queue_outcome(kind: str, pokemon: Any = None) -> None:
+    import time as _t
+
+    norm = str(kind or "").strip().lower()
+    prio = _OUTCOME_PRIORITY.get(norm, 0)
+    if not prio:
+        return
+    now = _t.monotonic()
+    existing = _PENDING_OUTCOME.get("event")
+    if (
+        isinstance(existing, dict)
+        and (now - float(_PENDING_OUTCOME.get("ts") or 0.0)) < 6.0
+        and _OUTCOME_PRIORITY.get(str(existing.get("kind") or ""), 0) > prio
+    ):
+        return
+    seq = int(_PENDING_OUTCOME.get("seq") or 0) + 1
+    evt: Dict[str, Any] = {"kind": norm, "seq": seq}
+    if pokemon:
+        evt["pokemon"] = str(pokemon)
+    _PENDING_OUTCOME["event"] = evt
+    _PENDING_OUTCOME["ts"] = now
+    _PENDING_OUTCOME["seq"] = seq
+
+
+def _record_ankimon_event(event_type: str, fields: Dict[str, Any]) -> None:
+    etype = str(event_type or "").strip().lower()
+    if etype == "catch":
+        _queue_outcome("catch", pokemon=fields.get("pokemon"))
+    elif etype == "defeat":
+        _queue_outcome("victory", pokemon=fields.get("pokemon"))
+    elif etype == "faint":
+        who = str(fields.get("who") or "").strip().lower()
+        if who == "main":
+            _queue_outcome("defeat", pokemon=fields.get("pokemon"))
+        elif who == "enemy":
+            _queue_outcome("ko", pokemon=fields.get("pokemon"))
+
+
+def _consume_pending_outcome() -> Optional[Dict[str, Any]]:
+    import time as _t
+
+    evt = _PENDING_OUTCOME.get("event")
+    ts = float(_PENDING_OUTCOME.get("ts") or 0.0)
+    _PENDING_OUTCOME["event"] = None
+    _PENDING_OUTCOME["ts"] = 0.0
+    if not isinstance(evt, dict) or (_t.monotonic() - ts) > 6.0:
+        return None
+    return evt
+
+
+def _cached_can_cycle_team(settings_obj: Any, services: Any) -> bool:
+    import time as _t
+
+    now = _t.monotonic()
+    if now - _HUD_TEAM_CYCLE_CACHE["ts"] < 10.0:
+        return bool(_HUD_TEAM_CYCLE_CACHE["val"])
+    result = False
+    try:
+        cycle_count = _safe_int(_setting(settings_obj, "controls.team_cycle_count", 3), 3)
+        db = getattr(services, "db", None)
+        if cycle_count > 1 and db is not None and hasattr(db, "get_team"):
+            result = len(db.get_team() or []) >= 2
+    except Exception:
+        result = False
+    _HUD_TEAM_CYCLE_CACHE["ts"] = now
+    _HUD_TEAM_CYCLE_CACHE["val"] = result
+    return result
+
+
+def _cached_inventory_snapshot() -> Dict[str, Any]:
+    import time as _t
+
+    now = _t.monotonic()
+    if _HUD_INVENTORY_CACHE["val"] is not None and (now - _HUD_INVENTORY_CACHE["ts"]) < 3.0:
+        return _HUD_INVENTORY_CACHE["val"]
+    snap = build_inventory_snapshot()
+    _HUD_INVENTORY_CACHE["ts"] = now
+    _HUD_INVENTORY_CACHE["val"] = snap
+    return snap
+
+
+def invalidate_hud_caches() -> None:
+    _HUD_TEAM_CYCLE_CACHE["ts"] = 0.0
+    _HUD_INVENTORY_CACHE["ts"] = 0.0
+    _HUD_INVENTORY_CACHE["val"] = None
 
 
 def classify_ankimon_tooltip(msg: Any, color: Any = "", x: int = 0) -> Dict[str, Any]:
@@ -735,7 +963,8 @@ def push_hud_to_reviewer(
     pkg: Optional[str] = None,
     conf: Optional[Dict[str, Any]] = None,
 ) -> None:
-    payload = build_hud_payload(reviewer_mgr, pkg=pkg, conf=conf)
+    outcome = _consume_pending_outcome()
+    payload = build_hud_payload(reviewer_mgr, pkg=pkg, conf=conf, outcome=outcome)
     payload_json = json.dumps(payload, ensure_ascii=False)
     script = (
         "(function(p){"
@@ -812,7 +1041,7 @@ def _dispatch_ankimon_notification(
             pass
 
     clean_text = classified.get("text", "")
-    if not clean_text:
+    if not clean_text or not is_notifications_enabled() or not is_ankimon_hud_notifications_enabled():
         return
 
     icon_image = _notification_icon_for_role(pkg, classified.get("icon_role", "auto"))
@@ -886,11 +1115,14 @@ def ensure_ankimon_hooks() -> bool:
                 _orig=orig_twc,
                 _pkg=pkg,
             ):
-                if is_hud_enabled() and getattr(mw, "state", None) == "review":
-                    _dispatch_ankimon_notification(
-                        _pkg, msg, color=color, x=x, respect_message_box_setting=True
-                    )
-                    return None
+                if getattr(mw, "state", None) == "review":
+                    if is_hud_enabled():
+                        _dispatch_ankimon_notification(
+                            _pkg, msg, color=color, x=x, respect_message_box_setting=True
+                        )
+                        return None
+                    if not is_notifications_enabled() and not _HP_DELTA_RE.match(str(msg or "")):
+                        return None
                 return _orig(
                     msg,
                     color,
@@ -927,15 +1159,38 @@ def ensure_ankimon_hooks() -> bool:
             setattr(target_mod, "_onigimon_orig_tooltip", orig_tip)
 
             def _wrapped_reviewer_tooltip(msg, *args, _orig=orig_tip, _pkg=pkg, **kwargs):
-                if is_hud_enabled() and getattr(mw, "state", None) == "review":
-                    _dispatch_ankimon_notification(
-                        _pkg, msg, color="", x=0, respect_message_box_setting=False
-                    )
-                    return None
+                if getattr(mw, "state", None) == "review":
+                    if is_hud_enabled():
+                        _dispatch_ankimon_notification(
+                            _pkg, msg, color="", x=0, respect_message_box_setting=False
+                        )
+                        return None
+                    if not is_notifications_enabled():
+                        return None
                 return _orig(msg, *args, **kwargs)
 
             _wrapped_reviewer_tooltip._onigimon_hud_wrapped = True
             target_mod.tooltip = _wrapped_reviewer_tooltip
+            wrapped_any = True
+
+    # 4. Observe Ankimon's battle outcome events (victory / catch / enemy KO / main faint)
+    events_mod = _get_ankimon_module(pkg, "events")
+    events_bus = getattr(events_mod, "events", None) if events_mod else None
+    if events_bus is not None:
+        current_emit = getattr(events_bus, "emit", None)
+        if callable(current_emit) and not getattr(current_emit, "_onigimon_hud_wrapped", False):
+            orig_emit = current_emit
+
+            def _wrapped_events_emit(event_type, *args, _orig=orig_emit, **fields):
+                try:
+                    if is_hud_enabled() and getattr(mw, "state", None) == "review":
+                        _record_ankimon_event(str(event_type or ""), fields)
+                except Exception:
+                    pass
+                return _orig(event_type, *args, **fields)
+
+            _wrapped_events_emit._onigimon_hud_wrapped = True
+            events_bus.emit = _wrapped_events_emit
             wrapped_any = True
 
     return wrapped_any
@@ -969,6 +1224,36 @@ def reset_position() -> bool:
         return False
 
 
+def _set_notification_preference(key: str, enabled: bool) -> bool:
+    try:
+        conf = config.get_config()
+        conf.setdefault("onigimon", {})[key] = bool(enabled)
+        config.write_config(conf)
+        refresh_live_hud(conf)
+        return True
+    except Exception as exc:
+        print(f"Onigimon HUD: failed to save notifications preference: {exc}")
+        return False
+
+
+def set_notifications_enabled(enabled: bool) -> bool:
+    """Persist whether Onigimon/Ankimon reviewer notifications are enabled."""
+    return _set_notification_preference("reviewer_notifications_enabled", enabled)
+
+
+def toggle_notifications() -> bool:
+    """Toggle silencing of Onigimon/Ankimon reviewer notifications via Onigiri."""
+    return set_notifications_enabled(not is_notifications_enabled())
+
+
+def toggle_ankimon_hud_notifications() -> bool:
+    """Toggle Ankimon battle notices from the HUD."""
+    return _set_notification_preference(
+        "reviewer_hud_ankimon_notifications_enabled",
+        not is_ankimon_hud_notifications_enabled(),
+    )
+
+
 def use_hud_item(item_key: str) -> bool:
     """Use an Onigimon care item directly from the HUD items popover."""
     key = str(item_key or "").strip()
@@ -982,8 +1267,9 @@ def use_hud_item(item_key: str) -> bool:
         print(f"Onigimon HUD: failed to use item {key!r}: {exc}")
         return False
 
+    invalidate_hud_caches()
     reviewer = getattr(mw, "reviewer", None) if mw else None
-    if message:
+    if message and is_notifications_enabled():
         icon_image, icon_fallbacks = _active_companion_sprite_urls()
         show_onigiri_notification(
             str(message),
@@ -1025,14 +1311,16 @@ def trigger_action(action: str) -> bool:
         print(f"Onigimon HUD: action {action!r} failed: {exc}")
         return False
 
+    invalidate_hud_caches()
     refresh_live_hud()
     return True
 
 
 def refresh_live_hud(conf: Optional[Dict[str, Any]] = None) -> None:
     """Sync the live reviewer HUD immediately after Settings or theme changes."""
+    invalidate_hud_caches()
     enabled = is_hud_enabled(conf)
-    if enabled:
+    if enabled or not is_notifications_enabled(conf):
         ensure_ankimon_hooks()
 
     pkg = _find_ankimon_package()
@@ -1075,7 +1363,7 @@ def refresh_live_hud(conf: Optional[Dict[str, Any]] = None) -> None:
 
 
 def _on_profile_did_open() -> None:
-    if is_hud_enabled():
+    if is_hud_enabled() or not is_notifications_enabled():
         ensure_ankimon_hooks()
 
 

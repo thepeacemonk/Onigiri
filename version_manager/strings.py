@@ -151,21 +151,38 @@ UPDATE_MESSAGES = {
 }
 
 
+_LANG_CACHE = {"key": None, "value": "en"}
+
+
 def language(root):
     try:
         from aqt import mw
         # Saved settings are authoritative; the profile is a legacy mirror.
-        settings = Path(root) / "user_files" / ("settings_" + mw.pm.name + ".json")
+        profile_name = getattr(getattr(mw, "pm", None), "name", "") or ""
+        profile_lang = (getattr(getattr(mw, "pm", None), "profile", None) or {}).get("onigiri_language", "en")
+        settings = Path(root) / "user_files" / ("settings_" + profile_name + ".json")
         try:
-            selected = read_json(settings).get("language")
-        except (OSError, ValueError):
-            selected = None
+            st = settings.stat()
+            stat_key = (str(settings), st.st_mtime_ns, st.st_size, profile_lang)
+        except OSError:
+            stat_key = (str(settings), None, None, profile_lang)
+        if _LANG_CACHE["key"] == stat_key:
+            return _LANG_CACHE["value"]
+        selected = None
+        if stat_key[1] is not None:
+            try:
+                selected = read_json(settings).get("language")
+            except (OSError, ValueError):
+                selected = None
         if selected in COPY:
-            return selected
-        if selected in LANGUAGES:
-            return LANGUAGES[selected]
-        selected = mw.pm.profile.get("onigiri_language", "en")
-        return selected if selected in COPY else LANGUAGES.get(selected, "en")
+            resolved = selected
+        elif selected in LANGUAGES:
+            resolved = LANGUAGES[selected]
+        else:
+            resolved = profile_lang if profile_lang in COPY else LANGUAGES.get(profile_lang, "en")
+        _LANG_CACHE["key"] = stat_key
+        _LANG_CACHE["value"] = resolved
+        return resolved
     except Exception:
         return "en"
 

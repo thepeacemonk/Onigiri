@@ -26,7 +26,14 @@
     cleanHome();
     var home = document.querySelector(".ba-home");
     if (!home || !("MutationObserver" in window)) return;
-    new MutationObserver(cleanHome).observe(home, { childList: true });
+    var mo = new MutationObserver(function () {
+      cleanHome();
+      try { mo.takeRecords(); } catch (_) {}
+    });
+    mo.observe(home, { childList: true });
+    window.addEventListener("pagehide", function () {
+      try { mo.disconnect(); } catch (_) {}
+    }, { once: true });
   }
 
   if (document.readyState === "loading") {

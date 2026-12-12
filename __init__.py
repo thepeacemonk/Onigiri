@@ -7,7 +7,6 @@ import sys
 import json
 import re
 import signal
-sys.dont_write_bytecode = True
 
 # Anki is a GUI host, so add-on diagnostics must never be able to terminate the
 # process when stdout/stderr or another inherited pipe has lost its reader.
@@ -72,7 +71,7 @@ from .rendering import shima_theme
 from aqt.reviewer import Reviewer
 from aqt.overview import Overview
 from aqt.toolbar import Toolbar, BottomBar
-from aqt.qt import QWidget, QHBoxLayout, QPushButton, Qt, QToolBar, QAction, QTimer
+from aqt.qt import QWidget, QHBoxLayout, QPushButton, Qt, QToolBar, QAction, QTimer, QObject, QEvent
 from .rendering import patcher
 from .core import config
 from .core import safe_storage
@@ -112,6 +111,19 @@ def _load_things_theme():
         _things_theme_load_failed = True
         print(f"[Onigiri] Kome unavailable; using Classic: {exc}")
         return None
+
+
+def _close_things_inline_embeds(clear_caches: bool = False):
+    """Close any open Kome inline embed overlays without importing Kome lazily."""
+    mod = _things_theme_module
+    if mod is None:
+        return
+    try:
+        fn = getattr(mod, "close_all_inline_embeds", None)
+        if callable(fn):
+            fn(clear_caches=clear_caches)
+    except Exception:
+        pass
 
 
 def _things_theme_selected(conf=None):
@@ -291,12 +303,18 @@ def inject_menu_files(web_content, context):
             document.addEventListener('DOMContentLoaded', function () {{
                 applyMode();
                 // Keep a forced mode when Anki updates its theme classes.
-                const observer = new MutationObserver(applyMode);
+                const observer = new MutationObserver(function () {{
+                    applyMode();
+                    observer.takeRecords();
+                }});
                 [document.documentElement, document.body].forEach(function (el) {{
                     if (el) observer.observe(el, {{
                         attributes: true, attributeFilter: ['class']
                     }});
                 }});
+                window.addEventListener('pagehide', function () {{
+                    observer.disconnect();
+                }}, {{once: true}});
             }}, {{once: true}});
         }})();
         </script>
@@ -396,23 +414,34 @@ def inject_menu_files(web_content, context):
             window.__onigiriWebGLTrackerInstalled = true;
 
             const originalGetContext = HTMLCanvasElement.prototype.getContext;
-            const trackedContexts = new Set();
+            const contextsByCanvas = new WeakMap();
+            const trackedCanvases = new Set();
+            const reclaimedCanvas = new FinalizationRegistry(ref => trackedCanvases.delete(ref));
             HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
                 const context = originalGetContext.call(this, kind, ...args);
-                if (context && /^(webgl|webgl2|experimental-webgl)$/i.test(String(kind))) {
-                    trackedContexts.add(context);
+                if (context && /^(webgl|webgl2|experimental-webgl)$/i.test(String(kind)) &&
+                    !contextsByCanvas.has(this)) {
+                    const ref = new WeakRef(this);
+                    contextsByCanvas.set(this, context);
+                    trackedCanvases.add(ref);
+                    reclaimedCanvas.register(this, ref, ref);
                 }
                 return context;
             };
 
             window.__onigiriReleasePageGraphics = function () {
-                trackedContexts.forEach(function (context) {
+                trackedCanvases.forEach(function (ref) {
+                    const canvas = ref.deref();
+                    reclaimedCanvas.unregister(ref);
+                    if (!canvas) return;
+                    const context = contextsByCanvas.get(canvas);
+                    contextsByCanvas.delete(canvas);
                     try {
                         const extension = context.getExtension('WEBGL_lose_context');
                         if (extension) extension.loseContext();
                     } catch (_) {}
                 });
-                trackedContexts.clear();
+                trackedCanvases.clear();
 
                 document.querySelectorAll('canvas').forEach(function (canvas) {
                     try { canvas.width = 1; canvas.height = 1; } catch (_) {}
@@ -468,13 +497,13 @@ def inject_menu_files(web_content, context):
         web_content.head += f'<script src="{web_assets_root}/rename_modal.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/icon_modal.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/rename_dialog.js"></script>'
-        web_content.head += f'<script src="{web_assets_root}/move_to_dialog.js"></script>'
+        web_content.head += f'<script src="{versioned_web_asset("move_to_dialog.js")}"></script>'
         web_content.head += f'<script src="{web_assets_root}/add_subdeck_dialog.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/create_deck_dialog.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/delete_deck_dialog.js"></script>'
         if not is_shima:
             web_content.head += f'<script src="{versioned_web_asset("Particles.js")}"></script>'
-            web_content.head += f'<script src="{web_assets_root}/heatmap.js"></script>'
+            web_content.head += f'<script src="{versioned_web_asset("heatmap.js")}"></script>'
             web_content.head += f'<script src="{web_assets_root}/notifications.js"></script>'
         web_content.head += mac_titlebar.inset_css("deck_browser")
 
@@ -626,6 +655,7 @@ def inject_menu_files(web_content, context):
                     return;
                 }}
 
+                let headerOffsetRaf = 0;
                 const updateHeaderOffset = () => {{
                     const host = document.getElementById(hostId);
                     const shadow = host && host.shadowRoot;
@@ -636,14 +666,23 @@ def inject_menu_files(web_content, context):
                     const styles = window.getComputedStyle(header);
                     const marginTop = parseFloat(styles.marginTop) || 0;
                     const marginBottom = parseFloat(styles.marginBottom) || 0;
-                    const offset = header.offsetHeight + marginTop + marginBottom;
-                    window.onigiriReviewerHeaderOffsetPx = Math.ceil(offset);
-                    window.dispatchEvent(new CustomEvent('onigiri-reviewer-header-offset', {{
-                        detail: {{ offset: window.onigiriReviewerHeaderOffsetPx }}
-                    }}));
-                    applyQaOffset(window.onigiriReviewerHeaderOffsetPx);
+                    const nextOffset = Math.ceil(header.offsetHeight + marginTop + marginBottom);
+                    if (nextOffset !== window.onigiriReviewerHeaderOffsetPx) {{
+                        window.onigiriReviewerHeaderOffsetPx = nextOffset;
+                        window.dispatchEvent(new CustomEvent('onigiri-reviewer-header-offset', {{
+                            detail: {{ offset: nextOffset }}
+                        }}));
+                    }}
+                    applyQaOffset(nextOffset);
                 }};
-                window.onigiriRefreshReviewerHeaderOffset = updateHeaderOffset;
+                const scheduleHeaderOffset = () => {{
+                    if (headerOffsetRaf) return;
+                    headerOffsetRaf = window.requestAnimationFrame(() => {{
+                        headerOffsetRaf = 0;
+                        updateHeaderOffset();
+                    }});
+                }};
+                window.onigiriRefreshReviewerHeaderOffset = scheduleHeaderOffset;
 
                 const applyQaOffset = (offset) => {{
                     const qa = document.getElementById('qa');
@@ -654,11 +693,12 @@ def inject_menu_files(web_content, context):
                         const marginTop = parseFloat(window.getComputedStyle(qa).marginTop) || 0;
                         qa.dataset.onigiriBaseMarginTop = `${{marginTop}}px`;
                     }}
-                    qa.style.setProperty(
-                        'margin-top',
-                        `calc(${{qa.dataset.onigiriBaseMarginTop}} + ${{Math.max(0, offset)}}px)`,
-                        'important'
-                    );
+                    const nextVal = `calc(${{qa.dataset.onigiriBaseMarginTop}} + ${{Math.max(0, offset)}}px)`;
+                    if (qa.dataset.onigiriAppliedMarginTop === nextVal && qa.style.getPropertyValue('margin-top') === nextVal) {{
+                        return;
+                    }}
+                    qa.dataset.onigiriAppliedMarginTop = nextVal;
+                    qa.style.setProperty('margin-top', nextVal, 'important');
                 }};
 
                 const updateHostTheme = () => {{
@@ -670,28 +710,50 @@ def inject_menu_files(web_content, context):
 
                 updateHostTheme();
                 updateHeaderOffset();
-                window.addEventListener('resize', updateHeaderOffset);
+                window.addEventListener('resize', scheduleHeaderOffset);
 
+                let resizeObserver = null;
                 if ('ResizeObserver' in window) {{
-                    const resizeObserver = new ResizeObserver(updateHeaderOffset);
+                    resizeObserver = new ResizeObserver(scheduleHeaderOffset);
                     resizeObserver.observe(headerEl);
                 }}
 
                 const themeObserver = new MutationObserver(() => {{
                     updateHostTheme();
-                    updateHeaderOffset();
+                    scheduleHeaderOffset();
+                    themeObserver.takeRecords();
                 }});
                 themeObserver.observe(document.documentElement, {{ attributes: true, attributeFilter: ['class'] }});
                 if (document.body) {{
                     themeObserver.observe(document.body, {{ attributes: true, attributeFilter: ['class'] }});
                 }}
 
+                let qaQueued = false;
                 const qaObserver = new MutationObserver(() => {{
-                    applyQaOffset(window.onigiriReviewerHeaderOffsetPx || 0);
+                    if (qaQueued) return;
+                    qaQueued = true;
+                    const flush = () => {{
+                        qaQueued = false;
+                        applyQaOffset(window.onigiriReviewerHeaderOffsetPx || 0);
+                        qaObserver.takeRecords();
+                    }};
+                    if (typeof queueMicrotask === 'function') queueMicrotask(flush);
+                    else Promise.resolve().then(flush);
                 }});
                 if (document.body) {{
-                    qaObserver.observe(document.body, {{ childList: true, subtree: true }});
+                    qaObserver.observe(document.body, {{ childList: true }});
                 }}
+
+                window.addEventListener('pagehide', () => {{
+                    if (headerOffsetRaf) {{
+                        window.cancelAnimationFrame(headerOffsetRaf);
+                        headerOffsetRaf = 0;
+                    }}
+                    window.removeEventListener('resize', scheduleHeaderOffset);
+                    if (resizeObserver) resizeObserver.disconnect();
+                    themeObserver.disconnect();
+                    qaObserver.disconnect();
+                }}, {{ once: true }});
             }});
         </script>
         """
@@ -713,16 +775,23 @@ def inject_menu_files(web_content, context):
         patcher.set_main_webview_background_color(patcher._overview_base_bg_color(conf))
         web_content.head += f'<link rel="stylesheet" href="{web_assets_root}/notifications.css">'
         web_content.head += notification_duration_script(conf)
-        web_content.head += patcher.generate_overview_background_css(addon_path)
-        dock_mode = reviewer_dock.dock_mode(conf)
-        _top_bar_html, top_bar_css = reviewer_dock.generate_top_bar_html_and_css(
-            conf, include_overview_class=True
-        )
-        web_content.head += top_bar_css
-        web_content.head += stylesheet_link("overview.css")
-        web_content.head += stylesheet_link("overview_stats.css")
-        web_content.head += f"<script>window.onigiriReviewerDockMode = {json.dumps(dock_mode)};</script>"
-        web_content.head += f'<script src="{versioned_web_asset("reviewer_dock.js")}"></script>'
+        existing_markup = (web_content.head or "") + (web_content.body or "")
+        if "onigiri-overview-background-style" not in existing_markup and "overview-bg-style" not in existing_markup and "onigiri-background-div" not in existing_markup:
+            web_content.head += patcher.generate_overview_background_css(addon_path)
+        if "onigiri-reviewer-top-bar-structure" not in existing_markup:
+            _top_bar_html, top_bar_css = reviewer_dock.generate_top_bar_html_and_css(
+                conf, include_overview_class=True
+            )
+            web_content.head += top_bar_css
+        if "web/overview.css" not in existing_markup and "web/congrats.css" not in existing_markup:
+            web_content.head += stylesheet_link("overview.css")
+        if "web/overview_stats.css" not in existing_markup:
+            web_content.head += stylesheet_link("overview_stats.css")
+        if "onigiriReviewerDockMode" not in existing_markup:
+            dock_mode = reviewer_dock.dock_mode(conf)
+            web_content.head += f"<script>window.onigiriReviewerDockMode = {json.dumps(dock_mode)};</script>"
+        if "web/reviewer_dock.js" not in existing_markup:
+            web_content.head += f'<script src="{versioned_web_asset("reviewer_dock.js")}"></script>'
         web_content.head += f'<script src="{web_assets_root}/notifications.js"></script>'
         web_content.head += mac_titlebar.inset_css("page")
     if is_reviewer_bottom_bar:
@@ -1059,6 +1128,21 @@ def on_profile_did_open():
     # Register FSRS4Anki Helper's sidebar entry, if the addon is installed
     fsrs_helper_integration.setup_fsrs_helper_integration()
 
+    # Ensure Kome inline embeds (Add/Browse/Stats/Settings) close before any
+    # state transition (including pressing D while already in deckBrowser).
+    if not getattr(mw, "_onigiri_move_to_state_patched", False):
+        try:
+            _orig_move_to_state = mw.moveToState
+
+            def _onigiri_move_to_state(state, *args, **kwargs):
+                _close_things_inline_embeds()
+                return _orig_move_to_state(state, *args, **kwargs)
+
+            mw.moveToState = _onigiri_move_to_state
+            mw._onigiri_move_to_state_patched = True
+        except Exception:
+            pass
+
 # --- INITIALIZATION ---
 
 # Move UI patching to top-level so it happens during module load.
@@ -1087,6 +1171,7 @@ def _render_selected_deck_browser(deck_browser, *args, **kwargs):
     conf = config.get_config_readonly()
     if _things_theme_selected(conf):
         return _anki_render_page(deck_browser, *args, **kwargs)
+    _close_things_inline_embeds()
     if _shima_theme_selected(conf):
         return shima_theme.render_deck_browser(deck_browser, *args, **kwargs)
     return onigiri_renderer.render_onigiri_deck_browser(
@@ -1116,12 +1201,6 @@ def on_deck_browser_did_render(deck_browser: DeckBrowser):
         patcher._update_toolbar_visibility(mw.state, mw.state)
     except Exception:
         pass
-    grid_layout = conf.get("onigiriWidgetLayout", {}).get("grid", {})
-    if "heatmap" in grid_layout:
-        # Data is now injected via globals in inject_menu_files for reliability.
-        # This call handles refreshes or dynamic layout changes.
-        deck_browser.web.eval("if (window.OnigiriHeatmap && typeof window.OnigiriHeatmap.autoRender === 'function') { window.OnigiriHeatmap.autoRender(); }")
-    
     # Update sync status indicator
     update_sync_status_indicator()
     _update_card_editing_dim_state()
@@ -1144,6 +1223,10 @@ def on_things_js_message(handled, message, context):
 def update_sync_status_indicator():
     """Updates the sync status indicator in the Onigiri menu."""
     try:
+        if getattr(mw, "state", None) != "deckBrowser":
+            return
+        if _things_theme_selected():
+            return
         sync_status = patcher.get_sync_status()
         # Update in deck browser
         if hasattr(mw, 'deckBrowser') and hasattr(mw.deckBrowser, 'web') and mw.deckBrowser.web:
@@ -1190,6 +1273,7 @@ def on_sync_did_finish():
 
 def on_state_change(new_state, old_state):
     """Called when Anki's state changes - update sync indicator."""
+    _close_things_inline_embeds()
     update_sync_status_indicator()
     # Leaving a screen is a natural, cheap moment to land the game-state
     # writes that were queued while answering cards.
@@ -1224,6 +1308,13 @@ def _storage_mirror_on_close():
     is the last moment the data is final, and it is the copy that survives a
     manual reinstall or someone deleting the add-on folder.
     """
+    _close_things_inline_embeds(clear_caches=True)
+    pomo_mod = sys.modules.get(f"{__name__}.study_tools.pomodoro")
+    if pomo_mod is not None and hasattr(pomo_mod, "cleanup_on_profile_close"):
+        try:
+            pomo_mod.cleanup_on_profile_close()
+        except Exception as e:
+            print(f"[Onigiri] pomodoro cleanup failed: {e}")
     try:
         safe_storage.flush_pending()
     except Exception as e:
@@ -1235,7 +1326,43 @@ def _storage_mirror_on_close():
 
 
 # Card Adding / Editing Dim Effect logic
-_active_card_editors = set()
+import weakref
+
+_active_card_editors = weakref.WeakSet()
+_observed_card_editors = weakref.WeakSet()
+_card_editor_dim_filter = None
+
+
+class _CardEditorDimFilter(QObject):
+    """Track card-editor show/hide/close without retaining strong references."""
+
+    def eventFilter(self, obj, event):
+        try:
+            etype = event.type()
+            if etype in (QEvent.Type.Close, QEvent.Type.Hide):
+                _active_card_editors.discard(obj)
+                _schedule_dim_update()
+            elif etype == QEvent.Type.Show:
+                _active_card_editors.add(obj)
+                _schedule_dim_update()
+        except Exception:
+            pass
+        return False
+
+
+def _get_card_editor_dim_filter():
+    global _card_editor_dim_filter
+    if _card_editor_dim_filter is None:
+        try:
+            _card_editor_dim_filter = _CardEditorDimFilter(mw)
+        except Exception:
+            _card_editor_dim_filter = _CardEditorDimFilter()
+    return _card_editor_dim_filter
+
+
+def _on_card_editor_destroyed(*_args):
+    _schedule_dim_update()
+
 
 def _is_card_editing_active() -> bool:
     try:
@@ -1248,38 +1375,38 @@ def _is_card_editing_active() -> bool:
     except Exception:
         pass
 
-    global _active_card_editors
-    valid = set()
+    stale = []
+    active = False
     for win in list(_active_card_editors):
         try:
             if win and win.isVisible():
-                valid.add(win)
+                active = True
+            else:
+                stale.append(win)
+        except Exception:
+            stale.append(win)
+    for win in stale:
+        try:
+            _active_card_editors.discard(win)
         except Exception:
             pass
-    _active_card_editors = valid
-    return len(_active_card_editors) > 0
+    return active
 
 def _apply_card_editing_dim(dimmed: bool):
     js = f"if (window.OnigiriEngine && typeof window.OnigiriEngine.setCardEditingDim === 'function') {{ window.OnigiriEngine.setCardEditingDim({'true' if dimmed else 'false'}); }} else {{ document.body.classList.toggle('is-card-editing', {'true' if dimmed else 'false'}); }}"
-    for attr in ('web',):
-        if hasattr(mw, attr) and getattr(mw, attr):
-            try:
-                getattr(mw, attr).eval(js)
-            except Exception:
-                pass
-    if hasattr(mw, 'deckBrowser') and hasattr(mw.deckBrowser, 'web') and mw.deckBrowser.web:
+    seen_webs = set()
+    candidates = [
+        getattr(mw, 'web', None),
+        getattr(getattr(mw, 'deckBrowser', None), 'web', None),
+        getattr(getattr(mw, 'overview', None), 'web', None),
+        getattr(getattr(mw, 'reviewer', None), 'web', None),
+    ]
+    for web in candidates:
+        if web is None or id(web) in seen_webs:
+            continue
+        seen_webs.add(id(web))
         try:
-            mw.deckBrowser.web.eval(js)
-        except Exception:
-            pass
-    if hasattr(mw, 'overview') and hasattr(mw.overview, 'web') and mw.overview.web:
-        try:
-            mw.overview.web.eval(js)
-        except Exception:
-            pass
-    if hasattr(mw, 'reviewer') and hasattr(mw.reviewer, 'web') and mw.reviewer.web:
-        try:
-            mw.reviewer.web.eval(js)
+            web.eval(js)
         except Exception:
             pass
 
@@ -1290,54 +1417,42 @@ def _update_card_editing_dim_state():
 def _schedule_dim_update():
     _update_card_editing_dim_state()
     try:
-        from PyQt5.QtCore import QTimer
         QTimer.singleShot(50, _update_card_editing_dim_state)
         QTimer.singleShot(200, _update_card_editing_dim_state)
     except Exception:
-        try:
-            from PyQt6.QtCore import QTimer
-            QTimer.singleShot(50, _update_card_editing_dim_state)
-            QTimer.singleShot(200, _update_card_editing_dim_state)
-        except Exception:
-            pass
+        pass
 
 def _register_card_editor_window(win):
-    if not win or win in _active_card_editors:
+    if not win:
         _schedule_dim_update()
         return
-    _active_card_editors.add(win)
+    try:
+        _active_card_editors.add(win)
+    except TypeError:
+        _schedule_dim_update()
+        return
     _schedule_dim_update()
 
-    def _on_closed(*args):
-        _active_card_editors.discard(win)
-        _schedule_dim_update()
+    if win in _observed_card_editors:
+        return
+    _observed_card_editors.add(win)
+
+    try:
+        win.installEventFilter(_get_card_editor_dim_filter())
+    except Exception:
+        pass
 
     try:
         if hasattr(win, 'destroyed'):
-            win.destroyed.connect(_on_closed)
+            win.destroyed.connect(_on_card_editor_destroyed)
     except Exception:
         pass
 
     try:
         if hasattr(win, 'finished'):
-            win.finished.connect(_on_closed)
+            win.finished.connect(_on_card_editor_destroyed)
     except Exception:
         pass
-
-    for m_name in ('closeEvent', 'reject', 'accept', 'cleanup'):
-        if hasattr(win, m_name):
-            try:
-                orig_m = getattr(win, m_name)
-                def make_wrapper(orig):
-                    def wrapper(*args, **kwargs):
-                        try:
-                            return orig(*args, **kwargs)
-                        finally:
-                            _on_closed()
-                    return wrapper
-                setattr(win, m_name, make_wrapper(orig_m))
-            except Exception:
-                pass
 
 def _on_add_cards_did_init(add_cards):
     _register_card_editor_window(add_cards)
@@ -1358,6 +1473,9 @@ gui_hooks.add_cards_did_init.append(_on_add_cards_did_init)
 gui_hooks.editor_did_init.append(_on_editor_did_init)
 
 # Hook Registration
+from .gamification.oneko import runtime as oneko_runtime
+
+oneko_runtime.register()
 gui_hooks.main_window_did_init.append(setup_global_hooks)
 gui_hooks.profile_will_close.append(_storage_mirror_on_close)
 gui_hooks.profile_did_open.append(on_profile_did_open)

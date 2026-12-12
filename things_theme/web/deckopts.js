@@ -476,9 +476,15 @@
         pending = requestAnimationFrame(function () {
           pending = 0;
           wireGears();
+          try { mo.takeRecords(); } catch (_) {}
         });
       });
-      mo.observe(document.body, { childList: true, subtree: true });
+      var observeRoot = document.querySelector(".ad-list-wrap, .ba-home") || document.body;
+      mo.observe(observeRoot, { childList: true, subtree: true });
+      window.addEventListener("pagehide", function () {
+        if (pending) { cancelAnimationFrame(pending); pending = 0; }
+        try { mo.disconnect(); } catch (_) {}
+      }, { once: true });
     }
   }
 

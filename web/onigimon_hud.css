@@ -22,6 +22,15 @@
   --oh-danger-soft: rgba(207, 85, 76, 0.13);
   --oh-damage-bg: rgba(207, 85, 76, 0.94);
   --oh-heal-bg: rgba(67, 154, 104, 0.94);
+  --oh-victory-bg: rgba(47, 143, 91, 0.95);
+  --oh-victory-ring: rgba(67, 179, 114, 0.62);
+  --oh-catch-bg: rgba(45, 138, 168, 0.95);
+  --oh-catch-ring: rgba(74, 176, 209, 0.62);
+  --oh-ko-bg: rgba(212, 132, 42, 0.95);
+  --oh-defeat-ring: rgba(207, 85, 76, 0.62);
+  --oh-spark-gold: #e6a825;
+  --oh-spark-catch: #38a8c7;
+  --oh-spring-ease: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
   --oh-delta-ink: #ffffff;
   --oh-divider: rgba(17, 24, 39, 0.09);
   --oh-focus: #5b8dee;
@@ -57,6 +66,14 @@
   --oh-danger-soft: rgba(227, 113, 104, 0.17);
   --oh-damage-bg: rgba(227, 113, 104, 0.94);
   --oh-heal-bg: rgba(99, 193, 138, 0.94);
+  --oh-victory-bg: rgba(92, 196, 136, 0.95);
+  --oh-victory-ring: rgba(110, 214, 154, 0.58);
+  --oh-catch-bg: rgba(102, 194, 224, 0.95);
+  --oh-catch-ring: rgba(115, 206, 235, 0.58);
+  --oh-ko-bg: rgba(232, 162, 74, 0.95);
+  --oh-defeat-ring: rgba(227, 113, 104, 0.62);
+  --oh-spark-gold: #f5c851;
+  --oh-spark-catch: #7ad4f0;
   --oh-delta-ink: #121417;
   --oh-divider: rgba(255, 255, 255, 0.10);
   --oh-focus: #7ca6f7;
@@ -283,6 +300,22 @@
   border-radius: 11px;
   background: var(--oh-surface-subtle);
   overflow: visible;
+  cursor: zoom-in;
+  transition: background-color 140ms ease;
+}
+
+.oh-sprite-wrap:hover {
+  background: var(--oh-surface-hover);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oh-shell:not(.is-static) .oh-sprite-wrap {
+    transition: background-color 140ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite-wrap.is-pressing {
+    transform: scale(0.92);
+  }
 }
 
 .oh-sprite {
@@ -299,7 +332,7 @@
 }
 
 .oh-fighter.is-fainted .oh-sprite {
-  transform: scaleX(var(--oh-sprite-flip, 1)) rotate(14deg) translateY(3px);
+  transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 3px, 0) rotate(14deg);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -591,6 +624,21 @@
   outline-offset: 2px;
 }
 
+.oh-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.oh-action-icon svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
 .oh-action-btn--catch {
   background: var(--oh-accent-soft);
   border-color: transparent;
@@ -761,6 +809,11 @@
 .oh-tool-btn:hover {
   color: var(--oh-ink);
   border-color: var(--oh-border-strong);
+}
+
+.oh-tool-btn.is-muted {
+  color: var(--oh-hp-low);
+  border-color: var(--oh-danger-soft);
 }
 
 .oh-tool-btn:focus-visible {
@@ -1032,7 +1085,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--oh-delta-ink);
-  background: var(--oh-damage-bg);
+  background: var(--oh-hp-low);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   pointer-events: none;
   opacity: 0;
@@ -1063,6 +1116,903 @@
   16%  { opacity: 1; transform: translate3d(-50%, -2px, 0) scale(1); }
   75%  { opacity: 1; transform: translate3d(-50%, -12px, 0) scale(1); }
   100% { opacity: 0; transform: translate3d(-50%, -18px, 0) scale(0.96); }
+}
+
+/* ── Battle Outcome Expressions (Victory / Catch / KO / Defeat) ────────────── */
+.oh-bar.is-outcome-scene-active .oh-main-row,
+.oh-bar.is-outcome-scene-active .oh-war-strip,
+.oh-bar.is-outcome-scene-active .oh-tools {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oh-shell:not(.is-static) .oh-bar .oh-main-row,
+  .oh-shell:not(.is-static) .oh-bar .oh-war-strip,
+  .oh-shell:not(.is-static) .oh-bar .oh-tools {
+    transition:
+      opacity 300ms ease,
+      filter 300ms ease,
+      visibility 0s linear 0s;
+  }
+  .oh-shell:not(.is-static) .oh-bar.is-outcome-scene-active .oh-main-row,
+  .oh-shell:not(.is-static) .oh-bar.is-outcome-scene-active .oh-war-strip,
+  .oh-shell:not(.is-static) .oh-bar.is-outcome-scene-active .oh-tools {
+    opacity: 0;
+    filter: blur(4px);
+    transition:
+      opacity 240ms ease,
+      filter 240ms ease,
+      visibility 0s linear 240ms;
+  }
+}
+
+.oh-outcome-scene {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 3vw, 24px);
+  padding: 2px 14px;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.oh-scene-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.oh-scene-slot {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+}
+
+.oh-scene-sprite {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  transform: scaleX(var(--scene-flip, 1));
+}
+
+.oh-scene-status {
+  position: relative;
+  min-width: 0;
+  color: var(--oh-ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.is-catch .oh-scene-status { color: var(--oh-spark-catch); }
+.is-defeat .oh-scene-status { color: var(--oh-defeat-ring); }
+
+.oh-scene-ball,
+.oh-scene-ring {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.oh-scene-ball {
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  box-sizing: border-box;
+  border: 2px solid #23262b;
+  background: linear-gradient(180deg, #e5484d 0 44%, #23262b 44% 56%, #f7f7f5 56% 100%);
+  z-index: 2;
+}
+
+.oh-scene-ball::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  box-sizing: border-box;
+  border: 2px solid #23262b;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.oh-scene-ring {
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border: 2px solid var(--oh-spark-catch);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oh-shell:not(.is-static) .oh-outcome-scene {
+    animation: oh-scene-in 300ms ease both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-leaving {
+    animation: oh-scene-out 420ms cubic-bezier(0.4, 0, 0.6, 1) both;
+  }
+  .oh-shell:not(.is-static) .oh-scene-slot.is-main {
+    animation: oh-slot-in-left 560ms 80ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .oh-shell:not(.is-static) .oh-scene-slot.is-enemy {
+    animation: oh-slot-in-right 560ms 80ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Catch: flash, shrink into a ball, three wobbles, click, burst, celebrate. */
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-catch-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 3000ms 300ms ease-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-enemy {
+    animation: oh-catch-absorb 560ms 560ms cubic-bezier(0.5, 0, 0.75, 0.4) both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-ball {
+    display: block;
+    animation: oh-catch-ball 1500ms 1050ms ease-in-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-ring {
+    display: block;
+    animation: oh-catch-ring 700ms 2300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-main {
+    animation: oh-scene-celebrate 1200ms 2300ms ease-in-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-catch .oh-scene-status {
+    animation: oh-status-pop 520ms 2300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* Victory: opponent is recalled in a flash, partner celebrates. */
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-victory .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-victory-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 2500ms 300ms ease-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-victory .oh-scene-enemy {
+    animation: oh-scene-return 650ms 500ms cubic-bezier(0.5, 0, 0.75, 0.4) both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-victory .oh-scene-main {
+    animation: oh-scene-celebrate 1200ms 1000ms ease-in-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-victory .oh-scene-status {
+    animation: oh-status-pop 520ms 1000ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* Defeat: hit flash, shake, then the partner slumps and fades to grey. */
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-defeat .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-defeat-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 2900ms 450ms ease-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-defeat .oh-scene-main {
+    animation: oh-scene-faint 1300ms 450ms cubic-bezier(0.3, 0, 0.3, 1) both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-defeat .oh-scene-enemy {
+    animation: oh-scene-taunt 800ms 1500ms ease-in-out both;
+  }
+  .oh-shell:not(.is-static) .oh-outcome-scene.is-defeat .oh-scene-status {
+    animation: oh-status-fade 700ms 1300ms ease-out both;
+  }
+}
+
+/* Static / reduced-motion: opacity and colour only, no movement. */
+.oh-shell.is-static .oh-bar .oh-main-row,
+.oh-shell.is-static .oh-bar .oh-war-strip,
+.oh-shell.is-static .oh-bar .oh-tools {
+  transition: opacity 260ms ease, visibility 0s linear 0s;
+}
+.oh-shell.is-static .oh-bar.is-outcome-scene-active .oh-main-row,
+.oh-shell.is-static .oh-bar.is-outcome-scene-active .oh-war-strip,
+.oh-shell.is-static .oh-bar.is-outcome-scene-active .oh-tools {
+  opacity: 0;
+  transition: opacity 240ms ease, visibility 0s linear 240ms;
+}
+.oh-shell.is-static .oh-outcome-scene {
+  animation: oh-scene-in 300ms ease both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-leaving {
+  animation: oh-scene-out-soft 420ms ease both;
+}
+.oh-shell.is-static .oh-scene-slot {
+  animation: oh-static-fade 420ms 80ms ease both;
+}
+
+/* Catch: opponent dissolves into a ball, ball glows, status fades in. */
+.oh-shell.is-static .oh-outcome-scene.is-catch .oh-scene-glow {
+  background: radial-gradient(ellipse at 50% 50%, var(--oh-catch-ring) 0%, transparent 72%);
+  animation: oh-scene-glow 2600ms 300ms ease-out both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-catch .oh-scene-enemy {
+  animation: oh-static-dissolve 500ms 500ms ease-in both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-catch .oh-scene-ball {
+  display: block;
+  animation: oh-static-ball 1400ms 800ms ease-in-out both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-catch .oh-scene-status {
+  animation: oh-static-fade 500ms 1800ms ease-out both;
+}
+
+/* Victory: opponent dissolves, status fades in. */
+.oh-shell.is-static .oh-outcome-scene.is-victory .oh-scene-glow {
+  background: radial-gradient(ellipse at 50% 50%, var(--oh-victory-ring) 0%, transparent 72%);
+  animation: oh-scene-glow 2200ms 300ms ease-out both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-victory .oh-scene-enemy {
+  animation: oh-static-dissolve 500ms 500ms ease-in both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-victory .oh-scene-status {
+  animation: oh-static-fade 500ms 1000ms ease-out both;
+}
+
+/* Defeat: partner flashes, then dims to grey. */
+.oh-shell.is-static .oh-outcome-scene.is-defeat .oh-scene-glow {
+  background: radial-gradient(ellipse at 50% 50%, var(--oh-defeat-ring) 0%, transparent 72%);
+  animation: oh-scene-glow 2500ms 450ms ease-out both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-defeat .oh-scene-main {
+  animation: oh-static-dim 1000ms 450ms ease-in-out both;
+}
+.oh-shell.is-static .oh-outcome-scene.is-defeat .oh-scene-status {
+  animation: oh-static-fade 600ms 1100ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oh-shell .oh-bar .oh-main-row,
+  .oh-shell .oh-bar .oh-war-strip,
+  .oh-shell .oh-bar .oh-tools {
+    transition: opacity 260ms ease, visibility 0s linear 0s;
+  }
+  .oh-shell .oh-bar.is-outcome-scene-active .oh-main-row,
+  .oh-shell .oh-bar.is-outcome-scene-active .oh-war-strip,
+  .oh-shell .oh-bar.is-outcome-scene-active .oh-tools {
+    opacity: 0;
+    transition: opacity 240ms ease, visibility 0s linear 240ms;
+  }
+  .oh-shell .oh-outcome-scene {
+    animation: oh-scene-in 300ms ease both;
+  }
+  .oh-shell .oh-outcome-scene.is-leaving {
+    animation: oh-scene-out-soft 420ms ease both;
+  }
+  .oh-shell .oh-scene-slot {
+    animation: oh-static-fade 420ms 80ms ease both;
+  }
+
+  /* Catch: opponent dissolves into a ball, ball glows, status fades in. */
+  .oh-shell .oh-outcome-scene.is-catch .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-catch-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 2600ms 300ms ease-out both;
+  }
+  .oh-shell .oh-outcome-scene.is-catch .oh-scene-enemy {
+    animation: oh-static-dissolve 500ms 500ms ease-in both;
+  }
+  .oh-shell .oh-outcome-scene.is-catch .oh-scene-ball {
+    display: block;
+    animation: oh-static-ball 1400ms 800ms ease-in-out both;
+  }
+  .oh-shell .oh-outcome-scene.is-catch .oh-scene-status {
+    animation: oh-static-fade 500ms 1800ms ease-out both;
+  }
+
+  /* Victory: opponent dissolves, status fades in. */
+  .oh-shell .oh-outcome-scene.is-victory .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-victory-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 2200ms 300ms ease-out both;
+  }
+  .oh-shell .oh-outcome-scene.is-victory .oh-scene-enemy {
+    animation: oh-static-dissolve 500ms 500ms ease-in both;
+  }
+  .oh-shell .oh-outcome-scene.is-victory .oh-scene-status {
+    animation: oh-static-fade 500ms 1000ms ease-out both;
+  }
+
+  /* Defeat: partner flashes, then dims to grey. */
+  .oh-shell .oh-outcome-scene.is-defeat .oh-scene-glow {
+    background: radial-gradient(ellipse at 50% 50%, var(--oh-defeat-ring) 0%, transparent 72%);
+    animation: oh-scene-glow 2500ms 450ms ease-out both;
+  }
+  .oh-shell .oh-outcome-scene.is-defeat .oh-scene-main {
+    animation: oh-static-dim 1000ms 450ms ease-in-out both;
+  }
+  .oh-shell .oh-outcome-scene.is-defeat .oh-scene-status {
+    animation: oh-static-fade 600ms 1100ms ease-out both;
+  }
+}
+
+@keyframes oh-scene-out-soft {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes oh-static-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes oh-static-dissolve {
+  0% { opacity: 1; filter: none; }
+  45% { opacity: 1; filter: brightness(2.6) saturate(0); }
+  100% { opacity: 0; filter: brightness(3) saturate(0); }
+}
+@keyframes oh-static-ball {
+  0% { opacity: 0; box-shadow: 0 0 0 0 transparent; }
+  30% { opacity: 1; box-shadow: 0 0 0 0 transparent; }
+  65% { opacity: 1; box-shadow: 0 0 0 0 transparent; }
+  82% { opacity: 1; box-shadow: 0 0 12px 3px var(--oh-spark-catch); }
+  100% { opacity: 1; box-shadow: 0 0 6px 1px var(--oh-spark-catch); }
+}
+@keyframes oh-static-dim {
+  0% { opacity: 1; filter: none; }
+  25% { opacity: 1; filter: brightness(1.7) sepia(1) saturate(4) hue-rotate(-35deg); }
+  50% { opacity: 1; filter: none; }
+  100% { opacity: 0.6; filter: grayscale(1) brightness(0.85); }
+}
+
+@keyframes oh-scene-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes oh-scene-out {
+  from { opacity: 1; transform: scale(1); filter: blur(0); }
+  to { opacity: 0; transform: scale(1.04); filter: blur(3px); }
+}
+@keyframes oh-slot-in-left {
+  from { opacity: 0; transform: translateX(-16px) scale(0.85); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes oh-slot-in-right {
+  from { opacity: 0; transform: translateX(16px) scale(0.85); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes oh-scene-glow {
+  0% { opacity: 0; }
+  18% { opacity: 0.5; }
+  100% { opacity: 0.12; }
+}
+@keyframes oh-status-pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.8); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes oh-status-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes oh-scene-celebrate {
+  0%, 100% { transform: scaleX(var(--scene-flip, 1)) translateY(0); }
+  22% { transform: scaleX(var(--scene-flip, 1)) translateY(-10px) rotate(-6deg); }
+  42% { transform: scaleX(var(--scene-flip, 1)) translateY(0) scale(1.06, 0.94); }
+  62% { transform: scaleX(var(--scene-flip, 1)) translateY(-6px) rotate(5deg); }
+  80% { transform: scaleX(var(--scene-flip, 1)) translateY(0); }
+}
+@keyframes oh-scene-return {
+  0% { transform: scaleX(var(--scene-flip, 1)) scale(1); opacity: 1; filter: none; }
+  40% { transform: scaleX(var(--scene-flip, 1)) scale(1.08); opacity: 1; filter: brightness(2.6) saturate(0); }
+  100% { transform: scaleX(var(--scene-flip, 1)) translateY(6px) scale(0.1); opacity: 0; filter: brightness(3) saturate(0); }
+}
+@keyframes oh-catch-absorb {
+  0% { transform: scaleX(var(--scene-flip, 1)) scale(1); opacity: 1; filter: none; }
+  45% { transform: scaleX(var(--scene-flip, 1)) scale(1.1); opacity: 1; filter: brightness(2.8) saturate(0); }
+  100% { transform: scaleX(var(--scene-flip, 1)) translateY(4px) scale(0.1); opacity: 0; filter: brightness(3) saturate(0); }
+}
+@keyframes oh-catch-ball {
+  0% { opacity: 0; transform: translateY(-10px) scale(0.2) rotate(0); }
+  12% { opacity: 1; transform: translateY(0) scale(1.15) rotate(0); }
+  20% { opacity: 1; transform: translateY(3px) scale(0.95, 1.05) rotate(0); }
+  26% { opacity: 1; transform: translateY(0) scale(1) rotate(0); }
+  36% { opacity: 1; transform: rotate(-26deg); }
+  46% { opacity: 1; transform: rotate(22deg); }
+  56% { opacity: 1; transform: rotate(0); }
+  64% { opacity: 1; transform: rotate(-16deg); }
+  72% { opacity: 1; transform: rotate(12deg); }
+  78% { opacity: 1; transform: rotate(0) scale(1); box-shadow: 0 0 0 0 transparent; }
+  86% { opacity: 1; transform: rotate(0) scale(1.22); box-shadow: 0 0 12px 3px var(--oh-spark-catch); }
+  100% { opacity: 1; transform: rotate(0) scale(1); box-shadow: 0 0 6px 1px var(--oh-spark-catch); }
+}
+@keyframes oh-catch-ring {
+  0% { opacity: 0.9; transform: scale(0.4); }
+  100% { opacity: 0; transform: scale(2); }
+}
+@keyframes oh-scene-faint {
+  0% { transform: scaleX(var(--scene-flip, 1)) translateX(0) rotate(0); filter: none; opacity: 1; }
+  10% { transform: scaleX(var(--scene-flip, 1)) translateX(-4px); filter: brightness(1.8) sepia(1) saturate(4) hue-rotate(-35deg); }
+  20% { transform: scaleX(var(--scene-flip, 1)) translateX(4px); filter: none; }
+  30% { transform: scaleX(var(--scene-flip, 1)) translateX(-3px); filter: brightness(1.6) sepia(1) saturate(4) hue-rotate(-35deg); }
+  40% { transform: scaleX(var(--scene-flip, 1)) translateX(2px); filter: none; }
+  100% { transform: scaleX(var(--scene-flip, 1)) translateY(7px) rotate(-16deg) scale(0.94); filter: grayscale(1) brightness(0.85); opacity: 0.6; }
+}
+@keyframes oh-scene-taunt {
+  0%, 100% { transform: scaleX(var(--scene-flip, 1)) translateY(0); }
+  35% { transform: scaleX(var(--scene-flip, 1)) translateY(-6px); }
+  65% { transform: scaleX(var(--scene-flip, 1)) translateY(0) scale(1.04, 0.96); }
+}
+
+.oh-bar::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1.5px solid transparent;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.oh-bar.is-outcome-victory::after {
+  border-color: var(--oh-victory-ring);
+  opacity: 1;
+}
+
+.oh-bar.is-outcome-catch::after {
+  border-color: var(--oh-catch-ring);
+  opacity: 1;
+}
+
+.oh-bar.is-outcome-defeat::after {
+  border-color: var(--oh-defeat-ring);
+  opacity: 1;
+}
+
+.oh-bar.is-outcome-scene::after {
+  opacity: 0;
+}
+
+.oh-sprite-wrap::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid transparent;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.oh-sprite-wrap.is-aura-victory::after {
+  border-color: var(--oh-victory-ring);
+  opacity: 0.78;
+}
+
+.oh-sprite-wrap.is-aura-catch::after {
+  border-color: var(--oh-catch-ring);
+  opacity: 0.78;
+}
+
+.oh-sprite-wrap.is-aura-ko::after,
+.oh-sprite-wrap.is-aura-defeat::after {
+  border-color: var(--oh-defeat-ring);
+  opacity: 0.78;
+}
+
+.oh-outcome-chip {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--oh-delta-ink);
+  background: linear-gradient(135deg, var(--oh-victory-bg), #2c8f68);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24);
+  pointer-events: none;
+  opacity: 1;
+  z-index: 4;
+}
+
+.oh-outcome-chip.is-catch {
+  background: linear-gradient(135deg, var(--oh-catch-bg), #26897b);
+}
+
+.oh-outcome-chip.is-ko {
+  background: linear-gradient(135deg, var(--oh-ko-bg), #c95838);
+}
+
+.oh-outcome-chip.is-defeat {
+  background: linear-gradient(135deg, var(--oh-damage-bg), #9e3139);
+}
+
+.oh-outcome-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.oh-outcome-icon svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.oh-fx-spark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--oh-spark-gold);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  z-index: 3;
+}
+
+.oh-fx-spark.is-catch {
+  color: var(--oh-spark-catch);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oh-shell:not(.is-static) .oh-sprite.is-victory-hop {
+    animation: oh-victory-hop 920ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-victory-flourish {
+    animation: oh-victory-flourish 1080ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-catch-celebrate {
+    animation: oh-catch-celebrate 1040ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-ko-drop {
+    animation: oh-ko-drop 660ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-catch-absorb {
+    animation: oh-catch-absorb 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-defeat-slump {
+    animation: oh-defeat-slump 1150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-enemy-taunt {
+    animation: oh-enemy-taunt 720ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite.is-enemy-enter {
+    animation-name: oh-enemy-enter;
+    animation-duration: 520ms;
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+    animation-timing-function: var(--oh-spring-ease);
+    animation-fill-mode: both;
+  }
+
+  .oh-shell:not(.is-static) .oh-bar.is-outcome-defeat {
+    animation: oh-bar-recoil 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  }
+
+  .oh-shell:not(.is-static) .oh-sprite-wrap.is-aura-victory::after,
+  .oh-shell:not(.is-static) .oh-sprite-wrap.is-aura-catch::after,
+  .oh-shell:not(.is-static) .oh-sprite-wrap.is-aura-ko::after,
+  .oh-shell:not(.is-static) .oh-sprite-wrap.is-aura-defeat::after {
+    animation: oh-aura-expand 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .oh-shell:not(.is-static) .oh-fx-spark {
+    animation: oh-fx-spark-burst 820ms cubic-bezier(0.16, 1, 0.3, 1) var(--fx-delay, 0ms) forwards;
+  }
+
+  .oh-shell:not(.is-static) .oh-outcome-chip {
+    opacity: 0;
+    animation: oh-outcome-float 1480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .oh-shell:not(.is-static) .oh-outcome-icon.is-wobble {
+    animation: oh-pokeball-wobble 760ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .oh-shell:not(.is-static) .oh-action-btn.is-entering {
+    animation-name: oh-action-pop;
+    animation-duration: 460ms;
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+    animation-timing-function: var(--oh-spring-ease);
+    animation-fill-mode: both;
+  }
+}
+
+@keyframes oh-victory-hop {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+  12%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 2px, 0) scale(1.12, 0.86) rotate(0deg); }
+  30%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -13px, 0) scale(0.92, 1.12) rotate(-6deg); }
+  46%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 2px, 0) scale(1.08, 0.9) rotate(2deg); }
+  64%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -9px, 0) scale(0.95, 1.08) rotate(5deg); }
+  82%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 1px, 0) scale(1.04, 0.96) rotate(-1deg); }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+}
+
+@keyframes oh-victory-flourish {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+  14%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(5px, -3px, 0) scale(1.1, 0.92) rotate(6deg); }
+  28%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 2px, 0) scale(1.12, 0.86) rotate(0deg); }
+  46%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -15px, 0) scale(0.92, 1.14) rotate(-7deg); }
+  62%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 2px, 0) scale(1.08, 0.9) rotate(2deg); }
+  78%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -10px, 0) scale(0.96, 1.08) rotate(5deg); }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+}
+
+@keyframes oh-catch-celebrate {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+  16%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-3px, 2px, 0) scale(1.1, 0.88) rotate(-8deg); }
+  36%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(3px, -14px, 0) scale(0.92, 1.14) rotate(8deg); }
+  54%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 2px, 0) scale(1.08, 0.9) rotate(-4deg); }
+  74%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -8px, 0) scale(0.96, 1.06) rotate(4deg); }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1, 1) rotate(0deg); }
+}
+
+@keyframes oh-catch-absorb {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) scale(1) rotate(0deg); opacity: 1; }
+  35%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, -6px, 0) scale(1.12) rotate(-10deg); opacity: 0.9; }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(0.28) rotate(18deg); opacity: 0.25; }
+}
+
+@keyframes oh-pokeball-wobble {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  18%      { transform: rotate(-22deg) scale(1.1); }
+  38%      { transform: rotate(20deg) scale(1.1); }
+  58%      { transform: rotate(-14deg) scale(1.06); }
+  78%      { transform: rotate(8deg) scale(1.02); }
+}
+
+@keyframes oh-ko-drop {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
+  18%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(7px, -5px, 0) rotate(-8deg) scale(1.05, 0.94); opacity: 1; }
+  45%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(4px, 6px, 0) rotate(24deg) scale(0.94); opacity: 0.78; }
+  72%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(1px, 2px, 0) rotate(11deg) scale(0.97); opacity: 0.85; }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 3px, 0) rotate(14deg) scale(1); opacity: 1; }
+}
+
+@keyframes oh-defeat-slump {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
+  14%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-8px, -3px, 0) rotate(-12deg) scale(1.06, 0.92); opacity: 0.95; }
+  28%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(5px, 1px, 0) rotate(9deg) scale(0.96); opacity: 0.82; }
+  46%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-3px, 5px, 0) rotate(-20deg) scale(0.92, 0.88); opacity: 0.56; }
+  66%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 8px, 0) rotate(-16deg) scale(0.9, 0.86); opacity: 0.42; }
+  84%  { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 4px, 0) rotate(-6deg) scale(0.96); opacity: 0.78; }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
+}
+
+@keyframes oh-enemy-taunt {
+  0%, 100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1) rotate(0deg); }
+  26%      { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-4px, -7px, 0) scale(1.08) rotate(-5deg); }
+  54%      { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-1px, 1px, 0) scale(0.96) rotate(1deg); }
+  76%      { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(-3px, -4px, 0) scale(1.04) rotate(-3deg); }
+}
+
+@keyframes oh-enemy-enter {
+  0%   { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(6px, 4px, 0) scale(0.76); opacity: 0; }
+  100% { transform: scaleX(var(--oh-sprite-flip, 1)) translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+
+@keyframes oh-bar-recoil {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20%      { transform: translate3d(-5px, 0, 0); }
+  45%      { transform: translate3d(4px, 0, 0); }
+  72%      { transform: translate3d(-2px, 0, 0); }
+}
+
+@keyframes oh-aura-expand {
+  0%   { opacity: 0.85; transform: scale(0.92); }
+  100% { opacity: 0; transform: scale(1.44); }
+}
+
+@keyframes oh-fx-spark-burst {
+  0%   { opacity: 0; transform: translate3d(-50%, -50%, 0) scale(0.4) rotate(0deg); }
+  22%  { opacity: 1; transform: translate3d(calc(-50% + var(--fx-x, 0px) * 0.55), calc(-50% + var(--fx-y, -16px) * 0.55), 0) scale(1.08) rotate(24deg); }
+  100% { opacity: 0; transform: translate3d(calc(-50% + var(--fx-x, 0px)), calc(-50% + var(--fx-y, -22px)), 0) scale(0.65) rotate(68deg); }
+}
+
+@keyframes oh-outcome-float {
+  0%   { opacity: 0; transform: translate3d(-50%, 6px, 0) scale(0.84); }
+  14%  { opacity: 1; transform: translate3d(-50%, -3px, 0) scale(1.05); }
+  24%  { opacity: 1; transform: translate3d(-50%, -5px, 0) scale(1); }
+  80%  { opacity: 1; transform: translate3d(-50%, -13px, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(-50%, -19px, 0) scale(0.95); }
+}
+
+@keyframes oh-action-pop {
+  0%   { opacity: 0; transform: scale(0.84) translate3d(0, 2px, 0); }
+  100% { opacity: 1; transform: scale(1) translate3d(0, 0, 0); }
+}
+
+/* ── Long-Press Enlarged Sprite Inspect Dialog ─────────────────────────────── */
+dialog.oh-inspect-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--oh-ink);
+  font-family: var(--oh-font);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow: visible;
+  pointer-events: auto;
+}
+
+dialog.oh-inspect-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.oh-inspect-dialog::backdrop {
+  background: transparent;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.oh-inspect-dialog[open] {
+  display: grid;
+  place-items: center;
+}
+
+.oh-inspect-card {
+  width: min(290px, calc(100vw - 32px));
+  padding: 14px 16px 16px;
+  border-radius: 22px;
+  border: 1px solid var(--oh-border-strong);
+  background: var(--oh-surface-solid);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.32), 0 2px 8px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oh-inspect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oh-inspect-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oh-inspect-close {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--oh-border);
+  background: var(--oh-surface-subtle);
+  color: var(--oh-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.oh-inspect-close:hover {
+  color: var(--oh-ink);
+  border-color: var(--oh-border-strong);
+}
+
+.oh-inspect-close:focus-visible {
+  outline: 2px solid var(--oh-focus);
+  outline-offset: 2px;
+}
+
+.oh-inspect-stage {
+  position: relative;
+  height: 168px;
+  border-radius: 16px;
+  background: radial-gradient(circle at 50% 62%, var(--oh-accent-soft) 0%, var(--oh-surface-subtle) 72%);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.oh-inspect-sprite {
+  width: 144px;
+  height: 144px;
+  object-fit: contain;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  -webkit-user-drag: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oh-shell:not(.is-static) dialog.oh-inspect-dialog[open] .oh-inspect-card {
+    animation-name: oh-action-pop;
+    animation-duration: 360ms;
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+    animation-timing-function: var(--oh-spring-ease);
+    animation-fill-mode: both;
+  }
+
+  .oh-shell:not(.is-static) dialog.oh-inspect-dialog[open] .oh-inspect-sprite {
+    animation: oh-inspect-float 2400ms ease-in-out infinite;
+  }
+}
+
+@keyframes oh-inspect-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50%      { transform: translate3d(0, -5px, 0); }
+}
+
+.oh-inspect-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oh-inspect-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--oh-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oh-inspect-level {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oh-muted);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.oh-inspect-types {
+  justify-content: flex-start;
+}
+
+.oh-inspect-hp .oh-progress {
+  height: 7px;
+}
+
+.oh-inspect-hp-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--oh-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.oh-inspect-xp .oh-progress--xp {
+  height: 4px;
+}
+
+.oh-inspect-xp-text {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--oh-faint);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 /* Screen-reader live region */

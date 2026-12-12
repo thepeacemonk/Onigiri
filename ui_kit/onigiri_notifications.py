@@ -1,6 +1,6 @@
 import json
 import os
-from typing import Any, Iterable, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from aqt import mw
 from aqt.qt import (
@@ -230,21 +230,38 @@ def _info_dialog_palette() -> dict[str, str]:
     return defaults
 
 
+_INFO_LOGO_SVG_CACHE: Optional[str] = None
+_INFO_LOGO_PIXMAP_CACHE: Dict[tuple, QPixmap] = {}
+
+
 def _info_dialog_icon_pixmap(color: str = "", size: int = 36) -> QPixmap:
+    global _INFO_LOGO_SVG_CACHE
+    cache_key = (str(color or ""), int(size))
+    cached = _INFO_LOGO_PIXMAP_CACHE.get(cache_key)
+    if cached is not None and not cached.isNull():
+        return cached
+
     icon_path = os.path.join(
         os.path.dirname(os.path.dirname(__file__)),
         "system_files",
         "onigiri_mini_logo.svg",
     )
     if QSvgRenderer is None or not os.path.exists(icon_path):
-        return QPixmap(os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                    "system_files", "onigiri_logo.png")).scaled(
-                                        size, size, Qt.AspectRatioMode.KeepAspectRatio,
-                                        Qt.TransformationMode.SmoothTransformation)
+        pm = QPixmap(os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                                  "system_files", "onigiri_logo.png")).scaled(
+                                      size, size, Qt.AspectRatioMode.KeepAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation)
+        if not pm.isNull():
+            if len(_INFO_LOGO_PIXMAP_CACHE) >= 32:
+                _INFO_LOGO_PIXMAP_CACHE.pop(next(iter(_INFO_LOGO_PIXMAP_CACHE)))
+            _INFO_LOGO_PIXMAP_CACHE[cache_key] = pm
+        return pm
 
     try:
-        with open(icon_path, "r", encoding="utf-8") as icon_file:
-            svg_data = icon_file.read().replace("currentColor", color)
+        if _INFO_LOGO_SVG_CACHE is None:
+            with open(icon_path, "r", encoding="utf-8") as icon_file:
+                _INFO_LOGO_SVG_CACHE = icon_file.read()
+        svg_data = _INFO_LOGO_SVG_CACHE.replace("currentColor", color)
         renderer = QSvgRenderer(svg_data.encode("utf-8"))
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -252,6 +269,10 @@ def _info_dialog_icon_pixmap(color: str = "", size: int = 36) -> QPixmap:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         renderer.render(painter)
         painter.end()
+        if not pixmap.isNull():
+            if len(_INFO_LOGO_PIXMAP_CACHE) >= 32:
+                _INFO_LOGO_PIXMAP_CACHE.pop(next(iter(_INFO_LOGO_PIXMAP_CACHE)))
+            _INFO_LOGO_PIXMAP_CACHE[cache_key] = pixmap
         return pixmap
     except Exception:
         return QPixmap()
@@ -447,7 +468,10 @@ def _native_show_info(message: str, title: str = "Onigiri", parent: Any = None,
         parent = parent if parent is not None else mw
         dialog = OnigiriInfoDialog(str(message or ""), title=title, parent=parent)
         if blocking:
-            dialog.exec()
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
         else:
             _open_info_dialog(dialog)
     except Exception:
@@ -457,7 +481,10 @@ def _native_show_info(message: str, title: str = "Onigiri", parent: Any = None,
             box.setStandardButtons(QMessageBox.StandardButton.Ok)
             brand_message_box(box, title)
             if blocking:
-                box.exec()
+                try:
+                    box.exec()
+                finally:
+                    box.deleteLater()
             else:
                 _open_info_dialog(box)
         except Exception:

@@ -158,7 +158,9 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 currentMonth = date.getMonth();
                 const monthLabel = document.createElement('div');
                 monthLabel.className = 'month-label';
-                monthLabel.textContent = date.toLocaleString(config.locale || undefined, { month: 'short' });
+                const text = document.createElement('span');
+                text.textContent = date.toLocaleString(config.locale || undefined, { month: 'short' });
+                monthLabel.appendChild(text);
                 monthLabel.title = date.toLocaleString(config.locale || undefined, { month: 'long' });
                 // Span the month's own weeks, so a label can't drift over the
                 // next month's columns when the widget is narrow.
@@ -170,7 +172,7 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const dateKey = getLocalDateKey(date); // FIX: Use local date key
             const reviewCount = preparedData.reviewsByDay.get(dateKey) || 0;
             const dueCount = preparedData.duesByDay.get(dateKey) || 0;
-            const cell = createCell(date, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
+            const cell = createCell(dateKey, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
             cellsContainer.appendChild(cell);
         }
     }
@@ -182,8 +184,9 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         const month = target.getMonth();
         const firstDayOfMonth = new Date(year, month, 1);
 
+        const shortLabels = orderedWeekdayLabels(config, false);
         let html = `
-            <div class="month-weekdays-header">${orderedWeekdayLabels(config, true).map((label, index) => `<div data-full-label="${escapeAttr(label)}" data-short-label="${escapeAttr(orderedWeekdayLabels(config, false)[index])}" title="${escapeAttr(label)}">${label}</div>`).join('')}</div>
+            <div class="month-weekdays-header">${orderedWeekdayLabels(config, true).map((label, index) => `<div data-full-label="${escapeAttr(label)}" data-short-label="${escapeAttr(shortLabels[index])}" title="${escapeAttr(label)}">${label}</div>`).join('')}</div>
             <div class="month-cells-grid"></div>
         `;
         gridContainer.innerHTML = html;
@@ -202,7 +205,7 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const dateKey = getLocalDateKey(date); // FIX: Use local date key
             const reviewCount = preparedData.reviewsByDay.get(dateKey) || 0;
             const dueCount = preparedData.duesByDay.get(dateKey) || 0;
-            const cell = createCell(date, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
+            const cell = createCell(dateKey, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
             cellsContainer.appendChild(cell);
         }
     }
@@ -223,13 +226,15 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         const headerContainer = gridContainer.querySelector('.week-days-header');
         const cellsContainer = gridContainer.querySelector('.week-cells-grid');
 
+        const fullLabels = orderedWeekdayLabels(config, true);
+        const shortLabels = orderedWeekdayLabels(config, false);
         for (let i = 0; i < 7; i++) {
             const date = new Date(startDate);
             date.setDate(startDate.getDate() + i);
 
             const header = document.createElement('div');
             header.innerHTML = `
-                <div class="weekday-label" data-full-label="${escapeAttr(date.toLocaleString(config.locale || undefined, { weekday: 'short' }))}" data-short-label="${escapeAttr(date.toLocaleString(config.locale || undefined, { weekday: 'narrow' }))}">${date.toLocaleString(config.locale || undefined, { weekday: 'short' })}</div>
+                <div class="weekday-label" data-full-label="${escapeAttr(fullLabels[i])}" data-short-label="${escapeAttr(shortLabels[i])}">${fullLabels[i]}</div>
                 <div class="day-label">${date.getDate()}</div>
             `;
             headerContainer.appendChild(header);
@@ -237,9 +242,25 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const dateKey = getLocalDateKey(date); // FIX: Use local date key
             const reviewCount = preparedData.reviewsByDay.get(dateKey) || 0;
             const dueCount = preparedData.duesByDay.get(dateKey) || 0;
-            const cell = createCell(date, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
+            const cell = createCell(dateKey, reviewCount, dueCount, config, preparedData.todayKey, preparedData.dailyAverage);
             cellsContainer.appendChild(cell);
         }
+    }
+
+    const _longDateFormatters = new Map();
+    function formatLongDate(date, locale) {
+        const key = locale || '';
+        let fmt = _longDateFormatters.get(key);
+        if (!fmt && typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+            try {
+                fmt = new Intl.DateTimeFormat(locale || undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+                if (_longDateFormatters.size >= 16) _longDateFormatters.clear();
+                _longDateFormatters.set(key, fmt);
+            } catch (_e) {
+                fmt = null;
+            }
+        }
+        return fmt ? fmt.format(date) : date.toLocaleDateString(locale || undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     }
 
     function describeDay(date, reviewCount, dueCount, config, todayKey, dailyAverage) {
@@ -248,18 +269,32 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         const today = dateKey === todayKey;
         const count = future ? dueCount : reviewCount;
         const level = future ? getDueIntensityLevel(count, dailyAverage) : getIntensityLevel(count, dailyAverage);
-        const dateText = date.toLocaleDateString(config.locale || undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-        const reviews = `${count} review${count !== 1 ? 's' : ''}`;
-        const tooltipText = today ? `${reviews} done today` : `${reviews}${future ? ' due' : ''} on ${dateText}`;
+        const tooltipText = dayTooltip(date, count, today, future, config.locale);
         return { dateKey, future, today, count, level, tooltipText };
     }
 
-    function createCell(date, reviewCount, dueCount, config, todayKey, dailyAverage) {
+    function dayTooltip(date, count, today, future, locale) {
+        const reviews = `${count} review${count !== 1 ? 's' : ''}`;
+        if (today) return `${reviews} done today`;
+        return `${reviews}${future ? ' due' : ''} on ${formatLongDate(date, locale)}`;
+    }
+
+    function cellTooltip(cell, locale) {
+        const count = Number(cell.dataset.reviewCount ?? cell.dataset.dueCount);
+        return dayTooltip(
+            new Date(cell.dataset.dateKey + 'T00:00:00'), count,
+            cell.classList.contains('today'), cell.classList.contains('future-day'), locale
+        );
+    }
+
+    function createCell(dateKey, reviewCount, dueCount, config, todayKey, dailyAverage) {
         const cell = document.createElement('div');
         cell.className = 'heatmap-day-cell';
-        const { dateKey, future, today, count, level, tooltipText } =
-            describeDay(date, reviewCount, dueCount, config, todayKey, dailyAverage);
-        if (today) cell.classList.add('today');
+        const future = dateKey > todayKey;
+        const count = future ? dueCount : reviewCount;
+        const level = future ? getDueIntensityLevel(count, dailyAverage) : getIntensityLevel(count, dailyAverage);
+        cell.dataset.dateKey = dateKey;
+        if (dateKey === todayKey) cell.classList.add('today');
         if (future) {
             cell.classList.add('future-day');
             cell.dataset.dueCount = count;
@@ -278,8 +313,6 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         // more of them and the whole webview got slower the longer Anki ran.
         cell.appendChild(shapeDiv);
 
-        cell.setAttribute('data-tooltip', tooltipText);
-
         // Match Review Heatmap's behavior: only days backed by cards are
         // actionable. Past/today cells open review history; future cells open
         // the due forecast. The Python bridge decides which exact Anki search
@@ -287,10 +320,10 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         if (count > 0) {
             const browseLabel = (config.i18n && config.i18n.browse) || 'Browse';
             cell.classList.add('browsable');
-            cell.dataset.dateKey = dateKey;
+            cell.dataset.tooltip = cellTooltip(cell, config.locale);
             cell.setAttribute('role', 'button');
             cell.setAttribute('tabindex', '0');
-            cell.setAttribute('aria-label', `${tooltipText}. ${browseLabel}`);
+            cell.setAttribute('aria-label', `${cell.dataset.tooltip}. ${browseLabel}`);
         }
         return cell;
     }
@@ -311,6 +344,120 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             event.preventDefault();
             openDateInBrowser(cell.dataset.dateKey);
         });
+    }
+
+    let dayOutlineId = 0;
+
+    function createDayOutline() {
+        // Apply the filter to a parent of the masked silhouette so it sees
+        // the icon's alpha, including any cuts or transparent areas.
+        const id = `onigiri-day-outline-${++dayOutlineId}`;
+        const outline = document.createElement('span');
+        outline.className = 'heatmap-day-outline';
+        outline.setAttribute('aria-hidden', 'true');
+        outline.innerHTML = `<svg width="0" height="0" aria-hidden="true"><defs>
+            <filter id="${id}" x="-100%" y="-100%" width="300%" height="300%">
+                <feMorphology in="SourceAlpha" operator="dilate" radius="2" result="outer"/>
+                <feMorphology in="SourceAlpha" operator="dilate" radius="1" result="inner"/>
+                <feComposite in="outer" in2="inner" operator="out" result="ring"/>
+                <feFlood/>
+                <feComposite in2="ring" operator="in"/>
+            </filter>
+        </defs></svg>`;
+        outline.style.filter = `url("#${id}")`;
+        return outline;
+    }
+
+    function bindDayTooltip(grid, container, locale) {
+        let tip;
+        let active;
+        let animation;
+        let outline;
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+        function hide() {
+            if (!active) return;
+            active.removeAttribute('data-tooltip-active');
+            active = null;
+            outline?.remove();
+            animation?.cancel();
+            tip.hidden = true;
+            window.removeEventListener('scroll', hide, true);
+            document.removeEventListener('keydown', dismiss);
+        }
+
+        function dismiss(event) {
+            if (event.key === 'Escape') hide();
+        }
+
+        function show(cell) {
+            if (!cell || !cell.isConnected) {
+                hide();
+                return;
+            }
+            if (cell === active) return;
+            if (!tip) {
+                tip = document.createElement('div');
+                tip.className = 'heatmap-day-tooltip';
+                tip.setAttribute('aria-hidden', 'true');
+                document.body.appendChild(tip);
+            }
+            active?.removeAttribute('data-tooltip-active');
+            active = cell;
+            active.setAttribute('data-tooltip-active', '');
+            if (container.classList.contains('heatmap-native-square')) {
+                outline?.remove();
+            } else {
+                outline ||= createDayOutline();
+                cell.appendChild(outline);
+            }
+            tip.textContent = cell.dataset.tooltip || cellTooltip(cell, locale);
+            const theme = getComputedStyle(container);
+            tip.style.setProperty('--day-tip-bg', theme.getPropertyValue('--onigiri-tooltip-bg').trim() || '#25262a');
+            tip.style.setProperty('--day-tip-border', theme.getPropertyValue('--border').trim() || 'rgba(128, 128, 128, 0.35)');
+            tip.style.color = theme.getPropertyValue('--onigiri-tooltip-fg').trim() || '#fff';
+            const anchor = cell.getBoundingClientRect();
+            const center = anchor.left + anchor.width / 2;
+            tip.hidden = false;
+            const { width, height } = tip.getBoundingClientRect();
+            const margin = 8;
+            const gap = 8;
+            const above = anchor.top >= height + gap + margin ||
+                anchor.top > window.innerHeight - anchor.bottom;
+            const left = Math.max(margin, Math.min(center - width / 2, window.innerWidth - width - margin));
+            const top = above ? anchor.top - height - gap : anchor.bottom + gap;
+            tip.dataset.side = above ? 'above' : 'below';
+            tip.style.left = `${left}px`;
+            tip.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+            tip.style.setProperty('--day-tip-arrow', `${Math.max(8, Math.min(center - left, width - 8))}px`);
+
+            animation?.cancel();
+            if (!reducedMotion.matches) {
+                animation = tip.animate(
+                    [{ opacity: 0.25, transform: `translateY(${above ? 4 : -4}px)` }, { opacity: 1, transform: 'none' }],
+                    { duration: 130, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+                );
+            }
+            window.addEventListener('scroll', hide, { capture: true, passive: true });
+            document.addEventListener('keydown', dismiss);
+        }
+
+        const dayAt = node => node?.closest?.('.heatmap-day-cell:not(.empty)');
+        grid.addEventListener('pointerover', event => {
+            if (event.pointerType !== 'touch') show(dayAt(event.target));
+        });
+        grid.addEventListener('pointerleave', hide);
+        grid.addEventListener('focusin', event => {
+            if (event.target.matches(':focus-visible')) show(dayAt(event.target));
+        });
+        grid.addEventListener('focusout', hide);
+        return {
+            hide,
+            destroy() {
+                hide();
+                tip?.remove();
+            }
+        };
     }
 
     const squareFootprint = [[[0, 0], [1, 0], [1, 1], [0, 1]]];
@@ -737,6 +884,7 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
     // an overflow, so it keeps the base sizes.
     function fitGridToContainer(container, gridContainer) {
         gridContainer.style.removeProperty('--hm-cell');
+        gridContainer.style.removeProperty('--hm-year-cell');
         gridContainer.style.removeProperty('max-width');
 
         const containerStyle = window.getComputedStyle(container);
@@ -750,70 +898,90 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         }
         if (!(room > 0)) return;
 
-        const isYear = gridContainer.classList.contains('year-view');
-        if (!isYear) {
-            const style = window.getComputedStyle(gridContainer);
-            const baseCell = parseFloat(style.getPropertyValue('--hm-cell')) || 30;
-            const gap = parseFloat(style.getPropertyValue('--hm-cell-gap')) || 0;
-            const width = container.clientWidth
-                - parseFloat(containerStyle.paddingLeft || 0)
-                - parseFloat(containerStyle.paddingRight || 0);
-            gridContainer.style.setProperty('--hm-cell', Math.max(1,
-                Math.min(baseCell, (width - 6 * gap) / 7)) + 'px');
+        if (gridContainer.classList.contains('year-view')) {
+            fitYearGrid(gridContainer, room);
+            return;
         }
-        // The month/week labels and the year view's month row don't scale with
-        // the cells, so one division under-shoots; a few passes converge.
+
+        const style = window.getComputedStyle(gridContainer);
+        const baseCell = parseFloat(style.getPropertyValue('--hm-cell')) || 30;
+        const gap = parseFloat(style.getPropertyValue('--hm-cell-gap')) || 0;
+        const width = container.clientWidth
+            - parseFloat(containerStyle.paddingLeft || 0)
+            - parseFloat(containerStyle.paddingRight || 0);
+        let cell = Math.max(1, Math.min(baseCell, (width - 6 * gap) / 7));
+        gridContainer.style.setProperty('--hm-cell', cell + 'px');
         for (let pass = 0; pass < 4; pass++) {
             const need = gridContainer.offsetHeight;
             if (need <= room + 0.5) break;
-            const factor = room / need;
-            if (isYear) {
-                // Year cells are 1fr columns, so their height follows the
-                // grid's width — narrowing the grid is what shortens it.
-                const width = gridContainer.getBoundingClientRect().width;
-                const nextWidth = Math.max(120, Math.floor(width * factor));
-                if (nextWidth >= width) break;
-                gridContainer.style.maxWidth = nextWidth + 'px';
-            } else {
-                const cell = parseFloat(
-                    window.getComputedStyle(gridContainer).getPropertyValue('--hm-cell')
-                ) || 30;
-                const nextCell = Math.max(12, Math.floor(cell * factor));
-                if (nextCell >= cell) break;
-                gridContainer.style.setProperty('--hm-cell', nextCell + 'px');
-            }
+            const nextCell = Math.max(12, Math.floor(cell * room / need));
+            if (nextCell >= cell) break;
+            cell = nextCell;
+            gridContainer.style.setProperty('--hm-cell', cell + 'px');
         }
-        if (isYear) {
-            // Keep the user's label font readable. Show fewer month labels
-            // when their measured text no longer fits the calendar's columns.
-            const labels = Array.from(gridContainer.querySelectorAll('.month-label'));
-            labels.forEach(label => { label.style.visibility = ''; });
-            const range = document.createRange();
-            const labelBounds = labels.map(label => {
-                range.selectNodeContents(label);
-                return range.getBoundingClientRect();
+        gridContainer.querySelectorAll('[data-short-label]').forEach(label => {
+            label.textContent = cell < 24 ? label.dataset.shortLabel : label.dataset.fullLabel;
+        });
+    }
+
+    function fitYearGrid(grid, room) {
+        const cells = grid.querySelector('.heatmap-cells');
+        const months = grid.querySelector('.heatmap-months');
+        const weekdays = grid.querySelector('.heatmap-weekdays');
+        const style = window.getComputedStyle(grid);
+        const weekCount = Number(style.getPropertyValue('--hm-weeks'));
+        const gap = parseFloat(style.getPropertyValue('--hm-year-gap'));
+        const bodyWidth = cells.getBoundingClientRect().width;
+        const horizontalGaps = (weekCount - 1) * gap;
+        const monthHeight = months.offsetHeight
+            + (grid.dataset.monthsHidden === 'true' ? 0 : parseFloat(style.rowGap));
+        const widthCell = (bodyWidth - horizontalGaps) / weekCount;
+        const heightCell = (room - monthHeight - 6 * gap) / 7;
+        const cellSize = Math.max(1, Math.min(widthCell, heightCell));
+
+        if (heightCell < widthCell) {
+            const gutter = grid.getBoundingClientRect().width - bodyWidth;
+            grid.style.maxWidth = gutter + weekCount * cellSize + horizontalGaps + 'px';
+        }
+        grid.style.setProperty('--hm-year-cell', cellSize + 'px');
+
+        if (grid.dataset.weekdaysHidden !== 'true') {
+            const fontSize = parseFloat(window.getComputedStyle(weekdays).fontSize);
+            const pitch = cellSize + gap;
+            const labelSize = Math.min(fontSize, Math.max(8, pitch - 1));
+            const stride = Math.ceil((labelSize + 1) / pitch);
+            weekdays.style.setProperty('--hm-weekday-transform',
+                labelSize < fontSize ? `scale(${labelSize / fontSize})` : 'none');
+            Array.from(weekdays.children).forEach((label, index) => {
+                label.style.visibility = index % stride ? 'hidden' : '';
             });
-            const gridRight = gridContainer.getBoundingClientRect().right;
-            for (const stride of [1, 2, 3, 6, 12]) {
-                let right = -Infinity;
-                const fits = labelBounds.every((rect, index) => {
-                    if (index % stride) return true;
-                    const free = rect.left >= right + 6
-                        && rect.right <= gridRight + 1;
-                    right = rect.right;
-                    return free;
-                });
-                if (!fits && stride !== 12) continue;
-                labels.forEach((label, index) => {
-                    label.style.visibility = index % stride ? 'hidden' : '';
-                });
-                break;
-            }
-        } else {
-            const cell = parseFloat(window.getComputedStyle(gridContainer).getPropertyValue('--hm-cell')) || 30;
-            gridContainer.querySelectorAll('[data-short-label]').forEach(label => {
-                label.textContent = cell < 24 ? label.dataset.shortLabel : label.dataset.fullLabel;
+        }
+        if (grid.dataset.monthsHidden === 'true') return;
+
+        // Keep the user's label font readable. Show fewer month labels
+        // when their measured text no longer fits the calendar's columns.
+        const labels = Array.from(months.querySelectorAll('.month-label'));
+        labels.forEach(label => { label.style.visibility = ''; });
+        const range = document.createRange();
+        const labelBounds = labels.map(label => {
+            range.selectNodeContents(label);
+            return range.getBoundingClientRect();
+        });
+        const gridRight = grid.getBoundingClientRect().right;
+        for (const stride of [1, 2, 3, 6, 12]) {
+            let right = -Infinity;
+            const fits = labelBounds.every((rect, index) => {
+                if (index % stride) return true;
+                const free = rect.left >= right + 6
+                    && rect.right <= gridRight + 1;
+                right = rect.right;
+                return free;
             });
+            if (!fits && stride !== 12) continue;
+            labels.forEach((label, index) => {
+                label.style.visibility = index % stride ? 'hidden' : '';
+            });
+            break;
         }
     }
 
@@ -839,6 +1007,21 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
 
     // Year picker shown in place of the static year title, listing every year
     // from the current one back to the collection's first year with reviews.
+    // Lucide icon paths (ISC, see web/vendor/lucide/LICENSE).
+    const calendarIcons = {
+        year: '<path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" /><path d="M8 13h.01" /><path d="M12 13h.01" /><path d="M16 13h.01" /><path d="M8 17h.01" /><path d="M12 17h.01" /><path d="M16 17h.01" />',
+        month: '<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M3 9h18" /><path d="M3 15h18" /><path d="M9 3v18" /><path d="M15 3v18" />',
+        week: '<rect x="3" y="3" width="18" height="18" rx="2" /><path d="M16 2v3" /><path d="M3 9h18" /><path d="M8 2v3" /><path d="M17 13h-6" /><path d="M13 17H7" /><path d="M7 13h.01" /><path d="M17 17h.01" />',
+        picker: '<path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" />',
+        previous: '<path d="m15 18-6-6 6-6" />',
+        next: '<path d="m9 18 6-6-6-6" />',
+    };
+
+    function calendarIcon(name) {
+        const klass = name === 'previous' || name === 'next' ? 'heatmap-nav-chevron' : 'heatmap-control-icon';
+        return `<svg class="${klass}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${calendarIcons[name]}</svg>`;
+    }
+
     function buildYearSelect({ targetDate, firstYear: earliestYear }) {
         const currentYear = targetDate.getFullYear();
         const thisYear = new Date().getFullYear();
@@ -849,7 +1032,7 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         }
         return `
             <div class="year-select-wrapper">
-                <button class="nav-btn year-select-btn" type="button"><span class="year-select-label">${currentYear}</span></button>
+                <button class="nav-btn year-select-btn" type="button" aria-label="${currentYear}" title="${currentYear}">${calendarIcon('picker')}<span class="year-select-label">${currentYear}</span></button>
                 <div class="year-dropdown-menu">${items}</div>
             </div>
         `;
@@ -865,7 +1048,12 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             : containerTarget;
         if (!container) return;
 
+        if (typeof container.__heatmapCleanup === 'function') {
+            container.__heatmapCleanup();
+        }
+
         container.dataset.particlesAnimation = String(!!config.heatmapParticlesAnimation);
+        container.classList.toggle('heatmap-native-square', config.heatmapNativeSquare === true);
         const shapeUrl = setShapeMaskVariable(container, config);
 
         const preparedData = prepareData(data);
@@ -879,7 +1067,104 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         }
         state.firstYear = data.firstYear;
 
+        let disposed = false;
+        let wasConnected = container.isConnected;
+        let mountGraceDone = wasConnected;
+        let ro = null;
+        let reflowRaf = 0;
+        let dayTooltipLayer;
+
+        function cleanup() {
+            if (disposed) return;
+            disposed = true;
+            if (reflowRaf) { cancelAnimationFrame(reflowRaf); reflowRaf = 0; }
+            window.removeEventListener('resize', reflow);
+            document.removeEventListener('click', onDocClick);
+            window.removeEventListener('pagehide', cleanup);
+            if (ro) { ro.disconnect(); ro = null; }
+            dayTooltipLayer?.destroy();
+            dayTooltipLayer = null;
+            if (container.__particles) {
+                container.__particles.destroy();
+                container.__particles = null;
+            }
+            delete container.dataset.heatmapPillResizeBound;
+            if (container.__heatmapCleanup === cleanup) {
+                delete container.__heatmapCleanup;
+            }
+        }
+
+        // If rendered off-DOM (e.g. a settings preview built before appending),
+        // allow one frame for the caller to attach it; if it is still detached
+        // afterward, tear down listeners and ResizeObserver so it never leaks.
+        if (!mountGraceDone) {
+            requestAnimationFrame(() => {
+                if (disposed) return;
+                mountGraceDone = true;
+                if (container.isConnected) {
+                    wasConnected = true;
+                } else {
+                    cleanup();
+                }
+            });
+        }
+
+        // Re-measures the pill and the calendar against the box they
+        // actually got. Both depend on text metrics, so the first frame
+        // can still be measuring a fallback font.
+        function runReflow() {
+            reflowRaf = 0;
+            if (disposed) return;
+            if (!container.isConnected) {
+                if (wasConnected || mountGraceDone) cleanup();
+                return;
+            }
+            wasConnected = true;
+            mountGraceDone = true;
+            dayTooltipLayer?.hide();
+            updateFilterPill(container);
+            const grid = container.querySelector('.heatmap-grid');
+            if (grid?.refreshTerrain) grid.refreshTerrain();
+            else if (grid) fitGridToContainer(container, grid);
+        }
+        function reflow() {
+            if (disposed || reflowRaf) return;
+            reflowRaf = requestAnimationFrame(runReflow);
+        }
+
+        // The nav-scoped handler below can't see clicks that land
+        // elsewhere on the page, so close the year dropdown from here.
+        function onDocClick(e) {
+            if (disposed) return;
+            if (!container.isConnected) {
+                if (wasConnected || mountGraceDone) cleanup();
+                return;
+            }
+            wasConnected = true;
+            mountGraceDone = true;
+            if (e.target.closest && e.target.closest('.year-select-wrapper')) return;
+            const menu = container.querySelector('.year-dropdown-menu.open');
+            if (menu) menu.classList.remove('open');
+            const btn = container.querySelector('.year-select-btn.open');
+            if (btn) btn.classList.remove('open');
+        }
+
+        container.dataset.heatmapPillResizeBound = 'true';
+        container.__heatmapCleanup = cleanup;
+        window.addEventListener('resize', reflow, { passive: true });
+        if (window.ResizeObserver) {
+            ro = new ResizeObserver(reflow);
+            ro.observe(container);
+        }
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(reflow).catch(() => { });
+        }
+        document.addEventListener('click', onDocClick);
+        window.addEventListener('pagehide', cleanup, { once: true });
+
         function draw() {
+            dayTooltipLayer?.destroy();
+            dayTooltipLayer = null;
             if (container.__particles) {
                 container.__particles.destroy();
                 container.__particles = null;
@@ -911,15 +1196,15 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const yearly = state.view === 'year' || terrain;
             if (yearly) {
                 navHTML = `
-                    <button class="nav-btn" data-nav="-1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M201.4 297.4C188.9 309.9 188.9 330.2 201.4 342.7L361.4 502.7C373.9 515.2 394.2 515.2 406.7 502.7C419.2 490.2 419.2 469.9 406.7 457.4L269.3 320L406.6 182.6C419.1 170.1 419.1 149.8 406.6 137.3C394.1 124.8 373.8 124.8 361.3 137.3L201.3 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="-1">${calendarIcon('previous')}</button>
                     ${buildYearSelect(state)}
-                    <button class="nav-btn" data-nav="1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M439.1 297.4C451.6 309.9 451.6 330.2 439.1 342.7L279.1 502.7C266.6 515.2 246.3 515.2 233.8 502.7C221.3 490.2 221.3 469.9 233.8 457.4L371.2 320L233.9 182.6C221.4 170.1 221.4 149.8 233.9 137.3C246.4 124.8 266.7 124.8 279.2 137.3L439.2 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="1">${calendarIcon('next')}</button>
                 `;
             } else if (state.view === 'month') {
                 navHTML = `
-                    <button class="nav-btn" data-nav="-1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M201.4 297.4C188.9 309.9 188.9 330.2 201.4 342.7L361.4 502.7C373.9 515.2 394.2 515.2 406.7 502.7C419.2 490.2 419.2 469.9 406.7 457.4L269.3 320L406.6 182.6C419.1 170.1 419.1 149.8 406.6 137.3C394.1 124.8 373.8 124.8 361.3 137.3L201.3 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="-1">${calendarIcon('previous')}</button>
                     <span class="nav-title">${state.targetDate.toLocaleString(config.locale || undefined, { month: 'short', year: 'numeric' })}</span>
-                    <button class="nav-btn" data-nav="1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M439.1 297.4C451.6 309.9 451.6 330.2 439.1 342.7L279.1 502.7C266.6 515.2 246.3 515.2 233.8 502.7C221.3 490.2 221.3 469.9 233.8 457.4L371.2 320L233.9 182.6C221.4 170.1 221.4 149.8 233.9 137.3C246.4 124.8 266.7 124.8 279.2 137.3L439.2 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="1">${calendarIcon('next')}</button>
                 `;
             } else if (state.view === 'week') {
                 const startOfWeek = new Date(state.targetDate);
@@ -927,9 +1212,9 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 const endOfWeek = new Date(startOfWeek);
                 endOfWeek.setDate(startOfWeek.getDate() + 6);
                 navHTML = `
-                    <button class="nav-btn" data-nav="-7"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M201.4 297.4C188.9 309.9 188.9 330.2 201.4 342.7L361.4 502.7C373.9 515.2 394.2 515.2 406.7 502.7C419.2 490.2 419.2 469.9 406.7 457.4L269.3 320L406.6 182.6C419.1 170.1 419.1 149.8 406.6 137.3C394.1 124.8 373.8 124.8 361.3 137.3L201.3 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="-7">${calendarIcon('previous')}</button>
                     <span class="nav-title">${startOfWeek.toLocaleDateString(config.locale || undefined, { month: 'short', day: 'numeric' })} - ${endOfWeek.toLocaleDateString(config.locale || undefined, { month: 'short', day: 'numeric' })}</span>
-                    <button class="nav-btn" data-nav="7"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path d="M439.1 297.4C451.6 309.9 451.6 330.2 439.1 342.7L279.1 502.7C266.6 515.2 246.3 515.2 233.8 502.7C221.3 490.2 221.3 469.9 233.8 457.4L371.2 320L233.9 182.6C221.4 170.1 221.4 149.8 233.9 137.3C246.4 124.8 266.7 124.8 279.2 137.3L439.2 297.3z"/></svg></button>
+                    <button class="nav-btn" data-nav="7">${calendarIcon('next')}</button>
                 `;
             }
 
@@ -941,7 +1226,8 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const viewLabels = { year: 'Year', month: 'Month', week: 'Week' };
             const viewButtons = terrain ? '' : views.map((view) => {
                 const selected = view === state.view;
-                return `<button type="button" class="filter-btn${selected ? ' active' : ''}" data-view="${view}" aria-pressed="${selected}">${escapeAttr(i18n[view] || viewLabels[view])}</button>`;
+                const label = escapeAttr(i18n[view] || viewLabels[view]);
+                return `<button type="button" class="filter-btn${selected ? ' active' : ''}" data-view="${view}" aria-pressed="${selected}" aria-label="${label}" title="${label}">${calendarIcon(view)}<span class="heatmap-control-label">${label}</span></button>`;
             }).join('');
 
             // A Terrain user still needs the year picker. The flat view
@@ -975,6 +1261,9 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             }
             if (!gridContainer.refreshTerrain) {
                 bindCellInteractions(gridContainer);
+                if (!config.heatmapParticlesAnimation) {
+                    dayTooltipLayer = bindDayTooltip(gridContainer, container, config.locale);
+                }
                 if (config.heatmapParticlesAnimation && window.OnigiriParticles) {
                     container.__particles = new window.OnigiriParticles.Particles(gridContainer);
                 }
@@ -1002,15 +1291,6 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 window.setTimeout(() => gridContainer.classList.remove('is-entering'), 180);
             }
 
-            // Re-measures the pill and the calendar against the box they
-            // actually got. Both depend on text metrics, so the first frame
-            // can still be measuring a fallback font.
-            const reflow = () => {
-                updateFilterPill(container);
-                const grid = container.querySelector('.heatmap-grid');
-                if (grid?.refreshTerrain) grid.refreshTerrain();
-                else if (grid) fitGridToContainer(container, grid);
-            };
             requestAnimationFrame(reflow);
 
             container.querySelector('.heatmap-filters')?.addEventListener('click', (e) => {
@@ -1067,37 +1347,22 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
 
                 closeDropdown();
             });
-            if (!container.dataset.heatmapPillResizeBound) {
-                container.dataset.heatmapPillResizeBound = 'true';
-                window.addEventListener('resize', reflow, { passive: true });
-                // The deck browser lays the widget grid out after this script
-                // runs, so the first measurement can be of a box that isn't
-                // the final one. Both hooks below are no-ops once the sizes
-                // already fit — fitGridToContainer only ever shrinks.
-                if (window.ResizeObserver) {
-                    new ResizeObserver(reflow).observe(container);
-                }
-                if (document.fonts && document.fonts.ready) {
-                    document.fonts.ready.then(reflow).catch(() => { });
-                }
-                // The nav-scoped handler above can't see clicks that land
-                // elsewhere on the page, so close the year dropdown from here.
-                document.addEventListener('click', (e) => {
-                    if (e.target.closest && e.target.closest('.year-select-wrapper')) return;
-                    const menu = container.querySelector('.year-dropdown-menu.open');
-                    if (menu) menu.classList.remove('open');
-                    const btn = container.querySelector('.year-select-btn.open');
-                    if (btn) btn.classList.remove('open');
-                });
-            }
         }
 
         draw();
     };
 
     // --- AUTO-RENDERER ---
-    exports.autoRender = function() {
+    exports.autoRender = function(force) {
         if (window.onigiriHeatmapData && window.onigiriHeatmapConfig) {
+            const el = document.getElementById('onigiri-heatmap-container');
+            if (!force && el && el.__heatmapLastData === window.onigiriHeatmapData && el.__heatmapLastConfig === window.onigiriHeatmapConfig) {
+                return true;
+            }
+            if (el) {
+                el.__heatmapLastData = window.onigiriHeatmapData;
+                el.__heatmapLastConfig = window.onigiriHeatmapConfig;
+            }
             exports.render('onigiri-heatmap-container', window.onigiriHeatmapData, window.onigiriHeatmapConfig);
             if (typeof window.onigiriDismissOverlay === 'function') {
                 window.onigiriDismissOverlay('heatmap');
@@ -1113,16 +1378,25 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         // illustrative preview data. Do not start the menu's polling boot loop
         // in that host; PREVIEW_PAINTERS.heatmap calls render() directly.
         if (window.onigiriHeatmapDisableAutoRender) return;
+        let bootInterval = 0;
+        const stopBootPoll = () => {
+            if (bootInterval) {
+                clearInterval(bootInterval);
+                bootInterval = 0;
+            }
+        };
+        window.addEventListener('pagehide', stopBootPoll, { once: true });
         const tryAutoRender = () => {
             if (exports.autoRender()) {
                 return;
             }
             // If data not yet available, poll for a short while
             let attempts = 0;
-            const interval = setInterval(() => {
+            stopBootPoll();
+            bootInterval = setInterval(() => {
                 attempts++;
                 if (exports.autoRender() || attempts > 20) {
-                    clearInterval(interval);
+                    stopBootPoll();
                 }
             }, 100);
         };

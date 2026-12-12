@@ -26,7 +26,12 @@
     return n === 1 ? window.onigiriText("1 review") : window.onigiriText("{n} reviews").replace("{n}", n);
   }
 
+  var lastTipCell = null;
+
   function showTip(cell) {
+    var t = tipEl();
+    if (cell === lastTipCell && t.classList.contains("show")) return;
+    lastTipCell = cell;
     var n = parseInt(cell.getAttribute("data-count") || "0", 10) || 0;
     var human = cell.getAttribute("data-human") || "";
     var rel = cell.getAttribute("data-rel") || "";
@@ -40,7 +45,6 @@
     if (peak && n > 0)
       html += window.onigiriTemplate('<div class="rf-hm-tip-peak">★ Best day so far</div>');
 
-    var t = tipEl();
     t.innerHTML = html;
     t.classList.add("show");
 
@@ -57,6 +61,7 @@
   }
 
   function hideTip() {
+    lastTipCell = null;
     var t = document.getElementById(TIP_ID);
     if (t) t.classList.remove("show");
   }
@@ -78,6 +83,17 @@
     hideTip();
   }
 
+  var activeDisposers = new Map();
+
+  function pruneDisconnected() {
+    activeDisposers.forEach(function (dispose, el) {
+      if (!el.isConnected) {
+        activeDisposers.delete(el);
+        dispose();
+      }
+    });
+  }
+
   function init(scroll) {
     if (!scroll || seen.has(scroll)) return;
     seen.add(scroll);
@@ -86,14 +102,15 @@
     // assigning a huge value parks today flush at the right edge. Retried
     // because column widths settle a frame or two after first paint.
     var atRight = true;       // user-controlled: have they scrolled away?
-    var userScrolled = false;
+    var disposed = false;
     var toRight = function () {
+      if (disposed || !scroll.isConnected) return;
       scroll.scrollLeft = scroll.scrollWidth;
     };
     toRight();
-    requestAnimationFrame(toRight);
-    setTimeout(toRight, 60);
-    setTimeout(toRight, 250);
+    var r1 = requestAnimationFrame(toRight);
+    var t1 = setTimeout(toRight, 60);
+    var t2 = setTimeout(toRight, 250);
 
     // Track whether the user has scrolled left themselves. Once they have,
     // resize won't snap them back — we respect their position.
@@ -110,10 +127,23 @@
     scroll.addEventListener("touchstart", function () { userInitiated = true; }, { passive: true });
     scroll.addEventListener("pointerdown", function () { userInitiated = true; }, { passive: true });
 
+    var ro = null;
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelAnimationFrame(r1);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener("resize", onResize);
+      if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
+      activeDisposers.delete(scroll);
+    }
+
     // On window resize, if the user hadn't scrolled away from "today", snap
     // back to the right edge. Today should stay visible when the window
     // narrows.
     function onResize() {
+      if (!scroll.isConnected) { dispose(); return; }
       if (atRight) toRight();
     }
     window.addEventListener("resize", onResize, { passive: true });
@@ -121,16 +151,20 @@
     // ResizeObserver catches sidebar-width-driven changes too (the heatmap's
     // own clientWidth changes without a window resize when content reflows).
     try {
-      new ResizeObserver(function () {
+      ro = new ResizeObserver(function () {
+        if (!scroll.isConnected) { dispose(); return; }
         if (atRight) toRight();
-      }).observe(scroll);
+      });
+      ro.observe(scroll);
     } catch (e) {}
 
+    activeDisposers.set(scroll, dispose);
     scroll.addEventListener("mouseover", onOver);
     scroll.addEventListener("mouseout", onOut);
   }
 
   function scan() {
+    pruneDisconnected();
     var els = document.querySelectorAll(".rf-hm-scroll");
     for (var i = 0; i < els.length; i++) init(els[i]);
   }
@@ -141,15 +175,40 @@
 
   // The deck browser re-renders its content (and the dev watcher hot-reloads
   // it); re-scan when the DOM changes, debounced to one check per frame.
-  var pending = false;
+  // Ignore mutations caused by our own hover tooltip (#rf-hm-tip).
+  var pendingRaf = 0;
+  var mo = null;
   try {
-    new MutationObserver(function () {
-      if (pending) return;
-      pending = true;
-      requestAnimationFrame(function () {
-        pending = false;
+    var tipNode = function () { return document.getElementById(TIP_ID); };
+    mo = new MutationObserver(function (records) {
+      var tip = tipNode();
+      if (tip && records && records.length) {
+        var onlyTip = true;
+        for (var i = 0; i < records.length; i++) {
+          var tgt = records[i].target;
+          if (tgt !== tip && !(tip.contains && tip.contains(tgt))) {
+            var added = records[i].addedNodes;
+            var isTipAdd = added && added.length === 1 && added[0] === tip && records[i].removedNodes.length === 0;
+            if (!isTipAdd) { onlyTip = false; break; }
+          }
+        }
+        if (onlyTip) return;
+      }
+      if (pendingRaf) return;
+      pendingRaf = requestAnimationFrame(function () {
+        pendingRaf = 0;
         scan();
+        if (mo) { try { mo.takeRecords(); } catch (e) {} }
       });
-    }).observe(document.documentElement, { childList: true, subtree: true });
+    });
+    var observeRoot = document.querySelector(".ba-home") || document.body || document.documentElement;
+    mo.observe(observeRoot, { childList: true, subtree: true });
   } catch (e) {}
+
+  window.addEventListener("pagehide", function () {
+    if (pendingRaf) { cancelAnimationFrame(pendingRaf); pendingRaf = 0; }
+    if (mo) { try { mo.disconnect(); } catch (e) {} mo = null; }
+    activeDisposers.forEach(function (dispose) { dispose(); });
+    activeDisposers.clear();
+  }, { once: true });
 })();

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import os
+import math
 import shutil
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -314,7 +316,7 @@ def _resolve_font_family(font_key):
         return _font_family_cache[font_key]
     family = None
     try:
-        from ..ui_kit.fonts import get_all_fonts
+        from ..ui_kit.fonts import get_all_fonts, register_application_font
 
         info = get_all_fonts(_addon_root()).get(font_key)
         if info and info.get("file"):
@@ -323,11 +325,9 @@ def _resolve_font_family(font_key):
             else:
                 font_path = os.path.join(_addon_root(), "system_files", "fonts", "system_fonts", info["file"])
             if os.path.exists(font_path):
-                font_id = QFontDatabase.addApplicationFont(font_path)
-                if font_id != -1:
-                    families = QFontDatabase.applicationFontFamilies(font_id)
-                    if families:
-                        family = families[0]
+                families = register_application_font(font_path)
+                if families:
+                    family = families[0]
     except Exception:
         family = None
     _font_family_cache[font_key] = family
@@ -398,6 +398,27 @@ def _play_tone_fallback(path):
 _macos_afplay_proc = None
 
 
+def _reap_macos_afplay():
+    global _macos_afplay_proc
+    proc = _macos_afplay_proc
+    _macos_afplay_proc = None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def _play_sound_macos(abs_path):
     """Play a cue asynchronously with macOS's built-in afplay utility."""
     global _macos_afplay_proc
@@ -407,8 +428,7 @@ def _play_sound_macos(abs_path):
     if sys.platform != "darwin" or not os.path.isfile("/usr/bin/afplay"):
         return False
     try:
-        if _macos_afplay_proc is not None and _macos_afplay_proc.poll() is None:
-            _macos_afplay_proc.terminate()
+        _reap_macos_afplay()
         _macos_afplay_proc = subprocess.Popen(
             ["/usr/bin/afplay", abs_path],
             stdout=subprocess.DEVNULL,
@@ -420,10 +440,25 @@ def _play_sound_macos(abs_path):
         return False
 
 
-def _tone_playback_error(_error, message):
+def _release_tone_player():
+    """Release the audio backend, including device handles invalidated by sleep."""
+    global _tone_player
+    player, _tone_player = _tone_player, None
+    if player is not None:
+        try:
+            player.stop()
+            player.deleteLater()
+        except RuntimeError:
+            pass
+
+
+def _tone_playback_error(_error, message, player=None):
+    if player is not None and player is not _tone_player:
+        return
     print(f"Pomodoro: native sound playback error: {message}")
     if _tone_player is not None:
         path = _tone_player.source().toLocalFile()
+        _release_tone_player()
         if path:
             _play_tone_fallback(path)
 
@@ -447,21 +482,24 @@ def _play_sound(settings, event="end"):
         from PyQt6.QtCore import QUrl
         from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 
-        # Keep the player and its output alive beyond this function call.
-        # Parenting the output to the player retains it for asynchronous audio.
-        if _tone_player is None:
-            player = QMediaPlayer(mw)
-            output = QAudioOutput(player)
-            output.setVolume(1.0)
-            player.setAudioOutput(output)
-            player.errorOccurred.connect(_tone_playback_error)
-            _tone_player = player
-        _tone_player.stop()
-        _tone_player.setSource(QUrl.fromLocalFile(abs_path))
-        _tone_player.setPosition(0)
-        _tone_player.play()
+        # Reopen the current output for each cue: a long-lived device handle
+        # can become silent after sleep or an audio-device change. Retain one
+        # player at a time and release its output with it.
+        _release_tone_player()
+        player = QMediaPlayer(mw)
+        _tone_player = player
+        output = QAudioOutput(player)
+        output.setVolume(1.0)
+        player.setAudioOutput(output)
+        player.errorOccurred.connect(lambda error, message: _tone_playback_error(error, message, player))
+        player.setSource(QUrl.fromLocalFile(abs_path))
+        if _tone_player is not player:
+            return  # A synchronous load error already played the fallback.
+        player.setPosition(0)
+        player.play()
     except Exception as exc:
         print(f"Pomodoro: native audio unavailable: {exc}")
+        _release_tone_player()
         _play_tone_fallback(abs_path)
 
 
@@ -616,6 +654,7 @@ class PomodoroTimer(QObject):
         self.focus_count = 0
         self._phase_started_at = None
         self.running = False
+        self._deadline = None
         self.remaining_seconds = self.phase_length_seconds()
         self._qtimer = QTimer(self)
         self._qtimer.setInterval(1000)
@@ -643,18 +682,25 @@ class PomodoroTimer(QObject):
         if self.session_type == "focus" and self._phase_started_at is None:
             self._phase_started_at = _now_iso()
         self.running = True
+        # Wall time includes system suspension; QTimer only emits once on
+        # wake even if hundreds of intervals elapsed while the laptop slept.
+        self._deadline = time.time() + self.remaining_seconds
         self._qtimer.start()
         if beginning_phase:
             _play_sound(self.settings, "start")
         self.tick.emit()
 
     def pause(self):
+        if self.running:
+            self._update_remaining()
         self.running = False
+        self._deadline = None
         self._qtimer.stop()
         self.tick.emit()
 
     def reset(self):
         self.running = False
+        self._deadline = None
         self._qtimer.stop()
         self.remaining_seconds = self.phase_length_seconds()
         self._phase_started_at = None
@@ -665,14 +711,25 @@ class PomodoroTimer(QObject):
         # immediately regardless of the auto-start-next preference.
         self._advance(auto_start=True)
 
+    def _update_remaining(self):
+        if self._deadline is not None:
+            self.remaining_seconds = max(0, math.ceil(self._deadline - time.time()))
+
     def _on_tick(self):
-        self.remaining_seconds -= 1
+        if not self.running:
+            return
+        self._update_remaining()
         if self.remaining_seconds <= 0:
             self._complete_phase()
         else:
             self.tick.emit()
 
     def _complete_phase(self):
+        # Stop before emitting signals/notifications so queued timeouts cannot
+        # log or announce the same phase twice.
+        self.running = False
+        self._deadline = None
+        self._qtimer.stop()
         if self.session_type == "focus":
             planned = self.settings["focus_minutes"]
             _log_session(self._phase_started_at or _now_iso(), planned, planned)
@@ -695,7 +752,10 @@ class PomodoroTimer(QObject):
         self._phase_started_at = None
         self.remaining_seconds = self.phase_length_seconds()
         self.running = bool(auto_start)
+        self._deadline = time.time() + self.remaining_seconds if self.running else None
         if self.running:
+            if self.session_type == "focus":
+                self._phase_started_at = _now_iso()
             self._qtimer.start()
         else:
             self._qtimer.stop()
@@ -763,9 +823,12 @@ class _PomoProgressBar(QWidget):
         self._fill = QColor("#00A982")
 
     def set_colors(self, track, fill):
-        self._track = QColor(track)
-        self._fill = QColor(fill)
-        self.update()
+        next_track = QColor(track)
+        next_fill = QColor(fill)
+        if next_track != self._track or next_fill != self._fill:
+            self._track = next_track
+            self._fill = next_fill
+            self.update()
 
     def set_fraction(self, fraction):
         fraction = max(0.0, min(1.0, float(fraction)))
@@ -1080,14 +1143,23 @@ class PomodoroIslandView(_PomoShellFrame):
             self.topbar_icon.setPixmap(render_icon_pixmap(_addon_root(), icon_value, pal["accent"], self.preset["icon"]))
             self.stats_btn.setIcon(_tinted_icon(_system_icon_path("stats.svg"), pal["icon"], self.preset["icon"] - 2))
 
-        self.phase_label.setText(self._phase_name(state["phase"]))
-        self.time_label.setText(self._format_time(state["remaining"]))
-        self.play_btn.setText("⏸" if state["running"] else "▶")
+        phase_text = self._phase_name(state["phase"])
+        if self.phase_label.text() != phase_text:
+            self.phase_label.setText(phase_text)
+        time_text = self._format_time(state["remaining"])
+        if self.time_label.text() != time_text:
+            self.time_label.setText(time_text)
+        play_text = "⏸" if state["running"] else "▶"
+        if self.play_btn.text() != play_text:
+            self.play_btn.setText(play_text)
 
         if self.progress_bar is not None:
             # QColor can't parse an "rgba(...)" string - the track needs the
             # QColor-returning helper, not the CSS one.
-            self.progress_bar.set_colors(shell_alpha_qcolor(pal["icon"], 22), pal["accent"])
+            bar_color_sig = (pal["icon"], pal["accent"])
+            if bar_color_sig != getattr(self, "_bar_color_sig", None):
+                self._bar_color_sig = bar_color_sig
+                self.progress_bar.set_colors(shell_alpha_qcolor(pal["icon"], 22), pal["accent"])
             self.progress_bar.set_fraction(1.0 - state["remaining"] / float(state["total"]))
 
         dots_sig = (icon_sig, state["focus_count"], state["cycle_total"])
@@ -1096,13 +1168,16 @@ class PomodoroIslandView(_PomoShellFrame):
             self._rebuild_dots()
 
         if self.meta_label is not None:
-            self.meta_label.setText("{}  ·  {} {}".format(
-                tr("pomodoro_session_of", "Session {n} of {total}")
-                .replace("{n}", str(min(state["focus_count"] + 1, state["cycle_total"])))
-                .replace("{total}", str(state["cycle_total"])),
-                tr("pomodoro_next", "Next:"),
-                self._phase_name(self._next_phase()),
-            ))
+            meta_sig = (state["phase"], state["focus_count"], state["cycle_total"])
+            if meta_sig != getattr(self, "_meta_sig", None):
+                self._meta_sig = meta_sig
+                self.meta_label.setText("{}  ·  {} {}".format(
+                    tr("pomodoro_session_of", "Session {n} of {total}")
+                    .replace("{n}", str(min(state["focus_count"] + 1, state["cycle_total"])))
+                    .replace("{total}", str(state["cycle_total"])),
+                    tr("pomodoro_next", "Next:"),
+                    self._phase_name(self._next_phase()),
+                ))
 
         # Sessions are only ever logged when a focus phase completes, so the
         # tiles only need refreshing when the phase/cycle position moves.
@@ -1144,12 +1219,19 @@ class PomodoroWidget(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent or mw)
+        self._cleaned_up = False
+        self.finished.connect(self._cleanup)
         self.dark = _is_dark_mode()
         self.timer = get_timer()
         self.pal = _palette(self.dark, self.timer.settings)
         self._drag_pos = None
         self._drag_snapshot = None
         self._drag_snapshot_origin = None
+        self._last_backdrop_refresh = 0.0
+        self._backdrop_throttle_timer = QTimer(self)
+        self._backdrop_throttle_timer.setSingleShot(True)
+        self._backdrop_throttle_timer.setInterval(40)
+        self._backdrop_throttle_timer.timeout.connect(self._flush_drag_backdrop)
 
         self.setWindowTitle(tr("pomodoro_window_title"))
         self.setWindowFlags(
@@ -1203,17 +1285,20 @@ class PomodoroWidget(QDialog):
         transparency, not hide()/show(), so an active drag's mouse grab
         isn't dropped) for the instant of the capture so it doesn't capture
         itself."""
+        if getattr(self, "_grabbing_screen", False):
+            return None, None
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
             return None, None
+        self._grabbing_screen = True
         prior_opacity = self.windowOpacity()
-        self.setWindowOpacity(0.0)
-        QApplication.processEvents()
-        QApplication.processEvents()
         try:
+            self.setWindowOpacity(0.0)
+            QApplication.processEvents()
             pixmap = screen.grabWindow(0)
         finally:
             self.setWindowOpacity(prior_opacity)
+            self._grabbing_screen = False
         geo = screen.geometry()
         if pixmap is not None and not pixmap.isNull() and geo.width() > 0:
             ratio = pixmap.width() / geo.width()
@@ -1313,22 +1398,59 @@ class PomodoroWidget(QDialog):
             return
         super().mousePressEvent(event)
 
+    def _flush_drag_backdrop(self):
+        if self._drag_snapshot is not None:
+            self._last_backdrop_refresh = time.monotonic()
+            self._refresh_shell_backdrop()
+
     def mouseMoveEvent(self, event):
         if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             if self._drag_snapshot is not None:
-                self._refresh_shell_backdrop()
+                now = time.monotonic()
+                if now - self._last_backdrop_refresh >= 0.04:
+                    self._backdrop_throttle_timer.stop()
+                    self._last_backdrop_refresh = now
+                    self._refresh_shell_backdrop()
+                elif not self._backdrop_throttle_timer.isActive():
+                    self._backdrop_throttle_timer.start()
             event.accept()
             return
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event):
+    def _release_drag_snapshot(self):
+        self._backdrop_throttle_timer.stop()
         self._drag_pos = None
         self._drag_snapshot = None
         self._drag_snapshot_origin = None
+
+    def mouseReleaseEvent(self, event):
+        self._backdrop_throttle_timer.stop()
+        if self._drag_snapshot is not None:
+            self._refresh_shell_backdrop()
+        self._release_drag_snapshot()
         super().mouseReleaseEvent(event)
 
-    def closeEvent(self, event):
+    def focusOutEvent(self, event):
+        self._release_drag_snapshot()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event):
+        self._release_drag_snapshot()
+        super().hideEvent(event)
+
+    def _cleanup(self, *_args):
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        try:
+            self._release_drag_snapshot()
+        except Exception:
+            pass
+        try:
+            self._apply_shell_appearance(None)
+        except Exception:
+            pass
         try:
             self.timer.tick.disconnect(self._refresh)
         except Exception:
@@ -1340,6 +1462,13 @@ class PomodoroWidget(QDialog):
         global _widget
         if _widget is self:
             _widget = None
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self._cleanup()
         super().closeEvent(event)
 
 
@@ -1390,6 +1519,8 @@ def _stat_tile(pal, label, value):
 class PomodoroStatsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent or mw)
+        self._cleaned_up = False
+        self.finished.connect(self._cleanup)
         self.dark = _is_dark_mode()
         # Dashboard chrome stays neutral; timer appearance overrides belong
         # to the floating island, just as in the Settings preview.
@@ -1550,6 +1681,22 @@ class PomodoroStatsDialog(QDialog):
         minutes = entry.get("actual_minutes", entry.get("planned_minutes", 0))
         return f"{when}   ·   {tr('pomodoro_focus', 'Focus')}   ·   {int(round(minutes))} min"
 
+    def _cleanup(self, *_args):
+        global _stats_dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _stats_dialog is self:
+            _stats_dialog = None
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self._cleanup()
+        super().closeEvent(event)
+
 
 # ─── Entry points ─────────────────────────────────────────────────────────────
 
@@ -1599,3 +1746,30 @@ def open_stats_dialog(parent=None):
     _stats_dialog.raise_()
     _stats_dialog.activateWindow()
     return _stats_dialog
+
+
+def cleanup_on_profile_close():
+    """Stop timers, close floating windows, and reap audio subprocesses."""
+    global _timer, _widget, _stats_dialog
+    _reap_macos_afplay()
+    _release_tone_player()
+    if _widget is not None:
+        try:
+            _widget.close()
+        except Exception:
+            pass
+        _widget = None
+    if _stats_dialog is not None:
+        try:
+            _stats_dialog.close()
+        except Exception:
+            pass
+        _stats_dialog = None
+    if _timer is not None:
+        try:
+            _timer.running = False
+            _timer._qtimer.stop()
+            _timer.deleteLater()
+        except Exception:
+            pass
+        _timer = None

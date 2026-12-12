@@ -290,16 +290,28 @@
       });
     });
     Array.prototype.forEach.call(root.querySelectorAll("[data-ba-as-search]"), function (input) {
+      var filterTimer = 0;
       input.addEventListener("input", function () {
-        var table = root.querySelector('[data-ba-as-table="' + input.getAttribute("data-ba-as-search") + '"]');
-        var needle = input.value.trim().toLowerCase();
-        if (!table) return;
-        Array.prototype.forEach.call(table.querySelectorAll("tbody tr"), function (row) {
-          row.hidden = needle && (row.getAttribute("data-ba-as-name") || "").indexOf(needle) < 0;
-        });
+        if (filterTimer) clearTimeout(filterTimer);
+        filterTimer = setTimeout(function () {
+          filterTimer = 0;
+          var table = root.querySelector('[data-ba-as-table="' + input.getAttribute("data-ba-as-search") + '"]');
+          var needle = input.value.trim().toLowerCase();
+          if (!table) return;
+          Array.prototype.forEach.call(table.querySelectorAll("tbody tr"), function (row) {
+            row.hidden = needle && (row.getAttribute("data-ba-as-name") || "").indexOf(needle) < 0;
+          });
+        }, 120);
       });
     });
   }
+
+  window.addEventListener("pagehide", function () {
+    if (revealObserver) {
+      revealObserver.disconnect();
+      revealObserver = null;
+    }
+  }, { once: true });
 
   window.__baSetAdvancedStats = function (data, period) {
     state.data = data || {};

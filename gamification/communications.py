@@ -180,14 +180,38 @@ class CommunicationsDialog(QDialog):
         self._state = _load_state()
         self._initial_sync_pending = not bool(self._state.get("last_synced_at"))
         self._is_syncing = self._initial_sync_pending
+        self._cleaned_up = False
         self.web = AnkiWebView(self)
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._cleanup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.web)
         self._render()
         if self._initial_sync_pending:
             QTimer.singleShot(0, lambda: self._sync(initial=True))
+
+    def _cleanup(self, *_args) -> None:
+        global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _dialog is self:
+            _dialog = None
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._cleanup()
+        super().closeEvent(event)
 
     def _render(self) -> None:
         root = os.path.dirname(os.path.dirname(__file__))
@@ -225,6 +249,8 @@ class CommunicationsDialog(QDialog):
         self.web.stdHtml(body, css=css, js=js, head=head, context=self)
 
     def _push(self, status: str = "", error: bool = False) -> None:
+        if self._cleaned_up:
+            return
         data = json.dumps(
             _communications_payload(self._state, self._is_syncing, status),
             ensure_ascii=False,
@@ -263,6 +289,8 @@ class CommunicationsDialog(QDialog):
         return False
 
     def _sync(self, initial: bool = False) -> None:
+        if self._cleaned_up:
+            return
         if self._is_syncing and not initial:
             return
         if not self._is_syncing:
@@ -320,6 +348,9 @@ _dialog = None
 def open_communications_dialog() -> None:
     global _dialog
     if _dialog is not None:
-        _dialog.close()
+        try:
+            _dialog.close()
+        except RuntimeError:
+            _dialog = None
     _dialog = CommunicationsDialog(mw)
     _dialog.show()

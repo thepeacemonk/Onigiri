@@ -49,6 +49,7 @@ from aqt.qt import (
     QSpinBox,
     QStackedWidget,
     Qt,
+    QTimer,
     QUrl,
     QVBoxLayout,
     QWidget,
@@ -744,7 +745,7 @@ class FontPicker(QComboBox):
         self.addItem(self.DEFAULT_LABEL, userData="")
 
         recommended = _recommended_available(category)
-        self._fill(recommended)
+        self._fill(recommended, preview_fonts=True)
 
         # All-other-installed below a separator so the recommended block
         # always stays at the top.
@@ -754,19 +755,20 @@ class FontPicker(QComboBox):
         ]
         if remaining:
             self.insertSeparator(self.count())
-            self._fill(remaining)
+            self._fill(remaining, preview_fonts=False)
 
         # Match the saved value to the corresponding combo entry; if no
         # exact match, drop the literal text into the editable field so
         # the user keeps their unknown-to-Qt choice.
         self.set_value(current)
 
-    def _fill(self, fonts: List[str]) -> None:
+    def _fill(self, fonts: List[str], preview_fonts: bool = False) -> None:
         for name in fonts:
             self.addItem(name, userData=name)
-            self.setItemData(
-                self.count() - 1, QFont(name, 11), Qt.ItemDataRole.FontRole
-            )
+            if preview_fonts:
+                self.setItemData(
+                    self.count() - 1, QFont(name, 11), Qt.ItemDataRole.FontRole
+                )
 
     def set_value(self, value: str) -> None:
         value = (value or "").strip()
@@ -906,6 +908,11 @@ class AnkiDesignSettingsPage(QWidget):
         # Light/Dark live, since that doesn't rebuild the whole page.
         self._swatches: List["ColorSwatch"] = []
         self._swatch_rows: List["PaletteSwatchRow"] = []
+        self._dirty_config = False
+        self._commit_timer = QTimer(self)
+        self._commit_timer.setSingleShot(True)
+        self._commit_timer.setInterval(200)
+        self._commit_timer.timeout.connect(self._flush_config)
         self._build()
         self._apply_styles()
 
@@ -914,13 +921,38 @@ class AnkiDesignSettingsPage(QWidget):
         v = self._cfg.get(key)
         return default if v is None else v
 
-    def _set(self, key: str, value: Any) -> None:
-        self._cfg[key] = value
+    def _flush_config(self) -> None:
+        if not self._dirty_config:
+            return
+        self._dirty_config = False
         try:
             mw.addonManager.writeConfig(ADDON, self._cfg)
         except Exception:
             pass
         _refresh_views()
+
+    def _set(self, key: str, value: Any, debounce: bool = False) -> None:
+        if self._cfg.get(key) == value:
+            return
+        self._cfg[key] = value
+        self._dirty_config = True
+        if debounce:
+            self._commit_timer.start()
+        else:
+            self._commit_timer.stop()
+            self._flush_config()
+
+    def hideEvent(self, event) -> None:
+        if self._dirty_config:
+            self._commit_timer.stop()
+            self._flush_config()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        if self._dirty_config:
+            self._commit_timer.stop()
+            self._flush_config()
+        super().closeEvent(event)
 
     # ----- styling ----- #
     def _apply_styles(self) -> None:
@@ -1343,7 +1375,7 @@ class AnkiDesignSettingsPage(QWidget):
         weeks.setValue(int(self._g("heatmap_weeks", 53)))
         weeks.setFixedWidth(96)
         weeks.valueChanged.connect(
-            lambda val: self._set("heatmap_weeks", int(val))
+            lambda val: self._set("heatmap_weeks", int(val), debounce=True)
         )
         weeks_wrap = QWidget()
         ww = QHBoxLayout(weeks_wrap)
@@ -1409,7 +1441,7 @@ class AnkiDesignSettingsPage(QWidget):
     def _page_typography(self, v: QVBoxLayout) -> None:
         serif = FontPicker("serif", self._g("font_serif", ""))
         serif.currentTextChanged.connect(
-            lambda _t: self._set("font_serif", serif.value())
+            lambda _t: self._set("font_serif", serif.value(), debounce=True)
         )
         v.addWidget(_field_row(
             "Display serif",
@@ -1419,7 +1451,7 @@ class AnkiDesignSettingsPage(QWidget):
 
         sans = FontPicker("sans", self._g("font_sans", ""))
         sans.currentTextChanged.connect(
-            lambda _t: self._set("font_sans", sans.value())
+            lambda _t: self._set("font_sans", sans.value(), debounce=True)
         )
         v.addWidget(_field_row(
             "Body sans",

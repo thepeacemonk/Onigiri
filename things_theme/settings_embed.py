@@ -90,6 +90,7 @@ def _teardown_now() -> None:
     """Synchronous overlay teardown. Called as the callback after
     `accept_with_callback` finishes saving, or directly when the
     collection isn't available."""
+    sd = _state.get("prefs")
     overlay = _state.get("overlay")
     flt = _state.get("filter")
 
@@ -113,6 +114,17 @@ def _teardown_now() -> None:
             pass
         try:
             overlay.deleteLater()
+        except Exception:
+            pass
+    if sd is not None:
+        try:
+            import aqt as _aqt
+            if _aqt.dialogs._dialogs.get("Preferences", [None, None])[1] is sd:
+                _aqt.dialogs.markClosed("Preferences")
+        except Exception:
+            pass
+        try:
+            sd.deleteLater()
         except Exception:
             pass
     if cw_palette is not None:
@@ -155,12 +167,38 @@ def close_inline() -> None:
         _teardown_now()
 
 
+_EMBEDDED_PREFS_CLS: Any = None
+
+
+def _get_embedded_prefs_cls() -> Any:
+    """Cache the Preferences subclass once so PyQt does not leak a C++ QMetaObject per open."""
+    global _EMBEDDED_PREFS_CLS
+    if _EMBEDDED_PREFS_CLS is None:
+        from aqt.preferences import Preferences
+
+        class _EmbeddedPreferences(Preferences):  # type: ignore[misc, valid-type]
+            _ba_suppress_show = True
+
+            def show(self) -> None:  # noqa: D401 — Qt override
+                if not self._ba_suppress_show:
+                    super().show()
+
+            def activateWindow(self) -> None:  # noqa: D401 — Qt override
+                if not self._ba_suppress_show:
+                    super().activateWindow()
+
+        _EMBEDDED_PREFS_CLS = _EmbeddedPreferences
+    return _EMBEDDED_PREFS_CLS
+
+
 def open_inline(parent_mw: Any = None) -> None:
     """Open Preferences embedded in the main window's content area,
     with the Anki Design tab pre-selected.
 
     Falls back to the standalone window if anything goes wrong."""
     parent_mw = parent_mw or mw
+    if _state.get("closing"):
+        return
     if _state.get("overlay") is not None:
         try:
             _state["overlay"].raise_()
@@ -205,17 +243,7 @@ def open_inline(parent_mw: Any = None) -> None:
         _select_anki_design_tab = None  # type: ignore[assignment]
 
     try:
-        from aqt.preferences import Preferences
-        # Preferences.__init__ ends with self.show(). Subclass to no-op
-        # so the standalone window never flashes.
-        class _EmbeddedPreferences(Preferences):  # type: ignore[misc, valid-type]
-            def show(self) -> None:  # noqa: D401 — Qt override
-                pass
-
-            def activateWindow(self) -> None:  # noqa: D401 — Qt override
-                pass
-
-        sd = _EmbeddedPreferences(parent_mw)
+        sd = _get_embedded_prefs_cls()(parent_mw)
     except Exception:
         try:
             curtain.deleteLater()
@@ -229,7 +257,10 @@ def open_inline(parent_mw: Any = None) -> None:
             pass
         return
 
+    overlay = None
+    flt = None
     try:
+        _state["prefs"] = sd
         # Register with the dialog manager so other code paths that do
         # `aqt.dialogs.open("Preferences", ...)` find our instance
         # instead of opening a second window. `accept_with_callback`
@@ -344,11 +375,16 @@ def open_inline(parent_mw: Any = None) -> None:
             f"{traceback.format_exc()}",
             flush=True,
         )
+        if overlay is not None and _state.get("overlay") is None:
+            _state["overlay"] = overlay
+        if flt is not None and _state.get("filter") is None:
+            _state["filter"] = flt
         try:
             _teardown_now()
         except Exception:
             pass
         try:
-            sd.show()
+            from .settings import open_settings
+            open_settings(parent_mw)
         except Exception:
             pass

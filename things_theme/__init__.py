@@ -208,7 +208,11 @@ def _surface_effect_vars(cfg: Dict[str, Any]) -> tuple[str, bool]:
         )
         # The UI expresses blur as an intensity percentage. Twenty-four pixels
         # at 100% remains legible while still producing a strong glass effect.
-        declarations.append(f"--rf-{surface}-blur:{blur * 0.24:g}px;")
+        blur_px = blur * 0.24
+        declarations.append(f"--rf-{surface}-blur:{blur_px:g}px;")
+        declarations.append(
+            f"--rf-{surface}-backdrop:{f'blur({blur_px:g}px)' if blur_px > 0 else 'none'};"
+        )
 
     raw_name = str(cfg.get("background_image", "") or "").strip()
     filename = os.path.basename(raw_name)
@@ -255,14 +259,14 @@ def _ready_to_go_enabled() -> bool:
         return True
 
 
-def _hero_mode(cfg: Optional[Dict[str, Any]] = None) -> bool:
+def _hero_mode(cfg: Optional[Dict[str, Any]] = None, tree=None) -> bool:
     """True when the home page should show the single-deck hero: the user
     has exactly one top-level deck AND hasn't switched the hero off."""
     cfg = cfg if cfg is not None else _config()
     if not cfg.get("single_deck_hero", True):
         return False
     try:
-        return _top_decks_count() == 1
+        return _top_decks_count(tree=tree) == 1
     except Exception:
         return False
 
@@ -578,8 +582,13 @@ def on_webview_will_set_content(web_content: WebContent, context: Optional[Any])
         # __adDeckList.render()). Injected regardless of the sidebar setting:
         # the native table is hidden by CSS, so without this payload a
         # sidebar-less home page would show no decks at all.
+        shared_tree = None
         try:
-            tree_payload = _full_deck_tree_payload()
+            shared_tree = mw.col.sched.deck_due_tree()
+        except Exception:
+            shared_tree = None
+        try:
+            tree_payload = _full_deck_tree_payload(tree=shared_tree)
             web_content.head += (
                 "<script>window.__baDeckTree = "
                 + _json.dumps(tree_payload) + ";</script>"
@@ -593,13 +602,15 @@ def on_webview_will_set_content(web_content: WebContent, context: Optional[Any])
         # composition can take over from the (now-hidden) table.
         try:
             klass = "ba-home" + (
-                " ba-single" if _hero_mode(cfg) else " ba-multi"
+                " ba-single" if _hero_mode(cfg, tree=shared_tree) else " ba-multi"
             )
             web_content.body = web_content.body.replace(
                 "<center>", f'<center class="{klass}">', 1
             )
         except Exception:
             pass
+    else:
+        shared_tree = None
     if isinstance(context, Overview):
         # Scope Overview's <center> so theme.css can give it its own layout.
         try:
@@ -622,7 +633,7 @@ def on_webview_will_set_content(web_content: WebContent, context: Optional[Any])
         # it synchronously on its first run.
         try:
             import json as _json
-            payload = _build_standing_payload()
+            payload = _build_standing_payload(tree=shared_tree)
             web_content.head += (
                 "<script>window.__baStandingData = "
                 + _json.dumps(payload) + ";</script>"
@@ -739,8 +750,8 @@ def on_webview_will_set_content(web_content: WebContent, context: Optional[Any])
 # --------------------------------------------------------------------------- #
 
 
-def _standing() -> Dict[str, Any]:
-    counts = _counts_by_day()
+def _standing(tree=None, counts=None) -> Dict[str, Any]:
+    counts = counts if counts is not None else _counts_by_day()
     shift = _day_shift_seconds()
     today_idx = int((time.time() + shift) // 86400)
     streak = 0
@@ -757,7 +768,8 @@ def _standing() -> Dict[str, Any]:
         "due": None,
     }
     try:
-        tree = mw.col.sched.deck_due_tree()
+        if tree is None:
+            tree = mw.col.sched.deck_due_tree()
         n = lr = rv = 0
         for c in getattr(tree, "children", []):
             n += int(getattr(c, "new_count", 0) or 0)
@@ -771,6 +783,17 @@ def _standing() -> Dict[str, Any]:
 
 
 
+_CARD_STATE_CACHE: Dict[str, Any] = {"key": None, "value": None}
+_COUNTS_BY_DAY_CACHE: Dict[str, Any] = {"key": None, "value": None}
+
+
+def _revlog_cache_token() -> int:
+    try:
+        return int(mw.col.db.scalar("select coalesce(max(id), 0) from revlog") or 0)
+    except Exception:
+        return 0
+
+
 def _card_state_counts() -> Dict[str, int]:
     """Bucket every non-suspended card into New / Learning / Relearning /
     Young / Mature — the same split Anki's own stats screen uses (a review
@@ -778,19 +801,29 @@ def _card_state_counts() -> Dict[str, int]:
     Used to drive the sidebar's active-cards donut."""
     out = {"new": 0, "learning": 0, "relearning": 0, "young": 0, "mature": 0}
     try:
-        rows = mw.col.db.all("select type, ivl from cards where queue != -1")
-        for ctype, ivl in rows:
-            if ctype == 0:
-                out["new"] += 1
-            elif ctype == 1:
-                out["learning"] += 1
-            elif ctype == 3:
-                out["relearning"] += 1
-            elif ctype == 2:
-                if (ivl or 0) < 21:
-                    out["young"] += 1
-                else:
-                    out["mature"] += 1
+        col = getattr(mw, "col", None)
+        if col is None:
+            return out
+        cache_key = (id(col), getattr(col, "mod", 0), _revlog_cache_token())
+        if _CARD_STATE_CACHE.get("key") == cache_key and _CARD_STATE_CACHE.get("value") is not None:
+            return dict(_CARD_STATE_CACHE["value"])
+        row = col.db.first(
+            "select "
+            "coalesce(sum(case when type = 0 then 1 else 0 end), 0), "
+            "coalesce(sum(case when type = 1 then 1 else 0 end), 0), "
+            "coalesce(sum(case when type = 3 then 1 else 0 end), 0), "
+            "coalesce(sum(case when type = 2 and coalesce(ivl, 0) < 21 then 1 else 0 end), 0), "
+            "coalesce(sum(case when type = 2 and coalesce(ivl, 0) >= 21 then 1 else 0 end), 0) "
+            "from cards where queue != -1"
+        )
+        if row:
+            out["new"] = int(row[0] or 0)
+            out["learning"] = int(row[1] or 0)
+            out["relearning"] = int(row[2] or 0)
+            out["young"] = int(row[3] or 0)
+            out["mature"] = int(row[4] or 0)
+        _CARD_STATE_CACHE["key"] = cache_key
+        _CARD_STATE_CACHE["value"] = dict(out)
     except Exception:
         pass
     return out
@@ -912,12 +945,19 @@ def _day_shift_seconds() -> int:
 
 def _counts_by_day() -> Dict[int, int]:
     shift = _day_shift_seconds()
+    col = getattr(mw, "col", None)
+    cache_key = (id(col), shift, _revlog_cache_token())
+    if _COUNTS_BY_DAY_CACHE.get("key") == cache_key and _COUNTS_BY_DAY_CACHE.get("value") is not None:
+        return _COUNTS_BY_DAY_CACHE["value"]
     rows = mw.col.db.all(
         "select cast((id/1000 + ?) / 86400 as int) as d, count() "
         "from revlog group by d",
         shift,
     )
-    return {int(d): int(n) for d, n in rows}
+    result = {int(d): int(n) for d, n in rows}
+    _COUNTS_BY_DAY_CACHE["key"] = cache_key
+    _COUNTS_BY_DAY_CACHE["value"] = result
+    return result
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -1352,8 +1392,9 @@ def _post_render_fixups() -> None:
     _update_title()
     _mark_toolbar_state()
     _apply_chrome()
-    _push_sidebar_standing()
-    _push_sidebar_tasks()
+    # window.__baStandingData and window.__baTasksData were already embedded
+    # synchronously in <head> by on_webview_will_set_content for this render;
+    # pushing them again here only duplicates deck_due_tree() and revlog scans.
     _refresh_sync_status()
 
 
@@ -2142,6 +2183,15 @@ def _pulse_html(show_today: bool = True, show_streak: bool = True) -> str:
     """
 
 
+def _day_bounds_ms(day_idx: int, shift: int) -> tuple:
+    """Inclusive-start, exclusive-end revlog.id (ms) bounds for `day_idx`.
+
+    Matches `cast((id/1000 + shift) / 86400 as int) = day_idx` while allowing
+    SQLite to use the primary key B-tree index on `revlog.id`.
+    """
+    return (day_idx * 86400 - shift) * 1000, ((day_idx + 1) * 86400 - shift) * 1000
+
+
 def _today_by_hour() -> Dict[int, tuple]:
     """Cards reviewed in each hour-within-today, keyed by hour-offset from
     the day rollover. Returns {hour: (card_count, total_time_ms)} so the
@@ -2150,13 +2200,14 @@ def _today_by_hour() -> Dict[int, tuple]:
     try:
         shift = _day_shift_seconds()
         today_idx = int((time.time() + shift) // 86400)
+        start_ms, end_ms = _day_bounds_ms(today_idx, shift)
         rows = mw.col.db.all(
             "select cast(((id/1000 + ?) - ? * 86400) / 3600 as int) as hr, "
             "       count(), sum(time) "
             "from revlog "
-            "where cast((id/1000 + ?) / 86400 as int) = ? "
+            "where id >= ? and id < ? "
             "group by hr",
-            shift, today_idx, shift, today_idx,
+            shift, today_idx, start_ms, end_ms,
         )
         return {int(h): (int(n), int(t or 0)) for h, n, t in rows}
     except Exception:
@@ -2181,10 +2232,10 @@ def _minutes_today() -> int:
     try:
         shift = _day_shift_seconds()
         today_idx = int((time.time() + shift) // 86400)
+        start_ms, end_ms = _day_bounds_ms(today_idx, shift)
         row = mw.col.db.first(
-            "select sum(time) from revlog where "
-            "cast((id/1000 + ?) / 86400 as int) = ?",
-            shift, today_idx,
+            "select sum(time) from revlog where id >= ? and id < ?",
+            start_ms, end_ms,
         )
         if row and row[0]:
             return int(float(row[0]) / 60000.0)
@@ -2193,9 +2244,10 @@ def _minutes_today() -> int:
     return 0
 
 
-def _top_decks_count() -> int:
+def _top_decks_count(tree=None) -> int:
     try:
-        tree = mw.col.sched.deck_due_tree()
+        if tree is None:
+            tree = mw.col.sched.deck_due_tree()
         return sum(
             1
             for node in getattr(tree, "children", [])
@@ -2205,10 +2257,10 @@ def _top_decks_count() -> int:
         return 0
 
 
-def _last_7_days_active() -> list:
+def _last_7_days_active(counts: Optional[Dict[int, int]] = None) -> list:
     """A 7-bool list, oldest → today, for the sidebar mini-grid."""
     try:
-        counts = _counts_by_day()
+        counts = counts if counts is not None else _counts_by_day()
         shift = _day_shift_seconds()
         today_idx = int((time.time() + shift) // 86400)
         return [bool(counts.get(today_idx - i, 0) > 0) for i in range(6, -1, -1)]
@@ -2216,8 +2268,14 @@ def _last_7_days_active() -> list:
         return [False] * 7
 
 
-def _build_standing_payload() -> Dict[str, Any]:
-    s = _standing()
+def _build_standing_payload(tree=None) -> Dict[str, Any]:
+    counts = _counts_by_day()
+    if tree is None:
+        try:
+            tree = mw.col.sched.deck_due_tree()
+        except Exception:
+            tree = None
+    s = _standing(tree=tree, counts=counts)
     cfg = _config()
     due = s.get("due") or 0
     new_ = s.get("new") or 0
@@ -2233,6 +2291,9 @@ def _build_standing_payload() -> Dict[str, Any]:
     hero_label = {
         "due": "Due Today", "new": "New Today", "learn": "Learning Today",
     }[hero_stat]
+    shift = _day_shift_seconds()
+    today_idx = int((time.time() + shift) // 86400)
+    last14 = [int(counts.get(today_idx - i, 0)) for i in range(13, -1, -1)]
     return {
         "streak": s.get("streak", 0),
         "due": s.get("due"),
@@ -2243,9 +2304,9 @@ def _build_standing_payload() -> Dict[str, Any]:
         "today": s.get("today", 0),
         "todayMin": _minutes_today(),
         "total": s.get("total", 0),
-        "singleDeck": _hero_mode(),
-        "last7": _last_7_days_active(),
-        "last14": _last_n_days_counts(14),
+        "singleDeck": _hero_mode(cfg, tree=tree),
+        "last7": _last_7_days_active(counts=counts),
+        "last14": last14,
         "states": _card_state_counts(),
     }
 
@@ -2364,6 +2425,7 @@ def _ad_sync_collection_silent(mw_arg: Any, on_done) -> None:
         except Exception:
             pass
         timer.stop()
+        timer.deleteLater()
         try:
             out = fut.result()
         except Exception as err:
@@ -2409,6 +2471,8 @@ def _install_silent_sync() -> None:
     Both manual sync (Sync button / Y) and automatic sync on profile
     open/close route through this method, so a single patch covers all
     entry points."""
+    if getattr(mw, "_ba_silent_sync_installed", False):
+        return
     import types
 
     orig = getattr(mw, "_sync_collection_and_media", None)
@@ -2434,6 +2498,7 @@ def _install_silent_sync() -> None:
 
     try:
         mw._sync_collection_and_media = types.MethodType(_silent, mw)
+        mw._ba_silent_sync_installed = True
     except Exception:
         pass
 
@@ -2473,6 +2538,7 @@ def _finished_deck_stats(did: int) -> Dict[str, Any]:
     try:
         shift = _day_shift_seconds()
         today_idx = int((time.time() + shift) // 86400)
+        start_ms, end_ms = _day_bounds_ms(today_idx, shift)
         ids = _deck_and_descendant_ids(int(did))
         if not ids:
             return out
@@ -2483,10 +2549,9 @@ def _finished_deck_stats(did: int) -> Dict[str, Any]:
             f"sum(case when ease=2 then 1 else 0 end), "
             f"sum(case when ease=3 then 1 else 0 end), "
             f"sum(case when ease=4 then 1 else 0 end) "
-            f"from revlog where cid in "
-            f"(select id from cards where did in ({placeholders})) "
-            f"and cast((id/1000 + ?) / 86400 as int) = ?",
-            *ids, shift, today_idx,
+            f"from revlog where id >= ? and id < ? and cid in "
+            f"(select id from cards where did in ({placeholders}))",
+            start_ms, end_ms, *ids,
         )
         if row:
             cnt, ms, ag, hd, gd, ez = row
@@ -2513,12 +2578,13 @@ def _studied_today_by_deck() -> Dict[int, int]:
     try:
         shift = _day_shift_seconds()
         today_idx = int((time.time() + shift) // 86400)
+        start_ms, end_ms = _day_bounds_ms(today_idx, shift)
         rows = mw.col.db.all(
             "select c.did, count(*) from revlog r "
             "join cards c on c.id = r.cid "
-            "where cast((r.id/1000 + ?) / 86400 as int) = ? "
+            "where r.id >= ? and r.id < ? "
             "group by c.did",
-            shift, today_idx,
+            start_ms, end_ms,
         )
         for did, cnt in rows:
             out[int(did)] = int(cnt or 0)
@@ -2624,14 +2690,15 @@ def _resolved_deck_icon(
     }
 
 
-def _full_deck_tree_payload() -> list:
+def _full_deck_tree_payload(tree=None) -> list:
     """Flat list of EVERY deck (top + descendants), tagged with depth and
     counts. Used to render the home-page deck list with the same JS render
     path as the congrats "Keep going" list — both pages feed an identical
     structure into __adDeckList.render()."""
     out: list = []
     try:
-        tree = mw.col.sched.deck_due_tree()
+        if tree is None:
+            tree = mw.col.sched.deck_due_tree()
         studied = _studied_today_by_deck()
         stored_icons = _custom_deck_icons()
         try:
@@ -2642,7 +2709,9 @@ def _full_deck_tree_payload() -> list:
             except Exception:
                 current_did = 0
 
-        def is_filtered(did: int) -> bool:
+        def is_filtered(node, did: int) -> bool:
+            if hasattr(node, "filtered"):
+                return bool(node.filtered)
             try:
                 d = mw.col.decks.get(did)
                 return bool(d and d.get("dyn"))
@@ -2683,7 +2752,7 @@ def _full_deck_tree_payload() -> list:
                     if child["depth"] == depth + 1
                 ),
                 "current": did == current_did,
-                "filtered": is_filtered(did),
+                "filtered": is_filtered(node, did),
                 # Anki's persisted collapse flag (the one its own deck list
                 # honours and syncs). Only meaningful on parents.
                 "collapsed": (
@@ -2802,16 +2871,16 @@ def _build_congrats_payload() -> Dict[str, Any]:
                 )
                 if row and row[0] is not None:
                     d = int(row[0])
+                    d_start_ms, d_end_ms = _day_bounds_ms(d, shift)
                     row2 = mw.col.db.first(
                         f"select count(*), coalesce(sum(time),0), "
                         f"sum(case when ease=1 then 1 else 0 end), "
                         f"sum(case when ease=2 then 1 else 0 end), "
                         f"sum(case when ease=3 then 1 else 0 end), "
                         f"sum(case when ease=4 then 1 else 0 end) "
-                        f"from revlog where cid in "
-                        f"(select id from cards where did in ({placeholders})) "
-                        f"and cast((id/1000 + ?) / 86400 as int) = ?",
-                        *ids, shift, d,
+                        f"from revlog where id >= ? and id < ? and cid in "
+                        f"(select id from cards where did in ({placeholders}))",
+                        d_start_ms, d_end_ms, *ids,
                     )
                     if row2:
                         cnt, ms, ag, hd, gd, ez = row2
@@ -3483,23 +3552,29 @@ def _setup_sidebar_shortcuts() -> None:
 
     # Patch moveToState so leaving the deck-area context (e.g., D from
     # inside an inline embed) closes the embed before the navigation.
-    try:
-        _orig_move_to_state = mw.moveToState
+    if not getattr(mw, "_ba_move_to_state_patched", False):
+        try:
+            _orig_move_to_state = mw.moveToState
 
-        def _patched_move_to_state(state, *args, **kwargs):
-            for mod in (
-                "addcard_embed", "browse_embed", "stats_embed", "settings_embed",
-            ):
-                try:
-                    from importlib import import_module
-                    import_module("." + mod, __name__).close_inline()
-                except Exception:
-                    pass
-            return _orig_move_to_state(state, *args, **kwargs)
+            def _patched_move_to_state(state, *args, **kwargs):
+                for mod in (
+                    "addcard_embed", "browse_embed", "stats_embed", "settings_embed",
+                ):
+                    try:
+                        from importlib import import_module
+                        import_module("." + mod, __name__).close_inline()
+                    except Exception:
+                        pass
+                return _orig_move_to_state(state, *args, **kwargs)
 
-        mw.moveToState = _patched_move_to_state  # type: ignore[assignment]
-    except Exception:
-        pass
+            mw.moveToState = _patched_move_to_state  # type: ignore[assignment]
+            mw._ba_move_to_state_patched = True
+        except Exception:
+            pass
+
+    if getattr(mw, "_ba_sidebar_shortcuts_created", False):
+        return
+    mw._ba_sidebar_shortcuts_created = True
 
     # Plain comma → settings. Anki uses Ctrl/Cmd+, for preferences (already
     # wired by _add_tools_menu_action); this adds the bare-key version that
@@ -4971,6 +5046,35 @@ def _dev_showcase_arrange() -> None:
         mw.resize(w, h)
     except Exception:
         pass
+
+
+def close_all_inline_embeds(clear_caches: bool = False) -> None:
+    """Tear down any open inline embed overlays and optionally clear caches."""
+    for mod_name in ("addcard_embed", "browse_embed", "stats_embed", "settings_embed"):
+        mod = sys.modules.get(f"{__name__}.{mod_name}")
+        if mod is not None:
+            try:
+                mod.close_inline()
+            except Exception:
+                pass
+    if clear_caches:
+        _CARD_STATE_CACHE["key"] = None
+        _CARD_STATE_CACHE["value"] = None
+        _COUNTS_BY_DAY_CACHE["key"] = None
+        _COUNTS_BY_DAY_CACHE["value"] = None
+        adv = sys.modules.get(f"{__name__}.advanced_stats")
+        if adv is not None and hasattr(adv, "_DASHBOARD_CACHE"):
+            try:
+                adv._DASHBOARD_CACHE.clear()
+            except Exception:
+                pass
+        cmdk_mod = sys.modules.get(f"{__name__}.cmdk")
+        if cmdk_mod is not None and hasattr(cmdk_mod, "_CMDK_META_CACHE"):
+            try:
+                cmdk_mod._CMDK_META_CACHE["key"] = None
+                cmdk_mod._CMDK_META_CACHE["decks"] = None
+            except Exception:
+                pass
 
 
 if not EMBEDDED_IN_ONIGIRI:

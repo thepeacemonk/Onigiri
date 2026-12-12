@@ -207,7 +207,6 @@
   backdrop-filter: blur(22px) saturate(165%);
   -webkit-backdrop-filter: blur(22px) saturate(165%);
   pointer-events: none;
-  will-change: width, height, border-radius;
 }
 
 .onigiri-island-bar {
@@ -491,12 +490,10 @@
   from {
     opacity: 0;
     transform: translateY(-7px);
-    filter: blur(4px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
-    filter: blur(0);
   }
 }
 
@@ -589,6 +586,79 @@
   width: 16px;
   height: 16px;
   object-fit: contain;
+}
+
+/* Minimal notifications replace the controls until the queue is empty. */
+[data-notification-style="minimal"] .island-notice .onigiri-island-bar {
+  visibility: hidden;
+}
+
+[data-notification-style="minimal"] .onigiri-island-notice {
+  top: 0;
+}
+
+[data-notification-style="minimal"] .onigiri-island-notice-inner {
+  border-top: 0;
+  padding: 8px 12px;
+  min-height: var(--island-bar-height, 42px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+[data-notification-style="minimal"] .onigiri-island-notice-item[hidden] {
+  display: none;
+}
+
+[data-notification-style="minimal"] .onigiri-island-notice.has-message .onigiri-island-notice-inner {
+  animation: none;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-inner {
+  height: var(--island-bar-height, 42px);
+  justify-content: center;
+  padding-block: 1px;
+  overflow: hidden;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-item {
+  padding: 0;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 15px;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-title,
+.onigiri-island-notice.is-compact .onigiri-island-notice-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.08;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-item:not(.has-no-title) .onigiri-island-notice-desc {
+  font-size: 11px;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-rewards {
+  flex-wrap: nowrap;
+  margin-top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-reward {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.onigiri-island-notice.is-compact .onigiri-island-notice-reward img {
+  width: 12px;
+  height: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {

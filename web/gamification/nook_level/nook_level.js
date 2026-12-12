@@ -271,12 +271,37 @@
   function init() {
     render();
     tick();
-    setInterval(tick, 1000);
+    let tickTimer = 0;
+    const syncTickTimer = () => {
+      if (document.hidden) {
+        if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; }
+      } else if (!tickTimer) {
+        tick();
+        tickTimer = setInterval(tick, 1000);
+      }
+    };
+    syncTickTimer();
+    document.addEventListener('visibilitychange', syncTickTimer);
     // Host class changes request the same authoritative theme settings uses.
-    const observer = new MutationObserver(() => pycmd('nook:refresh'));
+    let refreshRaf = 0;
+    const observer = new MutationObserver(() => {
+      if (refreshRaf) return;
+      refreshRaf = requestAnimationFrame(() => {
+        refreshRaf = 0;
+        pycmd('nook:refresh');
+        observer.takeRecords();
+      });
+    });
     [document.documentElement, document.body].forEach(node => {
       observer.observe(node, { attributes: true, attributeFilter: ['class'] });
     });
+    window.addEventListener('pagehide', () => {
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; }
+      if (refreshRaf) { cancelAnimationFrame(refreshRaf); refreshRaf = 0; }
+      clearTimeout(toastTimer);
+      document.removeEventListener('visibilitychange', syncTickTimer);
+      observer.disconnect();
+    }, { once: true });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

@@ -1,0 +1,151 @@
+.oneko-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 4px;
+  padding: 9px 11px;
+  border: var(--onigiri-box-effect-stroke, 1px) solid var(--onigiri-box-effect-border, var(--border));
+  border-radius: var(--onigiri-box-effect-radius, 16px);
+  background: var(--oneko-surface, var(--onigiri-box-effect-bg, var(--canvas-inset)));
+  color: var(--onigiri-box-effect-fg, var(--fg));
+}
+
+.oneko-card .oneko-head,
+.oneko-card .oneko-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.oneko-card .oneko-head h3 {
+  flex: 1;
+  overflow: hidden;
+  margin: 0;
+  font-size: .85rem;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oneko-card .oneko-affection {
+  color: var(--oneko-accent, currentColor);
+  font-size: .72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.oneko-card .oneko-actions {
+  justify-content: center;
+}
+
+.oneko-card button {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 25px;
+  height: 23px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.oneko-card button:hover,
+.oneko-card button:focus-visible {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.oneko-card .oneko-room {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: end center;
+  min-height: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.oneko-card .oneko-bed-spot {
+  position: relative;
+  width: min(100%, 88px);
+  height: 45px;
+  pointer-events: none;
+}
+
+.oneko-card .oneko-pixel-bed {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.oneko-card .oneko-mini-cat {
+  position: absolute;
+  top: 0;
+  left: calc(50% - 16px);
+  width: 32px;
+  height: 32px;
+  background-size: 256px 128px;
+  background-position: -64px 0;
+  image-rendering: pixelated;
+}
+
+.oneko-card[data-oneko-birthday="1"] .oneko-mini-cat::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 12px;
+  width: 13px;
+  height: 10px;
+  background: url("birthday-hat.svg") center / contain no-repeat;
+}
+
+.oneko-card.has-screen-cat .oneko-mini-cat,
+.oneko-card[data-oneko-hidden="1"] .oneko-mini-cat {
+  visibility: hidden;
+}
+
+.oneko-card.is-holding::after {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  content: "";
+  background: var(--oneko-accent, currentColor);
+  transform-origin: left;
+  animation: oneko-hold 450ms linear both;
+}
+
+@keyframes oneko-hold {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oneko-card.is-holding::after { animation: none; }
+}
+
+.oneko-card button:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+.oneko-card button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

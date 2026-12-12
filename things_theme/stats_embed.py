@@ -23,7 +23,7 @@ one.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from ..core.translations import tr, tr_literal
 
@@ -182,11 +182,13 @@ class _EmbedFilter(QObject):
         return False
 
 
-_state: dict = {"stats": None, "overlay": None, "filter": None, "cleaned": False}
+_state: dict = {"stats": None, "overlay": None, "filter": None, "cleaned": False, "curtain_gen": 0}
 
 
-def drop_curtain() -> None:
+def drop_curtain(gen: Optional[int] = None) -> None:
     """Tear down the anti-flash curtain. Safe to call multiple times."""
+    if gen is not None and gen != _state.get("curtain_gen"):
+        return
     c = _state.pop("curtain", None)
     if c is not None:
         try:
@@ -209,6 +211,16 @@ def _run_stats_cleanup(sd: Any) -> None:
             sd.close()
         except Exception:
             pass
+        try:
+            import aqt as _aqt
+            if _aqt.dialogs._dialogs.get("NewDeckStats", [None, None])[1] is sd:
+                _aqt.dialogs.markClosed("NewDeckStats")
+        except Exception:
+            pass
+    try:
+        sd.deleteLater()
+    except Exception:
+        pass
 
 
 def close_inline() -> None:
@@ -221,9 +233,17 @@ def close_inline() -> None:
     if overlay is None and sd is None and flt is None:
         return
 
+    _state["curtain_gen"] = _state.get("curtain_gen", 0) + 1
     _state["stats"] = None
     _state["overlay"] = None
     _state["filter"] = None
+    dc_pair = _state.pop("wrapped_deck_chooser", None)
+    if dc_pair is not None:
+        try:
+            dc_obj, orig_fn = dc_pair
+            dc_obj.on_deck_changed = orig_fn
+        except Exception:
+            pass
     cw_palette = _state.pop("cw_palette", None)
     curtain = _state.pop("curtain", None)
     if curtain is not None:
@@ -261,6 +281,30 @@ def close_inline() -> None:
             w.eval("window.__baSetActive && window.__baSetActive('decks');")
     except Exception:
         pass
+
+
+_EMBEDDED_STATS_CLS: Any = None
+
+
+def _get_embedded_stats_cls() -> Any:
+    """Cache the NewDeckStats subclass once so PyQt does not leak a C++ QMetaObject per open."""
+    global _EMBEDDED_STATS_CLS
+    if _EMBEDDED_STATS_CLS is None:
+        from aqt.stats import NewDeckStats
+
+        class _EmbeddedStats(NewDeckStats):  # type: ignore[misc, valid-type]
+            _ba_suppress_show = True
+
+            def show(self) -> None:  # noqa: D401 — Qt override
+                if not self._ba_suppress_show:
+                    super().show()
+
+            def activateWindow(self) -> None:  # noqa: D401 — Qt override
+                if not self._ba_suppress_show:
+                    super().activateWindow()
+
+        _EMBEDDED_STATS_CLS = _EmbeddedStats
+    return _EMBEDDED_STATS_CLS
 
 
 def open_inline(parent_mw: Any = None) -> None:
@@ -303,17 +347,7 @@ def open_inline(parent_mw: Any = None) -> None:
         pass
 
     try:
-        from aqt.stats import NewDeckStats
-        # NewDeckStats.__init__ ends with self.show() + self.activateWindow().
-        # Subclass to no-op both so the standalone dialog never flashes.
-        class _EmbeddedStats(NewDeckStats):  # type: ignore[misc, valid-type]
-            def show(self) -> None:  # noqa: D401 — Qt override
-                pass
-
-            def activateWindow(self) -> None:  # noqa: D401 — Qt override
-                pass
-
-        sd = _EmbeddedStats(parent_mw)
+        sd = _get_embedded_stats_cls()(parent_mw)
     except Exception:
         try:
             curtain.deleteLater()
@@ -326,7 +360,11 @@ def open_inline(parent_mw: Any = None) -> None:
             pass
         return
 
+    overlay = None
+    flt = None
     try:
+        _state["stats"] = sd
+        _state["cleaned"] = False
         # Register with the dialog manager so other code paths that do
         # `aqt.dialogs.open("NewDeckStats", ...)` find our instance
         # instead of opening a second one. `reject()` (run on close)
@@ -395,10 +433,18 @@ def open_inline(parent_mw: Any = None) -> None:
         # Mirror the active deck name into the header title.
         # `DeckChooser.selected_deck_name()` is the canonical accessor;
         # we fall back to the chooser's button text if Anki's API moves.
+        import weakref as _weakref
+        sd_ref = _weakref.ref(sd)
+        title_ref = _weakref.ref(title)
+
         def _refresh_title() -> None:
             try:
+                sd_obj = sd_ref()
+                title_obj = title_ref()
+                if sd_obj is None or title_obj is None:
+                    return
                 name = ""
-                dc = getattr(sd, "deck_chooser", None)
+                dc = getattr(sd_obj, "deck_chooser", None)
                 if dc is not None:
                     try:
                         name = dc.selected_deck_name() or ""
@@ -406,7 +452,7 @@ def open_inline(parent_mw: Any = None) -> None:
                         name = ""
                 if not name:
                     try:
-                        btn = sd.form.deckArea.findChild(QPushButton)
+                        btn = sd_obj.form.deckArea.findChild(QPushButton)
                         if btn is not None:
                             name = btn.text() or ""
                     except Exception:
@@ -414,7 +460,7 @@ def open_inline(parent_mw: Any = None) -> None:
                 # The button label escapes ampersands as "&&" for Qt
                 # mnemonics — undo so the title reads naturally.
                 name = name.replace("&&", "&").strip()
-                title.setText(name or tr_literal("Your progress"))
+                title_obj.setText(name or tr_literal("Your progress"))
             except Exception:
                 pass
 
@@ -429,6 +475,7 @@ def open_inline(parent_mw: Any = None) -> None:
                     finally:
                         QTimer.singleShot(0, _refresh_title)
                 dc.on_deck_changed = _wrapped_deck_changed  # type: ignore[assignment]
+                _state["wrapped_deck_chooser"] = (dc, _orig_changed)
         except Exception:
             pass
 
@@ -491,17 +538,19 @@ def open_inline(parent_mw: Any = None) -> None:
         # `web.hide_while_preserving_layout()` in __init__ which keeps
         # the web blank until the SvelteKit graphs page is ready, so the
         # curtain just covers the very first paint.
+        curtain_gen = _state.get("curtain_gen", 0) + 1
+        _state["curtain_gen"] = curtain_gen
         try:
             web = getattr(sd.form, "web", None) if sd.form else None
             if web is not None:
                 page = web.page()
                 if page is not None:
-                    def _on_loaded(_ok: bool) -> None:
-                        QTimer.singleShot(280, drop_curtain)
+                    def _on_loaded(_ok: bool, _g: int = curtain_gen) -> None:
+                        QTimer.singleShot(280, lambda: drop_curtain(_g))
                     page.loadFinished.connect(_on_loaded)
         except Exception:
             pass
-        QTimer.singleShot(1500, drop_curtain)
+        QTimer.singleShot(1500, lambda _g=curtain_gen: drop_curtain(_g))
 
         flt = _EmbedFilter(overlay)
         cw.installEventFilter(flt)
@@ -538,11 +587,15 @@ def open_inline(parent_mw: Any = None) -> None:
             f"{traceback.format_exc()}",
             flush=True,
         )
+        if overlay is not None and _state.get("overlay") is None:
+            _state["overlay"] = overlay
+        if flt is not None and _state.get("filter") is None:
+            _state["filter"] = flt
         try:
             close_inline()
         except Exception:
             pass
         try:
-            sd.show()
+            parent_mw.onStats()
         except Exception:
             pass

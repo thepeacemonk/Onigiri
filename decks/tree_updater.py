@@ -1,6 +1,7 @@
 import html
 import json
 import os
+from typing import Optional
 from urllib.parse import quote
 from aqt import mw
 from aqt.deckbrowser import DeckBrowser, RenderDeckNodeContext
@@ -178,6 +179,18 @@ def _apply_tree_preferences(tree_data) -> None:
     apply_archive_filter(tree_data)
     _apply_active_filters(tree_data)
 
+class _TreeNodeProxy:
+    """Shallow copy of a deck due tree node so sorting/filtering never mutates cached RenderData."""
+    __slots__ = ("_src", "children")
+
+    def __init__(self, src):
+        self._src = src
+        self.children = [_TreeNodeProxy(c) for c in getattr(src, "children", ())]
+
+    def __getattr__(self, name):
+        return getattr(self._src, name)
+
+
 def _render_deck_tree_html_only(deck_browser: DeckBrowser) -> str:
     """
     Renders just the HTML for the deck tree's <tbody> content.
@@ -185,11 +198,12 @@ def _render_deck_tree_html_only(deck_browser: DeckBrowser) -> str:
     """
     # Use cached tree data if available, otherwise fetch fresh data
     if hasattr(deck_browser, '_render_data') and deck_browser._render_data:
-        tree_data = deck_browser._render_data.tree
+        raw_tree = deck_browser._render_data.tree
     else:
-        tree_data = deck_browser.mw.col.sched.deck_due_tree()
-        deck_browser._render_data = onigiri_renderer.RenderData(tree=tree_data)
+        raw_tree = deck_browser.mw.col.sched.deck_due_tree()
+        deck_browser._render_data = onigiri_renderer.RenderData(tree=raw_tree)
 
+    tree_data = _TreeNodeProxy(raw_tree)
     _apply_tree_preferences(tree_data)
     
     ctx = RenderDeckNodeContext(current_deck_id=deck_browser.mw.col.decks.get_current_id())
@@ -243,6 +257,8 @@ def _render_tag_tree_html(deck_browser: DeckBrowser, query: str = "") -> str:
         print(f"Onigiri: Could not load tag tree: {exc}")
         return _tag_empty_row(tr("no_tags", "No tags yet"))
 
+    icon_exists_cache: dict[str, bool] = {}
+
     def render_nodes(nodes, head: str = "", depth: int = 0) -> list[str]:
         rendered = []
         for node in nodes:
@@ -273,6 +289,7 @@ def _render_tag_tree_html(deck_browser: DeckBrowser, query: str = "") -> str:
                     searching=bool(normalized),
                     icon_config=custom_icons.get(full_name, {}),
                     addon_package=addon_package,
+                    icon_exists_cache=icon_exists_cache,
                 )
             )
             rendered.extend(child_rows)
@@ -296,6 +313,7 @@ def _render_tag_row(
     searching: bool,
     icon_config: dict,
     addon_package: str,
+    icon_exists_cache: Optional[dict[str, bool]] = None,
 ) -> str:
     """Return one safe, keyboard-accessible tag row."""
     encoded_tag = quote(full_name, safe="")
@@ -324,7 +342,7 @@ def _render_tag_row(
     else:
         toggle = '<span class="onigiri-tag-toggle-placeholder" aria-hidden="true"></span>'
 
-    tag_icon = _render_tag_icon(icon_config, addon_package)
+    tag_icon = _render_tag_icon(icon_config, addon_package, exists_cache=icon_exists_cache)
 
     return f"""
         <tr class="onigiri-tag-row" data-tag="{safe_full_name}">
@@ -345,7 +363,11 @@ def _render_tag_row(
     """
 
 
-def _render_tag_icon(icon_config: dict, addon_package: str) -> str:
+def _render_tag_icon(
+    icon_config: dict,
+    addon_package: str,
+    exists_cache: Optional[dict[str, bool]] = None,
+) -> str:
     """Render a tag's selected icon, falling back to bundled Lucide Tags."""
     entry = icon_config if isinstance(icon_config, dict) else {}
     icon_value = str(entry.get("icon", "") or "")
@@ -384,7 +406,14 @@ def _render_tag_icon(icon_config: dict, addon_package: str) -> str:
         custom_path = os.path.join(
             addon_dir, "user_files", "custom_deck_icons", filename
         )
-        folder = "custom_deck_icons" if os.path.exists(custom_path) else "icons"
+        if exists_cache is not None:
+            has_custom = exists_cache.get(custom_path)
+            if has_custom is None:
+                has_custom = os.path.exists(custom_path)
+                exists_cache[custom_path] = has_custom
+        else:
+            has_custom = os.path.exists(custom_path)
+        folder = "custom_deck_icons" if has_custom else "icons"
         url = f"/_addons/{addon_package}/user_files/{folder}/{filename}"
     else:
         filename = "lucide-tags.svg"
@@ -464,6 +493,73 @@ def on_deck_collapse(deck_browser: DeckBrowser, deck_id: str) -> None:
 
     except Exception as e:
         print(f"Onigiri: Error in on_deck_collapse for deck_id '{deck_id}': {e}")
+        import traceback
+        traceback.print_exc()
+
+
+def _collect_descendant_folder_ids(tree_root, target_did: int):
+    """Return deck IDs of all descendant folders (nodes with children) under target_did."""
+    def find_node(nodes):
+        for node in nodes:
+            if int(node.deck_id) == target_did:
+                return node
+            children = getattr(node, "children", None) or ()
+            if children:
+                found = find_node(children)
+                if found is not None:
+                    return found
+        return None
+
+    target = find_node(getattr(tree_root, "children", None) or ())
+    if target is None:
+        return []
+
+    subfolder_ids = []
+
+    def collect(children):
+        for child in children:
+            grand_children = getattr(child, "children", None) or ()
+            if grand_children:
+                subfolder_ids.append(int(child.deck_id))
+                collect(grand_children)
+
+    collect(getattr(target, "children", None) or ())
+    return subfolder_ids
+
+
+def on_collapse_subfolders(deck_browser: DeckBrowser, deck_ids) -> None:
+    """Collapse all descendant folders inside one or more target decks."""
+    try:
+        if isinstance(deck_ids, (str, int)):
+            target_dids = [int(deck_ids)]
+        else:
+            target_dids = [int(did) for did in deck_ids]
+
+        if not target_dids:
+            return
+
+        tree_data = deck_browser.mw.col.sched.deck_due_tree()
+        seen = set()
+        subfolder_ids = []
+        for target_did in target_dids:
+            for sub_did in _collect_descendant_folder_ids(tree_data, target_did):
+                if sub_did not in seen:
+                    seen.add(sub_did)
+                    subfolder_ids.append(sub_did)
+
+        changed = False
+        for sub_did in subfolder_ids:
+            deck = mw.col.decks.get(DeckId(sub_did))
+            if deck and not deck.get("collapsed", False):
+                mw.col.decks.collapse(sub_did)
+                changed = True
+
+        if changed:
+            mw.col.decks.save()
+            refresh_deck_tree_state(deck_browser)
+
+    except Exception as e:
+        print(f"Onigiri: Error in on_collapse_subfolders for deck_ids '{deck_ids}': {e}")
         import traceback
         traceback.print_exc()
 

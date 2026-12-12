@@ -81,7 +81,17 @@
 
   let activeCleanup = null;
 
-  function mountRubberDock(dockEl) {
+  function mountRubberDock(dockEl, options) {
+    const itemSelector = options && options.itemSelector || ".onigiri-dock-item";
+    let itemCleanups = [];
+    function clearItemListeners() {
+      itemCleanups.forEach((dispose) => dispose());
+      itemCleanups = [];
+    }
+    function bindItem(item, type, handler) {
+      item.addEventListener(type, handler);
+      itemCleanups.push(() => item.removeEventListener(type, handler));
+    }
     const indicator = dockEl.querySelector(".onigiri-dock-indicator");
     const ink = dockEl.querySelector(".onigiri-dock-ink");
     const tip = dockEl.querySelector(".onigiri-dock-tip");
@@ -148,8 +158,9 @@
     }
 
     function rebuildItems() {
+      clearItemListeners();
       normalizeExternalItems();
-      items = Array.from(dockEl.querySelectorAll(".onigiri-dock-item"));
+      items = Array.from(dockEl.querySelectorAll(itemSelector)).filter((item) => itemSelector !== ".onigiri-segment" || item.getClientRects().length);
       ink.textContent = "";
       clones = [];
       popSprings.forEach((s) => s.destroy());
@@ -159,6 +170,10 @@
         const glyph = btn.querySelector(".onigiri-dock-glyph, svg, span");
         const clone = glyph ? glyph.cloneNode(true) : document.createElement("span");
         clone.classList.add("onigiri-dock-ink-icon");
+        if (itemSelector === ".onigiri-segment") {
+          clone.classList.remove("onigiri-segment-icon");
+          clone.classList.add("onigiri-compact-ink-icon");
+        }
         if (clone.style && clone.style.color) clone.style.color = "";
         ink.appendChild(clone);
         clones.push(clone);
@@ -170,25 +185,24 @@
         });
         popSprings.push(pop);
 
-        if (!btn.dataset.onigiriDockBound) {
-          btn.dataset.onigiriDockBound = "1";
-          btn.addEventListener("pointerenter", (e) => {
+        {
+          bindItem(btn, "pointerenter", (e) => {
             if (e.pointerType === "touch") return;
             window.clearTimeout(leaveTimer);
             selectItem(btn, !dockEl.classList.contains("has-selection"));
             showTip(btn);
           });
-          btn.addEventListener("focus", () => {
+          bindItem(btn, "focus", () => {
             if (btn.matches(":focus-visible")) {
               window.clearTimeout(leaveTimer);
               selectItem(btn, !dockEl.classList.contains("has-selection"));
               showTip(btn);
             }
           });
-          btn.addEventListener("blur", () => {
+          bindItem(btn, "blur", () => {
             if (tip) tip.classList.remove("visible");
           });
-          btn.addEventListener("click", () => {
+          bindItem(btn, "click", () => {
             const i = items.indexOf(btn);
             if (i >= 0 && popSprings[i]) {
               popSprings[i].axes[0].v -= 3.0;
@@ -203,16 +217,23 @@
     function measure(snap) {
       inkWidth = ink.clientWidth || dockEl.clientWidth;
       inkHeight = ink.clientHeight || dockEl.clientHeight;
-      items.forEach((btn, idx) => {
+      // Batch DOM geometry reads before writing clone positions to avoid layout thrashing.
+      const positions = items.map((btn, idx) => {
         const glyph = btn.querySelector("svg, .onigiri-dock-glyph, span");
         const clone = clones[idx];
-        if (!glyph || !clone) return;
+        if (!glyph || !clone) return null;
         const gw = glyph.clientWidth || 17;
         const gh = glyph.clientHeight || 17;
-        const left = btn.offsetLeft + (btn.offsetWidth - gw) / 2;
-        const top = btn.offsetTop + (btn.offsetHeight - gh) / 2;
-        clone.style.left = px(left);
-        clone.style.top = px(top);
+        return {
+          clone,
+          left: btn.offsetLeft + (btn.offsetWidth - gw) / 2,
+          top: btn.offsetTop + (btn.offsetHeight - gh) / 2,
+        };
+      });
+      positions.forEach((pos) => {
+        if (!pos) return;
+        pos.clone.style.left = px(pos.left);
+        pos.clone.style.top = px(pos.top);
       });
       if (activeItem && items.includes(activeItem)) {
         selectItem(activeItem, Boolean(snap));
@@ -265,19 +286,17 @@
       activeItem = null;
     }
 
-    dockEl.addEventListener("pointerleave", () => {
+    const onPointerLeave = () => {
       if (tip) tip.classList.remove("visible");
       leaveTimer = window.setTimeout(clearSelection, 50);
-    });
-
-    dockEl.addEventListener("pointerdown", (event) => {
+    };
+    const onPointerDown = (event) => {
       suppressClickUntil = 0;
-      const item = event.target && event.target.closest ? event.target.closest(".onigiri-dock-item") : null;
+      const item = event.target && event.target.closest ? event.target.closest(itemSelector) : null;
       if (event.button !== 0 || !item || !items.includes(item)) return;
       drag = { pointer: event.pointerId, start: event.clientX, moved: false, item };
-    });
-
-    dockEl.addEventListener("pointermove", (event) => {
+    };
+    const onPointerMove = (event) => {
       if (!drag || drag.pointer !== event.pointerId) return;
       if (!drag.moved && Math.abs(event.clientX - drag.start) < 8) return;
       if (!drag.moved) {
@@ -302,7 +321,7 @@
       const lead = [1100, 56];
       const trail = [320, 26];
       animator.move([left, left + 2 * half], forward ? [trail, lead] : [lead, trail], false);
-    });
+    };
 
     function release(event) {
       if (!drag || drag.pointer !== event.pointerId) return;
@@ -317,14 +336,19 @@
       drag = null;
     }
 
-    dockEl.addEventListener("pointerup", release);
-    dockEl.addEventListener("pointercancel", release);
-    dockEl.addEventListener("click", (event) => {
+    const onClickCapture = (event) => {
       if (event.isTrusted && event.detail > 0 && performance.now() < suppressClickUntil) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
-    }, true);
+    };
+
+    dockEl.addEventListener("pointerleave", onPointerLeave);
+    dockEl.addEventListener("pointerdown", onPointerDown);
+    dockEl.addEventListener("pointermove", onPointerMove);
+    dockEl.addEventListener("pointerup", release);
+    dockEl.addEventListener("pointercancel", release);
+    dockEl.addEventListener("click", onClickCapture, true);
 
     const resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => measure(true))
@@ -341,11 +365,47 @@
 
     return () => {
       window.clearTimeout(leaveTimer);
+      drag = null;
+      dockEl.removeEventListener("pointerleave", onPointerLeave);
+      dockEl.removeEventListener("pointerdown", onPointerDown);
+      dockEl.removeEventListener("pointermove", onPointerMove);
+      dockEl.removeEventListener("pointerup", release);
+      dockEl.removeEventListener("pointercancel", release);
+      dockEl.removeEventListener("click", onClickCapture, true);
+      clearItemListeners();
       animator.destroy();
       popSprings.forEach((s) => s.destroy());
       if (resizeObserver) resizeObserver.disconnect();
       if (extObserver) extObserver.disconnect();
     };
+  }
+
+  const compactCleanups = new Set();
+
+  function mountCompactActions(menu) {
+    if (!menu) return () => {};
+    if (menu.__onigiriCompactCleanup) return menu.__onigiriCompactCleanup;
+    const indicator = document.createElement("span");
+    indicator.className = "onigiri-dock-indicator";
+    indicator.setAttribute("aria-hidden", "true");
+    const ink = document.createElement("span");
+    ink.className = "onigiri-dock-ink";
+    ink.setAttribute("aria-hidden", "true");
+    menu.prepend(indicator, ink);
+    const dispose = mountRubberDock(menu, { itemSelector: ".onigiri-segment" });
+    const cleanup = () => {
+      if (menu.__onigiriCompactCleanup !== cleanup) return;
+      delete menu.__onigiriCompactCleanup;
+      compactCleanups.delete(cleanup);
+      dispose();
+      indicator.remove();
+      ink.remove();
+      menu.classList.remove("has-selection");
+      menu.querySelectorAll(".onigiri-segment-icon").forEach((icon) => icon.style.removeProperty("transform"));
+    };
+    menu.__onigiriCompactCleanup = cleanup;
+    compactCleanups.add(cleanup);
+    return cleanup;
   }
 
   function notificationIconSrc(data) {
@@ -440,6 +500,8 @@
     const dockEl = headerEl.querySelector(".onigiri-rubber-dock");
     if (!shell || !surface || !bar || !notice || !noticeInner) return () => {};
 
+    const minimal = headerEl.getAttribute("data-notification-style") === "minimal";
+    notice.classList.toggle("is-compact", minimal);
     const cleanupDock = dockEl ? mountRubberDock(dockEl) : () => {};
 
     let barW = bar.offsetWidth || 260;
@@ -463,7 +525,7 @@
       surface.style.borderRadius = px(radius);
       shell.style.setProperty("--island-height", px(h));
 
-      const room = Math.max(0, h - barH);
+      const room = minimal ? h : Math.max(0, h - barH);
       if (notice.classList.contains("has-message")) {
         notice.style.setProperty("--notice-room", px(room));
       }
@@ -484,6 +546,10 @@
       noticeInner.textContent = "";
       notice.classList.remove("has-message", "is-retracting");
       shell.classList.remove("island-notice");
+      if (minimal) {
+        hovered = false;
+        notice.classList.add("is-compact");
+      }
       notice.style.removeProperty("--notice-room");
       notice.style.removeProperty("--notice-visibility");
       noticeH = 0;
@@ -496,14 +562,14 @@
       const showing = hasEntries && !retracting;
 
       if (showing) {
-        const maxW = Math.max(barW, Math.min(370, (window.innerWidth || 800) - 24));
-        shell.style.setProperty("--island-notice-width", px(maxW));
+        const targetW = minimal ? barW : Math.max(barW, Math.min(370, (window.innerWidth || 800) - 24));
+        shell.style.setProperty("--island-notice-width", px(targetW));
+        if (minimal) shell.style.setProperty("--island-bar-height", px(barH));
         notice.classList.add("has-message");
         notice.classList.remove("is-retracting");
         shell.classList.add("island-notice");
         noticeH = notice.offsetHeight || 0;
-        const targetW = Math.max(barW, maxW);
-        const targetH = barH + noticeH;
+        const targetH = minimal ? (hovered ? Math.max(barH, noticeH) : barH) : barH + noticeH;
         islandSpring.move([targetW, targetH], [[380, 24], [300, 22]], Boolean(snap));
       } else if (retracting) {
         notice.classList.add("is-retracting");
@@ -516,6 +582,7 @@
     function scheduleTimer(entry) {
       window.clearTimeout(entry.timer);
       if (hovered) return;
+      entry.expiresAt = performance.now() + entry.duration;
       entry.timer = window.setTimeout(() => dismissEntry(entry), entry.duration);
     }
 
@@ -526,7 +593,7 @@
       activeEntries.splice(idx, 1);
 
       if (activeEntries.length === 0) {
-        if (!prefersReducedMotion() && shell.classList.contains("island-notice")) {
+        if (!minimal && !prefersReducedMotion() && shell.classList.contains("island-notice")) {
           retracting = true;
           retractStartH = Math.max(1, notice.offsetHeight || noticeH);
           measureAndMove(false);
@@ -538,6 +605,11 @@
       }
 
       entry.el.remove();
+      if (minimal && !hovered) {
+        const next = activeEntries[0];
+        next.el.hidden = false;
+        scheduleTimer(next);
+      }
       measureAndMove(false);
     }
 
@@ -551,22 +623,24 @@
         ? clamp(configured, 1000, 30000)
         : clamp(Number(data.duration) || 5200, 1000, 30000);
 
-      // Keep at most 3 concurrent notices inside the island drawer.
-      while (activeEntries.length >= 3) {
+      // The expanding drawer shows up to three concurrent notices.
+      if (!minimal && activeEntries.length >= 3) {
         const oldest = activeEntries.shift();
         window.clearTimeout(oldest.timer);
         oldest.el.remove();
       }
 
       const itemEl = buildIslandNoticeElement(data);
-      const entry = { el: itemEl, duration, timer: null };
+      const queued = minimal && activeEntries.length > 0;
+      itemEl.hidden = queued && !hovered;
+      const entry = { el: itemEl, duration, timer: null, expiresAt: 0 };
       itemEl.addEventListener("click", (e) => {
         e.stopPropagation();
         dismissEntry(entry);
       });
       activeEntries.push(entry);
       noticeInner.appendChild(itemEl);
-      scheduleTimer(entry);
+      if (!queued) scheduleTimer(entry);
       measureAndMove(false);
     }
 
@@ -577,15 +651,34 @@
       measureAndMove(true);
     }
 
-    notice.addEventListener("mouseenter", () => {
+    const onNoticeEnter = () => {
+      if (hovered || !activeEntries.length) return;
       hovered = true;
       activeEntries.forEach((entry) => window.clearTimeout(entry.timer));
-    });
-
-    notice.addEventListener("mouseleave", () => {
+      if (minimal) {
+        const current = activeEntries[0];
+        current.duration = Math.max(0, current.expiresAt - performance.now());
+        activeEntries.forEach((entry) => { entry.el.hidden = false; });
+        notice.classList.remove("is-compact");
+        measureAndMove(false);
+      }
+    };
+    const onNoticeLeave = () => {
+      if (!hovered) return;
       hovered = false;
-      activeEntries.forEach((entry) => scheduleTimer(entry));
-    });
+      if (minimal) {
+        notice.classList.add("is-compact");
+        noticeInner.scrollTop = 0;
+        activeEntries.forEach((entry, index) => { entry.el.hidden = index > 0; });
+        const current = activeEntries[0];
+        if (current) scheduleTimer(current);
+        measureAndMove(false);
+      } else {
+        activeEntries.forEach((entry) => scheduleTimer(entry));
+      }
+    };
+    notice.addEventListener("mouseenter", onNoticeEnter);
+    notice.addEventListener("mouseleave", onNoticeLeave);
 
     const resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
@@ -614,6 +707,8 @@
     return () => {
       activeEntries.forEach((entry) => window.clearTimeout(entry.timer));
       activeEntries = [];
+      notice.removeEventListener("mouseenter", onNoticeEnter);
+      notice.removeEventListener("mouseleave", onNoticeLeave);
       islandSpring.destroy();
       cleanupDock();
       if (resizeObserver) resizeObserver.disconnect();
@@ -622,6 +717,44 @@
         delete window.OnigiriReviewerIsland;
       }
     };
+  }
+
+  function syncMicroOverview() {
+    const center = document.querySelector && document.querySelector(".overview-center-container.micro-overview");
+    if (!center) return;
+    const header = center.querySelector("#onigiri-reviewer-header");
+    // Reparenting the card blurs its active control, including Study's autofocus.
+    // Restore it after the move; keep inputs and other actions in control of Enter.
+    const focused = document.activeElement;
+    function restoreFocus() {
+      const wasBlank = !focused || focused === document.body || focused === document.documentElement;
+      const target = wasBlank ? center.querySelector("#study[autofocus]") : focused;
+      if (target && target.isConnected && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    }
+    let group = center.querySelector(".onigiri-micro-island-group");
+    const joined = Boolean(header && header.classList.contains("is-island"));
+    center.classList.toggle("has-micro-island", joined);
+    if (!joined) {
+      if (group) {
+        group.replaceWith(...Array.from(group.childNodes));
+        restoreFocus();
+      }
+      return;
+    }
+    if (!group) {
+      const card = center.querySelector(".overview-container");
+      const title = center.querySelector(".overview-title");
+      if (!card) return;
+      group = document.createElement("div");
+      group.className = "onigiri-micro-island-group";
+      header.before(group);
+      group.appendChild(header);
+      if (title) group.appendChild(title);
+      group.appendChild(card);
+      restoreFocus();
+    }
   }
 
   function mount(root) {
@@ -687,6 +820,7 @@
       }
     }
 
+    syncMicroOverview();
     mount(headerRoot);
     if (typeof window.onigiriRefreshReviewerHeaderOffset === "function") {
       window.onigiriRefreshReviewerHeaderOffset();
@@ -695,12 +829,29 @@
 
   window.OnigiriReviewerDock = {
     mount,
+    mountCompactActions,
+    syncMicroOverview,
     replaceHeader
   };
 
-  if (document.readyState !== "loading") {
-    window.setTimeout(() => mount(), 0);
-  } else {
-    document.addEventListener("DOMContentLoaded", () => window.setTimeout(() => mount(), 0), { once: true });
+  function scheduleMount() {
+    window.setTimeout(() => {
+      syncMicroOverview();
+      if (!activeCleanup) mount();
+      document.querySelectorAll(".onigiri-overview-segments").forEach(mountCompactActions);
+    }, 0);
   }
+
+  if (document.readyState !== "loading") {
+    scheduleMount();
+  } else {
+    document.addEventListener("DOMContentLoaded", scheduleMount, { once: true });
+  }
+  window.addEventListener("pagehide", () => {
+    compactCleanups.forEach((cleanup) => cleanup());
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
+    }
+  }, { once: true });
 })();

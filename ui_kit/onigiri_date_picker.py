@@ -364,7 +364,21 @@ class OnigiriDateDialog:
             loop.quit()
 
         popup.finished.connect(finish)
-        popup.show_at_top()
-        loop.exec()
-        popup.deleteLater()
+        popup.destroyed.connect(loop.quit)
+        try:
+            root.destroyed.connect(loop.quit)
+        except Exception:
+            pass
+        try:
+            popup.show_at_top()
+            loop.exec()
+        finally:
+            try:
+                root.destroyed.disconnect(loop.quit)
+            except Exception:
+                pass
+            try:
+                popup.deleteLater()
+            except Exception:
+                pass
         return result["date"], result["ok"]

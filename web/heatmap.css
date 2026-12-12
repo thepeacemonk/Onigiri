@@ -35,6 +35,19 @@
     padding: var(--onigiri-widget-pad);
 }
 
+:is(.onigiri-widget-container, .osw-preview-heatmap-wrap):has(> #onigiri-heatmap-container) {
+    container: onigiri-heatmap-slot / inline-size;
+}
+
+/* The compact card follows its content. Wider cards fill the assigned rows. */
+@container onigiri-heatmap-slot (max-width: 500px) {
+    :is(.onigiri-widget-container, .osw-preview-heatmap-wrap) > #onigiri-heatmap-container:has(> .year-view) {
+        flex: 0 1 auto;
+        height: auto;
+        max-height: 100%;
+    }
+}
+
 /* --- Header Styles (Fixed Height & Single Line) --- */
 .onigiri-heatmap-header {
     display: flex;
@@ -142,35 +155,6 @@
 @container onigiri-heatmap (max-width: 480px) {
     .streak-counter {
         display: none !important;
-    }
-}
-
-@container onigiri-heatmap (max-width: 420px) {
-    .year-view .heatmap-cells {
-        gap: 1px;
-    }
-    .onigiri-heatmap-header {
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .onigiri-heatmap-header .header-left {
-        flex: 1 0 100%;
-    }
-
-    .onigiri-heatmap-header .header-right {
-        flex: 1 0 100%;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        row-gap: 6px;
-    }
-
-    .heatmap-filters {
-        flex: 1 1 auto;
-    }
-
-    .heatmap-filters .filter-btn {
-        flex: 1 1 auto;
     }
 }
 
@@ -367,6 +351,10 @@
     pointer-events: none;
 }
 
+.nav-btn svg.heatmap-nav-chevron {
+    fill: none;
+}
+
 .heatmap-nav .nav-title {
     font-family: inherit;
     font-size: 12px;
@@ -449,6 +437,54 @@
     font-weight: 600;
 }
 
+.heatmap-control-icon,
+.nav-btn svg.heatmap-control-icon {
+    display: none;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+
+@container onigiri-heatmap (max-width: 460px) {
+    .onigiri-heatmap-header {
+        gap: 6px;
+        margin-bottom: 9px;
+    }
+
+    .onigiri-heatmap-header .header-right {
+        flex: 0 1 auto;
+        gap: 4px;
+    }
+
+    .heatmap-filters .filter-btn,
+    .heatmap-nav .nav-btn.year-select-btn {
+        width: 22px !important;
+        padding: 0 !important;
+    }
+
+    .heatmap-control-icon,
+    .nav-btn svg.heatmap-control-icon {
+        display: block;
+    }
+
+    .heatmap-control-label,
+    .year-select-label {
+        display: none;
+    }
+
+    .heatmap-grid.year-view {
+        margin-block: 0 auto;
+    }
+
+    .year-view .month-label > span {
+        font-size: min(1em, 10px);
+    }
+}
+
 /* --- Base Grid and Cells --- */
 
 /* `margin: auto` centres the calendar in the space the header leaves over, so
@@ -529,7 +565,6 @@
     width: 100%;
     height: 100%;
     position: relative;
-    overflow: hidden;
     /* Shape mask is published once per grid as --heatmap-shape-mask, so all
        day cells share a single image resource. */
     -webkit-mask-image: var(--heatmap-shape-mask, none);
@@ -540,6 +575,15 @@
     mask-repeat: no-repeat;
     -webkit-mask-position: 50% 50%;
     mask-position: 50% 50%;
+}
+
+/* The bundled square fills 80% of its SVG with a one-eighth corner radius. */
+.heatmap-native-square .heatmap-day-cell .day-shape {
+    width: 80%;
+    height: 80%;
+    border-radius: 12.5%;
+    -webkit-mask-image: none;
+    mask-image: none;
 }
 
 .heatmap-day-cell.browsable {
@@ -559,7 +603,7 @@
     transform: scale(0.92);
 }
 
-.heatmap-day-cell.browsable:focus-visible {
+.heatmap-day-cell.browsable:focus-visible:not([data-tooltip-active]) {
     outline: 2px solid var(--heatmap-color, currentColor);
     outline-offset: 2px;
 }
@@ -700,72 +744,79 @@
 }
 
 
-/* Tooltip - MUST hardcode the font to prevent user font settings from affecting it */
-.heatmap-day-cell::after {
-    content: attr(data-tooltip);
+.heatmap-native-square .heatmap-day-cell[data-tooltip-active] .day-shape {
+    outline: 1px solid var(--heatmap-color, currentColor);
+    outline-offset: 1px;
+}
+
+.heatmap-day-outline {
     position: absolute;
-    bottom: 120%;
-    left: 50%;
-    transform: translateX(-50%);
-    background-color: var(--onigiri-tooltip-bg, #333) !important;
-    color: var(--onigiri-tooltip-fg, #fff) !important;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    white-space: pre;
-    z-index: 10000;
-    opacity: 0;
-    visibility: hidden;
+    inset: 0;
     pointer-events: none;
-    transition: opacity 0.2s ease, visibility 0.2s ease;
-    box-shadow: none !important;
-    /* Prevent inheritance of unwanted styles */
-    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif !important;
-    font-weight: normal !important;
-    line-height: 1.4 !important;
-    text-align: center !important;
-    border: none !important;
 }
 
-.year-view .heatmap-cells .heatmap-day-cell:nth-child(-n + 56)::after {
-    left: 0;
-    transform: translateX(0);
+.heatmap-day-outline::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: white;
+    -webkit-mask: var(--heatmap-shape-mask, none) center / contain no-repeat;
+    mask: var(--heatmap-shape-mask, none) center / contain no-repeat;
 }
 
-.year-view .heatmap-cells .heatmap-day-cell:nth-child(n + 316)::after {
-    left: auto;
-    right: 0;
-    transform: translateX(0);
+.heatmap-day-outline feFlood {
+    flood-color: var(--heatmap-color, currentColor);
 }
 
-.heatmap-day-cell:hover::after,
-.heatmap-day-cell:focus-visible::after {
-    opacity: 1;
-    visibility: visible;
+/* Keep the fill and silhouette in register whenever the ring is visible. */
+.heatmap-day-cell[data-tooltip-active]:not(:active) .day-shape {
+    transform: none;
 }
 
-/* --- Today's Cell Styling --- */
-/* Glow animation for today's cell when hovering over container */
-@keyframes glow {
-
-    0%,
-    100% {
-        filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 4px currentColor);
-    }
-
-    50% {
-        filter: drop-shadow(0 0 6px currentColor) drop-shadow(0 0 12px currentColor);
-    }
+.heatmap-day-tooltip {
+    position: fixed;
+    z-index: 10000;
+    pointer-events: none;
+    max-width: calc(100vw - 16px);
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border: 1px solid var(--day-tip-border);
+    border-radius: 7px;
+    background: var(--day-tip-bg, #25262a);
+    color: #fff;
+    font: 400 12px/1.4 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-wrap: anywhere;
+    text-align: center;
 }
 
-#onigiri-heatmap-container:hover .heatmap-day-cell.today .day-shape,
-#onigiri-profile-heatmap-container:hover .heatmap-day-cell.today .day-shape {
-    animation: glow 3s ease-in-out;
+.heatmap-day-tooltip::after {
+    content: '';
+    position: absolute;
+    left: var(--day-tip-arrow);
+    width: 7px;
+    height: 7px;
+    box-sizing: border-box;
+    background: var(--day-tip-bg, #25262a);
+    transform: translateX(-50%) rotate(45deg);
 }
 
+.heatmap-day-tooltip[data-side="above"]::after {
+    bottom: -4px;
+    border-bottom-right-radius: 2px;
+    border-right: 1px solid var(--day-tip-border);
+    border-bottom: 1px solid var(--day-tip-border);
+}
+
+.heatmap-day-tooltip[data-side="below"]::after {
+    top: -4px;
+    border-top-left-radius: 2px;
+    border-top: 1px solid var(--day-tip-border);
+    border-left: 1px solid var(--day-tip-border);
+}
 
 /* --- Year View Specifics --- */
 .heatmap-grid.year-view {
+    --hm-year-gap: 2px;
     display: grid;
     grid-template-areas:
         "empty months"
@@ -775,14 +826,19 @@
     width: 100%;
 }
 
+@container onigiri-heatmap (max-width: 500px) {
+    .heatmap-grid.year-view {
+        --hm-year-gap: 1px;
+    }
+}
+
 .year-view[data-months-hidden="true"] {
     grid-template-areas: "weekdays cells";
 }
 
 .year-view[data-weekdays-hidden="true"] {
-    grid-template-areas: "empty months"
-        "empty cells";
-    grid-template-columns: 0 minmax(0, 1fr);
+    grid-template-areas: "months" "cells";
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .year-view[data-months-hidden="true"][data-weekdays-hidden="true"] {
@@ -794,6 +850,7 @@
     grid-area: months;
     display: grid;
     grid-template-columns: repeat(var(--hm-weeks, 53), minmax(0, 1fr));
+    column-gap: var(--hm-year-gap);
     font-size: 9px;
     line-height: 1;
     letter-spacing: 0.02em;
@@ -816,12 +873,18 @@
 .year-view .heatmap-weekdays {
     grid-area: weekdays;
     display: grid;
-    grid-template-rows: repeat(7, 1fr);
+    grid-template-rows: repeat(7, var(--hm-year-cell, 1fr));
+    row-gap: var(--hm-year-gap);
     align-items: center;
     justify-items: end;
     font-size: 9px;
     line-height: 1;
     color: var(--fg-subtle);
+}
+
+.year-view .heatmap-weekdays > div {
+    transform: var(--hm-weekday-transform, none);
+    transform-origin: right center;
 }
 
 .year-view[data-weekdays-hidden="true"] .heatmap-weekdays {
@@ -831,10 +894,10 @@
 .year-view .heatmap-cells {
     grid-area: cells;
     display: grid;
-    grid-template-rows: repeat(7, 1fr);
+    grid-template-rows: repeat(7, var(--hm-year-cell, 1fr));
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
-    gap: 2px;
+    gap: var(--hm-year-gap);
 }
 
 
@@ -1001,21 +1064,11 @@
 /* ══ Particles ═════════════════════════════════════════════
    Each original day symbol moves as one particle. Its existing mask and
    heatmap palette supply the shape and ink, without new global tokens. */
-/* The preference controls tooltip visibility even when reduced motion or
-   an offscreen grid temporarily pauses the spring animation. */
-[data-particles-animation="true"] .heatmap-day-cell::after {
-    content: none;
-    display: none;
-}
 .heatmap-grid.ptc .day-shape {
     pointer-events: none;
     transition: none;
 }
-/* Avoid running the separate filter glow and hover scaling alongside the
-   spring. These change the masked texture instead of just its position. */
-[data-particles-animation="true"] .heatmap-day-cell .day-shape {
-    animation: none !important;
-}
+/* The spring owns the symbols' transforms while particles are enabled. */
 [data-particles-animation="true"] .heatmap-day-cell.browsable:is(:hover, :focus-visible, :active) .day-shape {
     transform: none;
 }

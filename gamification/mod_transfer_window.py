@@ -2,8 +2,35 @@ import json
 from aqt import mw
 from aqt.webview import AnkiWebView
 from anki.decks import DeckId
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 from ..core.config import get_config
+
+
+class _TransferWebView(AnkiWebView):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._cleaned_up = False
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+    def _cleanup_window(self) -> None:
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if getattr(mw, "onigiri_transfer_window", None) is self:
+            mw.onigiri_transfer_window = None
+        try:
+            self.cleanup()
+        except Exception:
+            pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_window()
+        super().closeEvent(event)
 
 
 def show_transfer_window(source_dids_json: str) -> None:
@@ -341,8 +368,28 @@ def show_transfer_window(source_dids_json: str) -> None:
     </body>
     </html>
     """
+    # Close and clean up any previous transfer window before creating a new one
+    prev = getattr(mw, "onigiri_transfer_window", None)
+    if prev is not None:
+        mw.onigiri_transfer_window = None
+        try:
+            prev.close()
+        except Exception:
+            pass
+        if hasattr(prev, "_cleanup_window"):
+            prev._cleanup_window()
+        else:
+            try:
+                prev.cleanup()
+            except Exception:
+                pass
+            try:
+                prev.deleteLater()
+            except Exception:
+                pass
+
     # Create and show the AnkiWebView
-    web = AnkiWebView(title="AirDeck Control")
+    web = _TransferWebView(title="AirDeck Control")
     web.setWindowTitle("AirDeck Control")
     web.stdHtml(html_content)
     web.resize(600, 800)  # Set width to 800px, height to 600px

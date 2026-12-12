@@ -160,10 +160,12 @@ def _detail_item(label: str, value: int) -> str:
     )
 
 
-def render_deck_overview_stats(col: Any, surface: str = "overview") -> str:
+def render_deck_overview_stats(
+    col: Any, surface: str = "overview", *, stats: Optional[DeckOverviewStats] = None
+) -> str:
     """Render a minimal summary; return nothing if collection access fails."""
     try:
-        stats = collect_deck_overview_stats(col)
+        stats = collect_deck_overview_stats(col) if stats is None else stats
         if stats.total <= 0:
             return ""
 

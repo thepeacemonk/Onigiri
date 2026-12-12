@@ -1062,10 +1062,11 @@ def _hexagon_land_count():
         hex_conf = conf.get("hexagon_land", conf.get("hexagon_world", {}))
         if not hex_conf.get("enabled", False):
             return (False, 0)
-        payload = _hexagon_land().manager.payload()
-        if not payload.get("enabled", False):
+        hl = _hexagon_land()
+        if not hl.manager.is_enabled():
             return (False, 0)
-        return (True, int(payload.get("builtLands", 0) or 0))
+        state = hl.manager.load(copy_state=False)
+        return (True, len(state.tiles or {}))
     except Exception as exc:
         print(f"Onigiri: Error reading hexagon land count: {exc}")
         return (False, 0)
@@ -1146,8 +1147,12 @@ def _weekly_chart_svg(values, color):
 
 def _weekly_chart_html(color):
     try:
-        from ..study_tools import prep_station
-        values, labels = prep_station._weekly_review_counts()
+        from datetime import date, timedelta
+        series = _stats_widget_weekly_series()
+        values = [int(v or 0) for v in (series.get("studied") or [0] * 7)]
+        weekday_abbr = ("M", "T", "W", "T", "F", "S", "S")
+        today = date.today()
+        labels = [weekday_abbr[(today - timedelta(days=6 - i)).weekday()] for i in range(7)]
     except Exception as exc:
         print(f"Onigiri: Error reading weekly review counts: {exc}")
         return ""
@@ -1214,12 +1219,49 @@ def _profile_gamification_summary_html(panel_conf):
 
 
 def _profile_study_summary_html(sidebar_conf):
-    """Collection-backed details for the Profile Sidebar, in every theme."""
-    from .. import things_theme
+    """Collection-backed details for the Profile Sidebar, in every theme.
+
+    Avoids eagerly importing the 5,000-line Kome (`things_theme`) module when
+    Classic/Shima is active; reuses cached card-state counts, cached today
+    stats, and heatmap's session-cached streak instead of running redundant
+    full `revlog`/`cards` scans or a duplicate `deck_due_tree()`.
+    """
+    import sys
+
+    pkg_root = (__package__ or "").rsplit(".", 1)[0]
+    things_theme = sys.modules.get(f"{pkg_root}.things_theme") if pkg_root else None
+    cache = globals().get("_DASHBOARD_STATS_CACHE")
 
     sections = []
     if sidebar_conf.get("show_active_cards", True):
-        states = things_theme._card_state_counts()
+        if things_theme is not None and hasattr(things_theme, "_card_state_counts"):
+            states = things_theme._card_state_counts()
+        elif isinstance(cache, dict) and "card_state_counts" in cache:
+            states = cache["card_state_counts"]
+        else:
+            states = {"new": 0, "learning": 0, "relearning": 0, "young": 0, "mature": 0}
+            col = getattr(mw, "col", None)
+            if col is not None and getattr(col, "db", None) is not None:
+                try:
+                    row = col.db.first(
+                        "select "
+                        "coalesce(sum(case when type = 0 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 1 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 3 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 2 and coalesce(ivl, 0) < 21 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 2 and coalesce(ivl, 0) >= 21 then 1 else 0 end), 0) "
+                        "from cards where queue != -1"
+                    )
+                    if row:
+                        states["new"] = int(row[0] or 0)
+                        states["learning"] = int(row[1] or 0)
+                        states["relearning"] = int(row[2] or 0)
+                        states["young"] = int(row[3] or 0)
+                        states["mature"] = int(row[4] or 0)
+                except Exception:
+                    pass
+            if isinstance(cache, dict):
+                cache["card_state_counts"] = states
         total = sum(states.values())
         palette = config.get_config_readonly().get("things_theme", {}).get("active_cards_colors", {})
         defaults = config.DEFAULTS["things_theme"]["active_cards_colors"]
@@ -1264,11 +1306,24 @@ def _profile_study_summary_html(sidebar_conf):
         """)
     if sidebar_conf.get("show_today_stats", True) and mw.col:
         try:
-            cutoff = (mw.col.sched.day_cutoff - 86400) * 1000
-            reviews, seconds = mw.col.db.first(
-                "select count(), coalesce(sum(time), 0)/1000.0 from revlog where type IN (0,1,2,3) and id > ?", cutoff
-            ) or (0, 0)
-            streak = things_theme._standing()["streak"]
+            if isinstance(cache, dict) and "cards_today" in cache and "time_today_seconds" in cache:
+                reviews = int(cache["cards_today"] or 0)
+                seconds = float(cache["time_today_seconds"] or 0)
+            else:
+                cutoff = (mw.col.sched.day_cutoff - 86400) * 1000
+                reviews, seconds = mw.col.db.first(
+                    "select count(), coalesce(sum(time), 0)/1000.0 from revlog where type IN (0,1,2,3) and id > ?", cutoff
+                ) or (0, 0)
+            if things_theme is not None and hasattr(things_theme, "_standing"):
+                streak = things_theme._standing()["streak"]
+            else:
+                streak = 0
+                try:
+                    from . import heatmap as _heatmap
+                    hm_data = _heatmap.get_heatmap_data(config.get_config_readonly())
+                    streak = int((hm_data or {}).get("current_streak", 0) or 0)
+                except Exception:
+                    streak = 0
             minutes = int(seconds or 0) // 60
             duration = f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
             rows = ((tr("profile_sidebar_reviews", "Reviews"), f"{reviews:,}"),
@@ -1934,6 +1989,7 @@ def _stats_widget_weekly_series() -> dict:
         return empty
 
     series = {key: list(values) for key, values in empty.items()}
+    today_ret_totals = (0, 0)
     for day, count, seconds, correct, reviewed in rows:
         index = int(day)
         if not 0 <= index < 7:
@@ -1944,18 +2000,25 @@ def _stats_widget_weekly_series() -> dict:
         series["time"][index] = seconds / 60.0
         series["pace"][index] = (seconds / count) if count else 0.0
         series["retention"][index] = (correct / reviewed * 100.0) if reviewed else 0.0
+        if index == 6:
+            today_ret_totals = (int(reviewed or 0), int(correct or 0))
 
     _DASHBOARD_STATS_CACHE["weekly_series"] = series
+    _DASHBOARD_STATS_CACHE["today_retention_totals"] = today_ret_totals
     return series
 
 def _get_onigiri_retention_html(row_span: int = 1, col_span: int = 1) -> str:
-    # Query retention directly (fast index on id)
-    total_reviews, correct_reviews = mw.col.db.first(
-        "select count(*), sum(case when ease > 1 then 1 else 0 end) from revlog where type = 1 and id > ?",
-        (mw.col.sched.day_cutoff - 86400) * 1000
-    ) or (0, 0)
-    total_reviews = total_reviews or 0
-    correct_reviews = correct_reviews or 0
+    weekly = _stats_widget_weekly_series()
+    totals = _DASHBOARD_STATS_CACHE.get("today_retention_totals")
+    if totals is not None:
+        total_reviews, correct_reviews = totals
+    else:
+        total_reviews, correct_reviews = mw.col.db.first(
+            "select count(*), sum(case when ease > 1 then 1 else 0 end) from revlog where type = 1 and id > ?",
+            (mw.col.sched.day_cutoff - 86400) * 1000
+        ) or (0, 0)
+        total_reviews = total_reviews or 0
+        correct_reviews = correct_reviews or 0
     retention_percentage = (correct_reviews / total_reviews * 100) if total_reviews > 0 else 0
 
     if retention_percentage >= 90: stars = 5
@@ -1979,7 +2042,7 @@ def _get_onigiri_retention_html(row_span: int = 1, col_span: int = 1) -> str:
         f"{retention_percentage:.0f}%",
         unit="",
         extra_body=star_rating_html,
-        series=_stats_widget_weekly_series().get("retention"),
+        series=weekly.get("retention"),
         row_span=row_span,
         col_span=col_span,
     )
@@ -2333,9 +2396,11 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         # type IN (0,1,2,3) filters out manual operations (type 4 = manual rescheduling/resets)
         cards_today, time_today_seconds = self.mw.col.db.first("select count(), sum(time)/1000 from revlog where type IN (0,1,2,3) and id > ?", (self.mw.col.sched.day_cutoff - 86400) * 1000) or (0, 0)
         
-        # Update cache. The 7-day sparkline series rides the same TTL, so drop
-        # it here rather than letting it go stale forever.
+        # Update cache. The 7-day sparkline series and profile card-state counts
+        # ride the same TTL, so drop them here rather than letting them go stale.
         _DASHBOARD_STATS_CACHE.pop("weekly_series", None)
+        _DASHBOARD_STATS_CACHE.pop("today_retention_totals", None)
+        _DASHBOARD_STATS_CACHE.pop("card_state_counts", None)
         _DASHBOARD_STATS_CACHE["cards_today"] = cards_today
         _DASHBOARD_STATS_CACHE["time_today_seconds"] = time_today_seconds
         _DASHBOARD_LAST_UPDATE = now
@@ -2393,7 +2458,7 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         for widget_id, widget_config in onigiri_layout.items():
             if widget_id in TOOL_IDS and not tool_visible(widget_id, conf):
                 continue
-            if widget_id in widget_generators or _is_deck_stats_widget_id(widget_id):
+            if widget_id in widget_generators or widget_id == "oneko" or _is_deck_stats_widget_id(widget_id):
                 if not isinstance(widget_config, dict):
                     print(f"Onigiri: ignored invalid {widget_id} widget layout")
                     continue
@@ -2532,6 +2597,15 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
                             grid_style=style,
                         ),
                     )
+                elif widget_id == "oneko":
+                    from ..gamification.oneko import runtime, widget
+
+                    widget_html = render_widget_safely(
+                        widget_id,
+                        lambda: widget.render_widget(
+                            runtime.preferences(conf), style, dark=config.effective_night_mode(conf)
+                        ),
+                    )
                 elif _is_deck_stats_widget_id(widget_id):
                     # row_span drives the compact fallback body inside the widget.
                     widget_html = render_widget_safely(
@@ -2553,7 +2627,7 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
                 # Onigimon and Hexagon Land are self-contained visual scenes.
                 # Their root surface participates in the grid directly, so an
                 # empty generic card cannot add a second border or title.
-                if widget_id in ("onigimon", "hexagon_land"):
+                if widget_id in ("onigimon", "hexagon_land", "oneko"):
                     onigiri_grid_html += widget_html
                 else:
                     onigiri_grid_html += (
@@ -3006,11 +3080,11 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
             cursor: pointer;
             overflow: hidden;
             font-family: inherit;
-            /* background + border-radius/width fall back here, then get
-               overridden !important by the Widget Color & Effect settings */
+            /* Keep the late renderer rule on the same radius token as the
+               shared stylesheet and the Widget Color & Effect settings. */
             background-color: var(--canvas-inset, #f2f2f2);
             border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
-            border-radius: 15px;
+            border-radius: var(--prepw-box-radius, var(--onigiri-widget-border-radius, 20px));
         }}
         .prep-widget-empty {{
             flex: 1;
@@ -3044,6 +3118,9 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
             border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
         }}
         .prep-card-band {{
+            position: relative;
+            isolation: isolate;
+            overflow: hidden;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
@@ -3051,6 +3128,15 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
             padding: 6px 7px;
             min-height: 40%;
             color: #ffffff;
+        }}
+        .prep-card-photo {{
+            position: absolute;
+            inset: 0;
+            z-index: -1;
+            pointer-events: none;
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
         }}
         .prep-card-band-top {{
             display: flex;

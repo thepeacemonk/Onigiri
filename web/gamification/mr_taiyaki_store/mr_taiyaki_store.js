@@ -51,6 +51,10 @@
     if (document.body) observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
     media?.addEventListener?.('change', syncTheme);
+    window.addEventListener('pagehide', () => {
+      observer.disconnect();
+      media?.removeEventListener?.('change', syncTheme);
+    }, { once: true });
   }
   function toast(notice) { if (!notice.message) return; const node = $('.toast'); node.textContent = notice.message; node.className = `toast is-visible ${notice.kind || ''}`; clearTimeout(toastTimer); toastTimer = setTimeout(() => node.className = 'toast', 3600); }
   function celebrateCoins(amount) {

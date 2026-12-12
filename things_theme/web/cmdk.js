@@ -152,7 +152,7 @@
   function onInput() {
     clearTimeout(debounceTimer);
     var q = input.value;
-    debounceTimer = setTimeout(function () { runSearch(q); }, 60);
+    debounceTimer = setTimeout(function () { runSearch(q); }, 180);
   }
   function runSearch(q) {
     seq += 1;

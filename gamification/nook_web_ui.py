@@ -216,26 +216,49 @@ class _NookWebDialog(QDialog):
         super().__init__(parent)
         self.page = page
         self._refresh_on_close = False
+        self._cleaned_up = False
         self.setWindowTitle(tr("restaurant_level", "Nook Level") if page == "nook" else tr("mr_taiyaki_store", "Mr. Taiyaki Store"))
         self.resize(1100, 760)
         self.setMinimumSize(720, 540)
         self.web = AnkiWebView(self)
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._cleanup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.web)
         self._render()
 
-    def closeEvent(self, event) -> None:
-        """Apply global theme changes only after the store is out of the way."""
+    def _cleanup(self, *_args) -> None:
+        global _nook_dialog, _store_dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _nook_dialog is self:
+            _nook_dialog = None
+        if _store_dialog is self:
+            _store_dialog = None
         should_refresh = self._refresh_on_close
         self._refresh_on_close = False
-        super().closeEvent(event)
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
         if should_refresh:
             schedule_ui_refresh()
         if self.page == "store" and _nook_dialog is not None:
             # Return to an up-to-date collection and scene after equipping.
             _nook_dialog._push()
+
+    def closeEvent(self, event) -> None:
+        """Apply global theme changes only after the store is out of the way."""
+        super().closeEvent(event)
+        self._cleanup()
 
     def _render(self) -> None:
         root = os.path.dirname(os.path.dirname(__file__))
@@ -295,6 +318,8 @@ class _NookWebDialog(QDialog):
         return nook_payload() if self.page == "nook" else store_payload()
 
     def _push(self, notice: Dict[str, Any] | None = None) -> None:
+        if self._cleaned_up:
+            return
         payload = json.dumps(self._payload(), ensure_ascii=False).replace("</", "<\\/")
         notice_js = json.dumps(notice or {}, ensure_ascii=False)
         try:
@@ -340,6 +365,12 @@ class _NookWebDialog(QDialog):
     def _redeem(self, code: str) -> None:
         """Redeem in Anki's task manager; the WebView never performs network I/O."""
         self._push({"kind": "pending", "message": tr("verifying", "Verifying…")})
+        profile = getattr(getattr(mw, "pm", None), "name", "default")
+        try:
+            request_id = redeem_net.request_id_for_code(code)
+        except Exception:
+            self._push({"kind": "error", "message": tr("redeem_failed", "Could not redeem this code.")})
+            return
 
         def request():
             # Keep this payload consistent with the other redemption screens.
@@ -348,9 +379,9 @@ class _NookWebDialog(QDialog):
             return redeem_net.post_redeem(SHOP_API_URL, {
                 "code": code,
                 "client": "onigiri",
-                "profile": getattr(mw.pm, "name", "default"),
+                "profile": profile,
                 "context": "taiyaki",
-                "request_id": redeem_net.request_id_for_code(code),
+                "request_id": request_id,
             })
 
         def done(future):
@@ -391,7 +422,10 @@ _store_dialog = None
 def open_nook_level_dialog() -> None:
     global _nook_dialog
     if _nook_dialog is not None:
-        _nook_dialog.close()
+        try:
+            _nook_dialog.close()
+        except RuntimeError:
+            _nook_dialog = None
     _nook_dialog = _NookWebDialog("nook", mw)
     _nook_dialog.show()
 
@@ -399,6 +433,9 @@ def open_nook_level_dialog() -> None:
 def open_taiyaki_store_dialog() -> None:
     global _store_dialog
     if _store_dialog is not None:
-        _store_dialog.close()
+        try:
+            _store_dialog.close()
+        except RuntimeError:
+            _store_dialog = None
     _store_dialog = _NookWebDialog("store", mw)
     _store_dialog.show()

@@ -29,9 +29,14 @@ RECIPE_RUSH_CACHE_TTL = 600      # a ticket we got is reused for 10 minutes
 RECIPE_RUSH_FAIL_RETRY = 1800    # after a failure, wait 30 minutes before asking again
 
 
-def _difficulty_multiplier(value: Any) -> int:
+def _difficulty_multiplier(value: Any, custom: Any = 5) -> int:
     """Return the Nook progression multiplier for legacy and current values."""
     normalized = str(value or "").strip().lower()
+    if normalized in {"mythical", "mythical chef"}:
+        try:
+            return max(5, int(custom))
+        except (TypeError, ValueError, OverflowError):
+            return 5
     if normalized in {"legend", "chef", "executive chef"}:
         return 4
     if normalized in {"experient", "cook", "sous chef"}:
@@ -442,6 +447,7 @@ class NookLevelManager:
         """Invalidate the daily progress cache to force fresh data retrieval."""
         self._last_daily_sync_time = 0
         self._cached_daily_count = -1
+        self._daily_target_cache = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -861,6 +867,27 @@ class NookLevelManager:
             "source": str(ticket.get("source") or "apps_script"),
         }
 
+    def _recipe_rush_context(self, today=None, restaurant_id=None):
+        """Identity of a request, including every input affecting its target."""
+        return (
+            id(getattr(mw, "col", None)),
+            getattr(getattr(mw, "pm", None), "name", ""),
+            today or self._get_anki_today_date(),
+            restaurant_id or self.get_current_theme_id(),
+            self._get_difficulty_multiplier(),
+            self._rush_order_index(today),
+        )
+
+    def _rush_order_index(self, today=None) -> int:
+        today = today or self._get_anki_today_date()
+        data = getattr(self._gamification_manager, "restaurant_data", None)
+        state = getattr(data, "daily_special", None)
+        if state is None:
+            state = self._get_gamification_state().get("daily_special", {})
+        if not isinstance(state, dict) or state.get("last_updated") != today:
+            return 0
+        return max(0, int(state.get("order_index", 0) or 0))
+
     def _fetch_recipe_rush_ticket(
         self, today: str, restaurant_id: str, blocking: bool = False
     ) -> Optional[Dict[str, Any]]:
@@ -873,9 +900,8 @@ class NookLevelManager:
         whatever is cached is returned straight away.
         """
         cache = self._recipe_rush_ticket_cache
-        cache_matches = (
-            cache.get("date") == today and cache.get("restaurant_id") == restaurant_id
-        )
+        context = self._recipe_rush_context(today, restaurant_id)
+        cache_matches = cache.get("context") == context
         if cache_matches:
             age = time.time() - float(cache.get("checked_at", 0) or 0)
             # Hold on to a failure longer than a success so an unreachable
@@ -891,6 +917,8 @@ class NookLevelManager:
         ticket = self._ticket_from_response(
             self._request_recipe_rush(self._recipe_rush_payload(today, restaurant_id))
         )
+        if self._recipe_rush_context() != context:
+            return None
         self._store_recipe_rush_ticket(today, restaurant_id, ticket)
         return ticket
 
@@ -901,7 +929,11 @@ class NookLevelManager:
             "action": "recipeRushToday",
             "anki_day": today,
             "restaurant_id": restaurant_id,
-            "difficulty": restaurant_conf.get("difficulty", "Apprendice"),
+            # Request the unscaled recipe. The client applies its selected
+            # multiplier exactly once, including custom values unknown to the server.
+            "difficulty": "Apprendice",
+            "nook_difficulty": restaurant_conf.get("difficulty", "Apprendice"),
+            "order_index": self._rush_order_index(today),
             "restaurants": self._recipe_rush_restaurants_payload(),
         }
 
@@ -934,12 +966,22 @@ class NookLevelManager:
             )
             return None
         self._last_recipe_rush_error = ""
-        return self._normalize_recipe_rush_ticket(data)
+        ticket = self._normalize_recipe_rush_ticket(data)
+        if ticket:
+            multiplier = self._get_difficulty_multiplier()
+            ticket["ingredients"] = [dict(item, cards=int(item["cards"]) * multiplier)
+                                     for item in ticket.get("ingredients", [])]
+            ticket["prep_cards"] = int(ticket.get("prep_cards", 1)) * multiplier
+            ticket["target"] = sum(item["cards"] for item in ticket["ingredients"]) + ticket["prep_cards"]
+            ticket["target_cards"] = ticket["target"]
+            ticket["xp_reward"] = int(ticket.get("xp_reward", 0) or 0) * multiplier
+        return ticket
 
     def _store_recipe_rush_ticket(
         self, today: str, restaurant_id: str, ticket: Optional[Dict[str, Any]]
     ) -> None:
         self._recipe_rush_ticket_cache = {
+            "context": self._recipe_rush_context(today, restaurant_id),
             "date": today,
             "restaurant_id": restaurant_id,
             "checked_at": time.time(),
@@ -953,6 +995,8 @@ class NookLevelManager:
 
         try:
             payload = self._recipe_rush_payload(today, restaurant_id)
+            context = self._recipe_rush_context(today, restaurant_id)
+            collection = mw.col
         except Exception as exc:
             print(f"Onigiri: could not build Nook Rush request: {exc}")
             return
@@ -964,6 +1008,10 @@ class NookLevelManager:
 
         def done(future: Any) -> None:
             self._recipe_rush_fetch_inflight = False
+            # A worker can finish after profile close, midnight, a new Nook,
+            # or a difficulty edit. Never write its old ticket into new state.
+            if mw.col is not collection or self._recipe_rush_context() != context:
+                return
             try:
                 data = future.result()
             except Exception as exc:
@@ -994,6 +1042,8 @@ class NookLevelManager:
             daily_special_conf = conf["achievements"].get("daily_special", {})
         if not daily_special_conf.get("enabled", False):
             return
+        if daily_special.get("last_updated") == today and daily_special.get("completed"):
+            return
         daily_special["enabled"] = True
 
         new_target = int(ticket.get("target", 0) or 0)
@@ -1004,6 +1054,8 @@ class NookLevelManager:
             daily_special.get("last_updated") == today
             and daily_special.get("source") not in (None, "", "fallback")
             and daily_special.get("recipe_id") == ticket.get("recipe_id")
+            and daily_special.get("target") == new_target
+            and daily_special.get("progression_multiplier") == self._get_difficulty_multiplier()
         )
         if already_current:
             return
@@ -1074,6 +1126,9 @@ class NookLevelManager:
 
     def _apply_recipe_rush_missed_penalty(self, daily_special: Dict[str, Any]) -> List[Dict[str, Any]]:
         missed_day = daily_special.get("last_updated")
+        # An automatically queued extra order must not undo today's delivery.
+        if int(daily_special.get("order_index", 0) or 0) > 0:
+            return []
         if not missed_day or daily_special.get("completed") or daily_special.get("penalty_applied_for") == missed_day:
             return []
 
@@ -1081,18 +1136,18 @@ class NookLevelManager:
             target = int(daily_special.get("target", 0) or 0)
         except (TypeError, ValueError):
             target = 0
-        if self._was_day_completed_in_db(str(missed_day), target):
+        if self._was_day_completed_in_db(str(missed_day), target + max(0, int(daily_special.get("review_offset", 0) or 0))):
             daily_special["completed"] = True
             daily_special["penalty_applied_for"] = missed_day
             return []
 
         conf, restaurant_conf = self._config_bundle()
         difficulty = restaurant_conf.get("difficulty", "Apprendice")
-        multiplier = _difficulty_multiplier(difficulty)
+        multiplier = _difficulty_multiplier(difficulty, restaurant_conf.get("custom_difficulty_multiplier", 5))
         if multiplier == 2:
             level_loss = 1
             coins_lost = 25
-        elif multiplier == 4:
+        elif multiplier >= 4:
             level_loss = 2
             coins_lost = 75
         else:
@@ -1140,15 +1195,21 @@ class NookLevelManager:
         last_updated = daily_special.get("last_updated")
         
         target = daily_special.get("target", 100)
+        multiplier = self._get_difficulty_multiplier()
+        difficulty_changed = daily_special.get("progression_multiplier") != multiplier
         
         needs_reset = False
         
         if last_updated != today:
+            self.invalidate_daily_cache()
             penalty_notifications = self._apply_recipe_rush_missed_penalty(daily_special)
             if penalty_notifications:
                 self._dispatch_notifications(penalty_notifications)
 
             daily_special["current_progress"] = 0
+            daily_special["order_index"] = 0
+            daily_special["review_offset"] = 0
+            daily_special["daily_review_count"] = 0
             daily_special["last_updated"] = today
             daily_special["last_notified_milestone"] = 0
             daily_special["last_notified_percent"] = 0
@@ -1156,6 +1217,11 @@ class NookLevelManager:
             daily_special["status"] = "collect"
             daily_special.pop("penalty_applied_for", None)
             needs_reset = True
+
+        # Difficulty edits affect unfinished orders. A delivered order must
+        # remain delivered, including when a background response arrives late.
+        if not needs_reset and daily_special.get("completed"):
+            return False
             
         # Recalculate if reset happened OR if target is the default 100 OR legacy state has no recipe ticket
         # OR the equipped Nook/shop changed since today's ticket was generated.
@@ -1165,10 +1231,21 @@ class NookLevelManager:
             or daily_special.get("mode") != "recipe_rush"
             or daily_special.get("restaurant_id") != self.get_current_theme_id()
             or daily_special.get("source") == "fallback"
+            or difficulty_changed
         ):
             # Non-blocking: returns the cached ticket and asks the Apps Script
             # in the background when the cache is stale.
             recipe_data = self._get_daily_special_data()
+            if not recipe_data and difficulty_changed and not needs_reset:
+                # A custom difficulty must take effect even while offline.
+                previous = max(1, int(daily_special.get("progression_multiplier", 1) or 1))
+                recipe_data = dict(daily_special)
+                recipe_data["ingredients"] = [dict(item, cards=max(1, int(item.get("cards", 1)) * multiplier // previous))
+                                               for item in daily_special.get("ingredients", [])]
+                recipe_data["prep_cards"] = max(1, int(daily_special.get("prep_cards", 1)) * multiplier // previous)
+                recipe_data["target"] = (sum(item["cards"] for item in recipe_data["ingredients"]) + recipe_data["prep_cards"]
+                                         if recipe_data["ingredients"] else max(1, int(target) * multiplier // previous))
+                recipe_data["xp_reward"] = int(daily_special.get("xp_reward", 0) or 0) * multiplier // previous
             new_target = int(recipe_data.get("target", 0) or 0) if recipe_data else 0
             
             if not new_target:
@@ -1177,11 +1254,13 @@ class NookLevelManager:
                     # generic target/name instead of duplicating the Apps
                     # Script's recipe content here. The background fetch
                     # replaces it as soon as a real ticket arrives.
-                    random.seed(today)
-                    new_target = random.randint(50, 150)
+                    new_target = random.Random(f"{today}:{daily_special.get('order_index', 0)}").randint(50, 150) * multiplier
                 else:
                     # Already running on a fallback ticket for today - leave it
                     # alone rather than rewriting the same state on every card.
+                    # Keep retrying a changed difficulty after a failed fetch;
+                    # the request cache bounds retries without accepting stale
+                    # difficulty as the identity of the existing ticket.
                     return needs_reset
 
             if new_target:
@@ -1199,6 +1278,8 @@ class NookLevelManager:
     ) -> None:
         """Write a (possibly fallback) Nook Rush ticket into daily_special in-place."""
         daily_special["target"] = new_target
+        daily_special["target_cards"] = new_target
+        daily_special["progression_multiplier"] = self._get_difficulty_multiplier()
         daily_special["mode"] = "recipe_rush"
         daily_special["recipe_id"] = (recipe_data or {}).get("recipe_id") or f"{self.get_current_theme_id()}_{today}"
         daily_special["name"] = (recipe_data or {}).get("name") or tr("recipe_rush_title", "Nook Rush")
@@ -1243,6 +1324,14 @@ class NookLevelManager:
         daily_special = dict(daily_special_state) if isinstance(daily_special_state, dict) else {}
 
         recipe_data = self._get_daily_special_data(blocking=True)
+        return self._finish_force_resync_recipe_rush(today, daily_special, recipe_data)
+
+    def _finish_force_resync_recipe_rush(
+        self,
+        today: str,
+        daily_special: Dict[str, Any],
+        recipe_data: Optional[Dict[str, Any]],
+    ) -> Tuple[bool, str]:
         new_target = int(recipe_data.get("target", 0) or 0) if recipe_data else 0
         if not new_target:
             reason = self._last_recipe_rush_error or "Unknown error."
@@ -1258,6 +1347,71 @@ class NookLevelManager:
         self.invalidate_daily_cache()
 
         return True, daily_special.get("rush_name") or daily_special.get("name") or tr("recipe_rush_title", "Nook Rush")
+
+    def force_resync_recipe_rush_async(self, on_done: Any = None) -> bool:
+        """Non-blocking version of force_resync_recipe_rush() for UI callers."""
+        if self._recipe_rush_fetch_inflight:
+            return False
+
+        self._recipe_rush_ticket_cache = {}
+        today = self._get_anki_today_date()
+        restaurant_id = self.get_current_theme_id()
+        try:
+            payload = self._recipe_rush_payload(today, restaurant_id)
+            context = self._recipe_rush_context(today, restaurant_id)
+            collection = mw.col
+        except Exception as exc:
+            if callable(on_done):
+                on_done(
+                    False,
+                    tr(
+                        "recipe_rush_sync_failed",
+                        "Could not get a Rush from the Apps Script for the equipped Nook: {reason}",
+                    ).format(reason=str(exc)),
+                )
+            return False
+
+        request = self._request_recipe_rush
+
+        def work() -> Dict[str, Any]:
+            return request(payload)
+
+        def done(future: Any) -> None:
+            self._recipe_rush_fetch_inflight = False
+            if mw.col is not collection or self._recipe_rush_context() != context:
+                return
+            try:
+                data = future.result()
+            except Exception as exc:
+                data = {"__error__": str(exc)}
+            ticket = self._ticket_from_response(data)
+            self._store_recipe_rush_ticket(today, restaurant_id, ticket)
+            state = self._get_gamification_state()
+            daily_special_state = state.get("daily_special", {})
+            daily_special = (
+                dict(daily_special_state) if isinstance(daily_special_state, dict) else {}
+            )
+            success, message = self._finish_force_resync_recipe_rush(
+                today, daily_special, ticket
+            )
+            if callable(on_done):
+                on_done(success, message)
+
+        self._recipe_rush_fetch_inflight = True
+        try:
+            mw.taskman.run_in_background(work, done)
+            return True
+        except Exception as exc:
+            self._recipe_rush_fetch_inflight = False
+            if callable(on_done):
+                on_done(
+                    False,
+                    tr(
+                        "recipe_rush_sync_failed",
+                        "Could not get a Rush from the Apps Script for the equipped Nook: {reason}",
+                    ).format(reason=str(exc)),
+                )
+            return False
 
     def _sync_daily_progress_with_db(self, daily_special: Dict[str, Any]) -> bool:
         """Syncs the daily special progress with the actual review count from the database."""
@@ -1298,24 +1452,27 @@ class NookLevelManager:
                 return False
 
         current_progress = daily_special.get("current_progress", 0)
-        
+        offset = max(0, int(daily_special.get("review_offset", 0) or 0))
+        accounted = max(0, int(daily_special.get("daily_review_count", offset + current_progress) or 0))
+        order_progress = max(0, today_reviews - offset)
         updated = False
-        if current_progress != today_reviews:
+        if current_progress != order_progress or accounted != today_reviews:
             # Grant XP for synced reviews
-            if today_reviews > current_progress:
-                diff = today_reviews - current_progress
+            if today_reviews > accounted:
+                diff = today_reviews - accounted
                 xp_to_award = diff * XP_PER_REVIEW
                 # Use reason='sync' to allow _add_xp to suppress notifications
                 notifications = self._add_xp(xp_to_award, reason="sync", review_count=diff)
                 self._dispatch_notifications(notifications)
 
-            daily_special["current_progress"] = max(0, today_reviews)
+            daily_special["current_progress"] = order_progress
+            daily_special["daily_review_count"] = today_reviews
             self._update_recipe_rush_stage(daily_special)
             
             # Silently update notified percent to avoid stale notifications
             target = daily_special.get("target", 100)
             if target > 0:
-                percent = (today_reviews / target) * 100
+                percent = (order_progress / target) * 100
                 current_notified = daily_special.get("last_notified_percent", 0)
                 for m in [25, 50, 75]:
                     if percent >= m and m > current_notified:
@@ -1325,10 +1482,11 @@ class NookLevelManager:
             
         # Check for completion after sync (Always check if target met)
         target = daily_special.get("target", 100)
-        if today_reviews >= target:
+        if order_progress >= target:
+            previous_order = daily_special.get("order_index", 0)
             notifications = self._handle_daily_special_completion(daily_special)
             self._dispatch_notifications(notifications)
-            if notifications:
+            if notifications or daily_special.get("order_index", 0) != previous_order:
                 updated = True
                 
         return updated
@@ -1339,10 +1497,10 @@ class NookLevelManager:
         """
         today = self._get_anki_today_date()
         restaurant_id = self.get_current_theme_id()
+        context = self._recipe_rush_context(today, restaurant_id)
         
         # Check cache explicitly ensuring restaurant_id matches to support profile switching
-        if (self._daily_target_cache.get('date') == today and 
-            self._daily_target_cache.get('restaurant_id') == restaurant_id):
+        if self._daily_target_cache.get('context') == context:
             return self._daily_target_cache.get('target')
 
         special_data = self._get_daily_special_data()
@@ -1353,7 +1511,8 @@ class NookLevelManager:
             self._daily_target_cache = {
                 'date': today,
                 'target': target,
-                'restaurant_id': restaurant_id
+                'restaurant_id': restaurant_id,
+                'context': context,
             }
             return target
             
@@ -1405,7 +1564,7 @@ class NookLevelManager:
         # that at the manager boundary so the displayed price and charged price
         # cannot drift apart between clients.
         difficulty = conf.get("restaurant_level", {}).get("difficulty", "Apprendice")
-        multiplier = _difficulty_multiplier(difficulty)
+        multiplier = _difficulty_multiplier(difficulty, conf.get("restaurant_level", {}).get("custom_difficulty_multiplier", 5))
         restaurants = get_localized_restaurants()
         evolutions = get_localized_evolutions()
         for item_id in set(owned + [current]):
@@ -1478,7 +1637,7 @@ class NookLevelManager:
 
         conf = config.get_config_readonly()
         difficulty = conf.get("restaurant_level", {}).get("difficulty", "Apprendice")
-        multiplier = _difficulty_multiplier(difficulty)
+        multiplier = _difficulty_multiplier(difficulty, conf.get("restaurant_level", {}).get("custom_difficulty_multiplier", 5))
         price = int(item["price"]) * multiplier
         if coins < price:
             return False, "Not enough Taiyaki Coins."
@@ -1548,6 +1707,8 @@ class NookLevelManager:
         xp_map = {1: 1, 2: 3, 3: 5, 4: 10}
         xp = xp_map.get(ease, 5)
         self._xp_history.append(xp)
+        if len(self._xp_history) > 100:
+            del self._xp_history[:-100]
         notifications = self.add_review_xp(xp, count=1)
         self._dispatch_notifications(notifications)
         # The reviewer chip is refreshed by patcher.on_reviewer_did_answer_card,
@@ -1628,8 +1789,8 @@ class NookLevelManager:
                 webviews.append(web)
 
         # Serialize data
-        payload = json.dumps(notifications, ensure_ascii=False)
         if notifications and state == "review":
+            payload = json.dumps(notifications, ensure_ascii=False)
             reviewer_web = reviewer and getattr(reviewer, "web", None)
             if reviewer_web:
                 notification_script = (
@@ -1644,6 +1805,14 @@ class NookLevelManager:
                     reviewer_web.eval(notification_script)
                 except Exception:
                     pass
+
+        # During review, deckBrowser/overview webviews are hidden and will
+        # re-render when navigated back to; skip evaluating DOM updates on them.
+        if state == "review":
+            return
+
+        if not webviews:
+            return
         
         # Get latest progress data
         progress = self.get_progress_payload()
@@ -1758,11 +1927,14 @@ class NookLevelManager:
             
             # Use Anki's day calculation for consistency with _check_and_reset_daily_special
             today = self._get_anki_today_date()
-            special_id = f"recipe_rush_{today}"
+            order_index = max(0, int(daily_special.get("order_index", 0) or 0))
+            special_id = f"recipe_rush_{today}" + (f"_{order_index + 1}" if order_index else "")
             
             # Check if already completed to prevent double-awarding
             existing = next((s for s in gamification.daily_specials if s.id == special_id and s.completed), None)
             if existing:
+                daily_special["completed"] = True
+                self._advance_recipe_rush_order(daily_special)
                 return []
 
             self._update_recipe_rush_stage(daily_special)
@@ -1856,6 +2028,7 @@ class NookLevelManager:
                 }
             })
             
+            self._advance_recipe_rush_order(daily_special)
             return notifications
             
         except Exception as e:
@@ -1866,6 +2039,30 @@ class NookLevelManager:
                 'description': tr('nook_daily_special_error').format(error=e),
                 'type': 'error'
             }]
+
+    def _advance_recipe_rush_order(self, daily_special: Dict[str, Any]) -> bool:
+        """Open a fresh order after delivery; only subsequent reviews count."""
+        if not self._restaurant_conf_readonly().get("multiple_orders_per_day", False):
+            return False
+        if not daily_special.get("completed"):
+            return False
+        today = self._get_anki_today_date()
+        if daily_special.get("last_updated") != today:
+            return False
+        offset = max(0, int(daily_special.get("review_offset", 0) or 0))
+        consumed = max(int(daily_special.get("target", 0) or 0),
+                       int(daily_special.get("current_progress", 0) or 0))
+        index = max(0, int(daily_special.get("order_index", 0) or 0)) + 1
+        daily_special.update(order_index=index, review_offset=offset + consumed,
+                             daily_review_count=offset + consumed, current_progress=0,
+                             completed=False, last_notified_milestone=0, last_notified_percent=0)
+        multiplier = self._get_difficulty_multiplier()
+        target = random.Random(f"{today}:{index}").randint(50, 150) * multiplier
+        self._apply_recipe_rush_ticket_data(daily_special, None, target, today)
+        self._update_gamification_daily_special(daily_special)
+        self._recipe_rush_ticket_cache = {}
+        self._get_daily_special_data()  # Schedules the next recipe; never blocks a review.
+        return True
 
     def _get_daily_special_data(self, blocking: bool = False) -> Optional[Dict[str, Any]]:
         """
@@ -1887,7 +2084,8 @@ class NookLevelManager:
             # We don't generate security token anymore
             pass
             
-        self._gamification_manager.update_restaurant_data(updates, immediate=immediate)
+        save = immediate or not getattr(self, "_defer_gamification_save", False)
+        self._gamification_manager.update_restaurant_data(updates, immediate=immediate, save=save)
 
     def _update_gamification_daily_special(self, daily_special: Dict[str, Any]) -> None:
         """Update daily special state via manager."""
@@ -1899,6 +2097,10 @@ class NookLevelManager:
             "difficulty",
             "target",
             "target_cards",
+            "progression_multiplier",
+            "order_index",
+            "review_offset",
+            "daily_review_count",
             "current_progress",
             "ingredients",
             "prep_cards",
@@ -1937,25 +2139,33 @@ class NookLevelManager:
             print("Onigiri: Nook Level disabled in config, not awarding XP.")
             return []
 
-        # Read current state from gamification.json (source of truth for XP/level)
-        self.get_progress()
-        game_state = self._get_gamification_state()
-        previous_total = max(0, int(game_state.get("total_xp", restaurant_conf.get("total_xp", 0))))
+        # Read current state directly from the in-memory restaurant dataclass
+        # without calling asdict() multiple times per card answer; fall back
+        # to _get_gamification_state() for mock managers in unit tests.
+        rd = getattr(self._gamification_manager, "restaurant_data", None)
+        if rd is not None:
+            previous_total = max(0, int(getattr(rd, "total_xp", restaurant_conf.get("total_xp", 0)) or 0))
+            current_coins = int(getattr(rd, "taiyaki_coins", 0) or 0)
+            _daily_special_cached = getattr(rd, "daily_special", None) or {}
+        else:
+            game_state = self._get_gamification_state()
+            previous_total = max(0, int(game_state.get("total_xp", restaurant_conf.get("total_xp", 0))))
+            current_coins = int(game_state.get("taiyaki_coins") or 0)
+            _daily_special_cached = game_state.get("daily_special", {})
         # Coins follow a real XP boundary crossing. A stale stored level or
         # a change of difficulty is never an undo.
         previous_level, _, _ = self._collapse_xp(previous_total)
         new_total = max(0, previous_total + amount)
 
         level, xp_into_level, xp_to_next = self._collapse_xp(new_total)
-        
+
         # Store previous values for notification checks
         previous_xp_into_level = xp_into_level - amount
         if previous_level < level:
             previous_xp_into_level = self._xp_for_next(previous_level)
-        
+
         # Check for level up notification
         notifications = []
-        current_coins = self._get_coins_from_json() # Get current coins from JSON
         new_coins = current_coins
         
         if level > previous_level:
@@ -2011,19 +2221,26 @@ class NookLevelManager:
         coins_changed = new_coins != current_coins
         if coins_changed:
             update_data["taiyaki_coins"] = new_coins
-            
-        self._update_gamification_data(update_data, immediate=coins_changed)
-        # print(f"Onigiri: XP awarded. New Total: {new_total}, Level: {level}")
-        
+
         # Handle daily special progress and notifications
         # Get settings from config
         daily_special_conf = conf.get("daily_special", {})
         if not daily_special_conf and "achievements" in conf:
             daily_special_conf = conf["achievements"].get("daily_special", {})
-            
-        if daily_special_conf.get("enabled", False):
-            # Get state from gamification.json
-            daily_special_state = game_state.get("daily_special", {})
+
+        daily_special_enabled = bool(daily_special_conf.get("enabled", False))
+        # Defer saving until the daily_special update below so a normal card
+        # answer writes gamification.json once instead of twice.
+        defer_save = daily_special_enabled and not coins_changed
+        self._defer_gamification_save = defer_save
+        try:
+            self._update_gamification_data(update_data, immediate=coins_changed)
+        finally:
+            self._defer_gamification_save = False
+        # print(f"Onigiri: XP awarded. New Total: {new_total}, Level: {level}")
+
+        if daily_special_enabled:
+            daily_special_state = _daily_special_cached
             
             # Construct Nook Rush object while preserving ticket metadata.
             daily_special = dict(daily_special_state) if isinstance(daily_special_state, dict) else {}
@@ -2043,24 +2260,21 @@ class NookLevelManager:
             if reason == "daily_special":
                 pass  # We'll add the notification in _handle_daily_special_completion
             elif reason == "review":
-                # For regular reviews, update progress
                 current = daily_special.get("current_progress", 0)
-                new_progress = current + review_count
+                offset = max(0, int(daily_special.get("review_offset", 0) or 0))
+                accounted = max(0, int(daily_special.get("daily_review_count", offset + current) or 0))
+                accounted = max(0, accounted + review_count)
+                new_progress = max(0, accounted - offset)
+                daily_special["daily_review_count"] = accounted
+                self._cached_daily_count = accounted
+                daily_special["current_progress"] = new_progress
                 target = daily_special.get("target", 100)
-                
-                # Check for daily special completion
-                # Ensure we only complete if we are making forward progress (review_count > 0)
-                # This prevents Undo (-1) from triggering completion if we were already above target
                 if new_progress >= target and review_count > 0:
-                    # Daily special completed - handle it
-                    special_notifications = self._handle_daily_special_completion(daily_special)
-                    notifications.extend(special_notifications)
-                
-                # Update progress
-                daily_special["current_progress"] = max(0, new_progress)
+                    notifications.extend(self._handle_daily_special_completion(daily_special))
+                    new_progress = daily_special["current_progress"]
+                    target = daily_special["target"]
                 self._update_recipe_rush_stage(daily_special)
 
-                
                 # Check for progress milestones (25%, 50%, 75%)
                 progress_percent = (new_progress / target) * 100 if target > 0 else 0
                 last_notified = daily_special.get("last_notified_percent", 0)
@@ -2094,7 +2308,7 @@ class NookLevelManager:
     
     def _get_difficulty_multiplier(self) -> int:
         diff = self._restaurant_conf_readonly().get("difficulty", "Apprendice")
-        return _difficulty_multiplier(diff)
+        return _difficulty_multiplier(diff, self._restaurant_conf_readonly().get("custom_difficulty_multiplier", 5))
 
     def _ensure_progression_curve(self, game_state: Dict[str, Any]) -> Dict[str, Any]:
         """Preserve earned levels when an upgrade changes the XP multiplier.
@@ -2114,7 +2328,7 @@ class NookLevelManager:
         previous = game_state.get("xp_multiplier")
         total = max(0, int(game_state.get("total_xp") or 0))
         level = max(0, int(game_state.get("level") or 0))
-        if previous not in (1, 2, 4):
+        if not isinstance(previous, int) or isinstance(previous, bool) or previous < 1:
             previous = multiplier
             for candidate in (multiplier, 1, 2, 4):
                 if 50 * candidate * level * level <= total < 50 * candidate * (level + 1) ** 2:
@@ -2144,26 +2358,20 @@ class NookLevelManager:
         return 50 * (2 * level + 1) * self._get_difficulty_multiplier()
 
     def _collapse_xp(self, total_xp: int) -> Tuple[int, int, int]:
-        """Calculate level and XP progress based on total XP.
+        """Calculate level and XP progress based on total XP in O(1) time.
         
-        Args:
-            total_xp: Total XP earned by the user
-            
-        Returns:
-            Tuple of (current_level, xp_into_level, xp_to_next_level)
+        sum_{k=0}^{L-1} 50 * (2k + 1) * multiplier == 50 * multiplier * L^2.
         """
-        level = 0
-        xp_needed = 0
-        # The multiplier is constant for the whole walk; reading it per level
-        # made this loop cost one config lookup per level the user has.
+        import math
+
         multiplier = self._get_difficulty_multiplier()
-        
-        while True:
-            xp_for_next = 50 * (2 * level + 1) * multiplier
-            if total_xp < xp_needed + xp_for_next:
-                return level, total_xp - xp_needed, xp_for_next
-            xp_needed += xp_for_next
-            level += 1
+        if total_xp <= 0 or multiplier <= 0:
+            return 0, max(0, total_xp), 50 * max(1, multiplier)
+        step = 50 * multiplier
+        level = math.isqrt(total_xp // step)
+        xp_needed = step * level * level
+        xp_for_next = step * (2 * level + 1)
+        return level, total_xp - xp_needed, xp_for_next
 
     def _restaurant_conf_readonly(self) -> Dict[str, Any]:
         """Nook Level settings for read-only callers, with defaults filled in.
@@ -2467,6 +2675,7 @@ manager = NookLevelManager()
 
 def _on_profile_did_open(*args: Any) -> None:
     manager._xp_history.clear()
+    manager._recipe_rush_ticket_cache.clear()
     manager.invalidate_daily_cache()
 
 

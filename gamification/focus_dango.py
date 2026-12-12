@@ -214,48 +214,41 @@ def check_and_block_navigation(method_name):
 
     return True
 
+_NAVIGATION_KEYS = {
+    Qt.Key.Key_D: 'onDeckBrowser',  # 'd' key
+    Qt.Key.Key_B: 'onBrowse',       # 'b' key
+    Qt.Key.Key_A: 'onAddCard',      # 'a' key
+    Qt.Key.Key_T: 'onStats',        # 't' key
+    Qt.Key.Key_O: 'onOverview',     # 'o' key
+    Qt.Key.Key_E: 'onEditCurrent',  # 'e' key
+    Qt.Key.Key_I: 'onCardInfo',     # 'i' key
+}
+_COMMAND_MODIFIERS = (
+    Qt.KeyboardModifier.ControlModifier
+    | Qt.KeyboardModifier.MetaModifier
+    | Qt.KeyboardModifier.AltModifier
+)
+
+
 class KeyEventFilter(QtCore.QObject):
     """Event filter for navigation shortcuts while Focus Dango is active."""
     
     def eventFilter(self, obj, event):
         """Filter keyboard events."""
         if event.type() == QEvent.Type.KeyPress:
+            if getattr(mw, 'state', None) != "review":
+                return False
             key = event.key()
-            modifiers = event.modifiers()
-
-            if (
-                not is_focus_dango_enabled()
-                or not hasattr(mw, 'state')
-                or mw.state != "review"
-            ):
+            method_name = _NAVIGATION_KEYS.get(key)
+            if method_name is None:
+                return False
+            if not is_focus_dango_enabled():
                 return False
 
-            navigation_keys = {
-                Qt.Key.Key_D: 'onDeckBrowser',  # 'd' key
-                Qt.Key.Key_B: 'onBrowse',       # 'b' key
-                Qt.Key.Key_A: 'onAddCard',      # 'a' key
-                Qt.Key.Key_T: 'onStats',        # 't' key
-                Qt.Key.Key_O: 'onOverview',     # 'o' key
-                Qt.Key.Key_E: 'onEditCurrent',  # 'e' key
-                Qt.Key.Key_I: 'onCardInfo',     # 'i' key
-            }
+            has_command_modifier = bool(event.modifiers() & _COMMAND_MODIFIERS)
+            should_block_key = has_command_modifier or is_self_sabotage_enabled()
 
-            command_modifiers = (
-                Qt.KeyboardModifier.ControlModifier
-                | Qt.KeyboardModifier.MetaModifier
-                | Qt.KeyboardModifier.AltModifier
-            )
-            has_command_modifier = bool(modifiers & command_modifiers)
-
-            strict_mode = is_self_sabotage_enabled()
-            should_block_key = (
-                strict_mode
-                or has_command_modifier
-            )
-
-            if should_block_key and key in navigation_keys:
-                method_name = navigation_keys[key]
-
+            if should_block_key:
                 command = f"shortcut_{method_name}"
                 if check_and_block_navigation(command):
                     event.accept()
@@ -562,6 +555,12 @@ def show_dango_dialog(command=None, on_confirm=None):
     def on_dialog_finished(_result):
         global _dialog_is_showing
         _dialog_is_showing = False
+        if getattr(mw, "_focus_dango_dialog", None) is dialog:
+            mw._focus_dango_dialog = None
+        try:
+            dialog.deleteLater()
+        except Exception:
+            pass
 
     dialog.finished.connect(on_dialog_finished)
     layout.addLayout(button_row)

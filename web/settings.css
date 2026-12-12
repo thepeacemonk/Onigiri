@@ -4766,6 +4766,7 @@ html body button.osw-gal-import:active { background: var(--osw-accent); }
   padding: 14px 20px 18px;
   border-top: 1px solid var(--osw-hairline);
 }
+.osw-fontpick-modal .osw-settings-picker-footer { flex-wrap: wrap; }
 .osw-settings-picker-btn {
   height: 34px;
   padding: 0 16px;
@@ -8945,6 +8946,23 @@ html body .osw-preview-bbar-btn-other {
   gap: 7px;
 }
 
+.osw-preview-rdock-island.is-minimal-notice.island-notice .osw-preview-rdock-bar {
+  visibility: hidden;
+}
+
+.osw-preview-rdock-island.is-minimal-notice .osw-preview-rdock-notice {
+  top: 0;
+  width: 100%;
+}
+
+.osw-preview-rdock-island.is-minimal-notice .osw-preview-rdock-notice-inner {
+  box-sizing: border-box;
+  height: var(--island-bar-height, 34px);
+  justify-content: center;
+  border: 0;
+  padding: 2px 10px;
+}
+
 .osw-preview-rdock-notice-row {
   display: flex;
   align-items: center;
@@ -9042,6 +9060,13 @@ html body .osw-preview-bbar-btn-other {
   align-items: center;
   width: 100%;
   max-width: 350px;
+  min-width: 0;
+  box-sizing: border-box;
+  --fg: var(--ovstyle-text);
+  --fg-subtle: var(--ovstyle-subtle, var(--ovstyle-text));
+  --font-main: var(--ovstyle-font-main);
+  --font-size-main: var(--ovstyle-main-size, 14px);
+  --accent-color: var(--ovstyle-accent, #00a982);
   color: var(--ovstyle-text);
   font-family: var(--ovstyle-font-main, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   font-size: var(--ovstyle-main-size, 14px);
@@ -9057,6 +9082,9 @@ html body .osw-preview-bbar-btn-other {
   text-align: center;
 }
 .osw-preview-ovstyle-wrap.is-mini {
+  --ovstyle-action-gap: 8px;
+  --ovstyle-action-pad-block: 10px;
+  --ovstyle-action-pad-inline: 6px;
   width: min(280px, calc(100% - 32px));
   max-width: none;
 }
@@ -9113,12 +9141,15 @@ html body .osw-preview-bbar-btn-other {
   -webkit-backdrop-filter: blur(var(--ovstyle-box-blur));
 }
 .osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-box { padding: 16px 12px 8px; margin-bottom: 14px; }
+.osw-preview-ovstyle-wrap.is-pro .osw-preview-ovstyle-box.is-no-profile { padding-top: 15px; }
+.osw-preview-ovstyle-box > .onigiri-deck-progress { margin-top: 5px; padding-top: 14px; }
 
 .osw-preview-ovstyle-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 9px 0;
+  gap: 12px;
   color: var(--ovstyle-text);
   font-family: var(--ovstyle-font-main, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   font-size: var(--ovstyle-main-size, 14px);
@@ -9126,14 +9157,18 @@ html body .osw-preview-bbar-btn-other {
 .osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-row { padding: 6px 0; font-size: 14px; }
 
 .osw-preview-ovstyle-row-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
   font-size: inherit;
   font-weight: inherit;
 }
 
 .osw-preview-ovstyle-bubble {
+  flex-shrink: 0;
   min-width: 30px;
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: 16px;
   font-size: inherit;
   font-weight: 500;
   text-align: center;
@@ -9157,14 +9192,14 @@ html body .osw-preview-ovstyle-button:active {
   box-sizing: border-box;
   -webkit-appearance: none;
   appearance: none;
-  min-height: 0;
+  min-height: 52px;
   padding: 16px 22px;
   font-family: var(--ovstyle-font-main, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   font-size: var(--ovstyle-main-size, 14px);
   font-weight: inherit;
   line-height: normal;
   text-align: center;
-  color: var(--ovstyle-text);
+  color: var(--ovstyle-study-btn-fg, var(--ovstyle-text));
   background: var(--ovstyle-study-btn-bg) !important;
   border: var(--ovstyle-study-btn-stroke) var(--ovstyle-study-btn-stroke-style) var(--ovstyle-study-btn-stroke-color) !important;
   border-radius: var(--ovstyle-study-btn-radius) !important;
@@ -9175,7 +9210,7 @@ html body .osw-preview-ovstyle-button:active {
   -webkit-backdrop-filter: blur(var(--ovstyle-study-btn-blur, 0px));
   transition: transform .2s ease, box-shadow .2s ease, filter .2s ease;
 }
-.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-button { min-height: 40px; padding: 8px 12px; font-size: 14px; }
+.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-button { min-height: 44px; padding: 8px 12px; font-size: 14px; }
 html body .osw-preview-ovstyle-button.is-animated:hover {
   transform: translateY(var(--ovstyle-study-btn-lift));
   box-shadow: var(--ovstyle-study-btn-hover-shadow, none) !important;
@@ -9193,12 +9228,11 @@ html body .osw-preview-ovstyle-button:active {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
   width: 100%;
   margin: 10px 0 2px;
-  color: var(--ovstyle-text);
-  font-size: calc(var(--ovstyle-main-size, 14px) * .78);
-  line-height: 1.4;
+  color: var(--ovstyle-subtle, var(--ovstyle-text));
+  font-size: calc(var(--ovstyle-main-size, 14px) * .88);
+  line-height: 1.45;
   text-align: center;
 }
 .osw-preview-ovstyle-learning-notice p { margin: 0; }
@@ -9219,17 +9253,22 @@ html body .osw-preview-ovstyle-learning-notice button {
 }
 
 .osw-preview-ovstyle-actions {
-  display: flex;
-  justify-content: center;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--ovstyle-action-gap, 10px);
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   margin-top: 10px;
 }
 .osw-preview-ovstyle-actions-stack {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  width: max-content;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   max-width: 100%;
   margin: 0 auto;
 }
@@ -9237,14 +9276,23 @@ html body .osw-preview-ovstyle-action-button,
 html body .osw-preview-ovstyle-action-button:hover,
 html body .osw-preview-ovstyle-action-button:focus,
 html body .osw-preview-ovstyle-action-button:active {
-  min-height: 0;
-  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: var(--ovstyle-action-pad-block, 12px) var(--ovstyle-action-pad-inline, 8px);
   border: 1px solid var(--ovstyle-box-border);
-  border-radius: 8px;
+  border-radius: var(--ovstyle-study-btn-radius, 999px);
   font-family: var(--ovstyle-font-main, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   font-size: var(--ovstyle-main-size, 14px);
   font-weight: 500;
-  line-height: normal;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
   cursor: default;
   box-shadow: none;
   filter: none;
@@ -9262,6 +9310,7 @@ html body .osw-preview-ovstyle-action-button.is-description {
   color: var(--ovstyle-description-btn-fg) !important;
 }
 .osw-preview-ovstyle-reveal-action {
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   box-sizing: border-box;
 }
@@ -9269,10 +9318,6 @@ html body .osw-preview-ovstyle-action-button.is-description {
   width: 100%;
   box-sizing: border-box;
 }
-.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-actions { gap: 8px; margin-top: 8px; }
-.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-actions-stack { width: 100%; }
-.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-action-button { padding: 5px 9px; font-size: 12px; }
-.osw-preview-ovstyle-wrap.is-mini .osw-preview-ovstyle-learning-notice { font-size: 11px; }
 
 /* Mini uses the same top-aligned placement as the real Overviewer; Pro stays
    vertically centered by the shared stage-centering rule. */
@@ -9881,6 +9926,45 @@ html body .osw-preview-ovstyle-action-button.is-description {
 
 .osw-assets-import-icon { width: 14px; height: 14px; }
 .osw-assets-import-icon svg { width: 14px; height: 14px; display: block; }
+
+.osw-font-gallery-head {
+  justify-content: flex-end;
+}
+
+.osw-font-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.osw-font-gallery-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-height: 104px;
+  padding: 14px;
+  border: 1px solid var(--osw-hairline);
+  border-radius: 12px;
+  background: var(--osw-inset);
+}
+
+.osw-font-gallery-sample {
+  color: var(--osw-fg);
+  font-size: 26px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.osw-font-gallery-name {
+  color: var(--osw-fg-faint);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 
 .osw-assets-grid {
   display: grid;
@@ -11153,8 +11237,7 @@ html body .osw-action-btn.is-neutral:hover {
 
 /* ── Games launcher (Gamification > Select Games) ──────────────────────── */
 
-/* Two columns, three rows; the Nook opens the grid across both. Cards are
-   links to a game's own page, so the whole tile is the hit target. */
+/* Two equal columns. Each tile links to its game page. */
 .osw-gamegrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -11185,10 +11268,6 @@ html body .osw-action-btn.is-neutral:hover {
 
 .osw-gamecard:active { transform: translateY(0); }
 
-/* The wide card keeps the same row height as the pairs beside it — spanning
-   two columns is about width, not about becoming a banner. */
-.osw-gamecard.is-wide { grid-column: 1 / -1; }
-
 .osw-gamecard-thumb {
   display: flex;
   align-items: center;
@@ -11205,6 +11284,25 @@ html body .osw-action-btn.is-neutral:hover {
    cropping them cuts the character in half. The box's own padding shrinks the
    sprite further so it doesn't bleed edge-to-edge inside the tile. */
 .osw-gamecard-thumb img { width: 100%; height: 100%; object-fit: contain; }
+
+.osw-section[data-section="oneko_companion"] .osw-segmented-wrap {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  box-sizing: border-box;
+  border-radius: var(--osw-radius-card);
+  background: var(--osw-surface);
+  margin: 0;
+  padding: 10px 18px;
+}
+
+.osw-section[data-section="oneko_companion"] .osw-segmented-title {
+  font-size: 13px;
+  font-weight: 400;
+  text-align: start;
+}
+
+.osw-section[data-section="oneko_companion"] .osw-segmented-control { margin: 0; }
 
 .osw-gamecard-body { flex: 1; min-width: 0; }
 
@@ -11259,7 +11357,6 @@ html body .osw-action-btn.is-neutral:hover {
    two words per line. */
 @media (max-width: 720px) {
   .osw-gamegrid { grid-template-columns: minmax(0, 1fr); }
-  .osw-gamecard.is-wide { grid-column: auto; }
 }
 
 /* ── Bento games ───────────────────────────────────────────────────────── */
@@ -12438,4 +12535,249 @@ html body .osw-organize-menu :is(
 
 .osw-onihud-reviewer.is-dark .osw-onihud-mock-cta {
   background: rgba(255, 255, 255, 0.08);
+}
+
+/* Mythical Chef: the custom multiplier lives inside its own pink card. */
+.osw-gamechoice-card.is-mythical { position: relative; overflow: hidden; color: var(--osw-fg); }
+.osw-gamechoice-select {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.osw-gamechoice-card.is-mythical.is-selected {
+  box-shadow: 0 0 16px rgba(231, 75, 140, .12);
+}
+.osw-gamechoice-card.is-mythical.is-selected::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 25%, rgba(231,75,140,.09) 48%, transparent 72%);
+  background-size: 250% 100%;
+  animation: osw-mythical-shine 8s ease-in-out infinite;
+}
+.osw-mythical-multiplier {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--osw-fg);
+  border: 1px solid rgba(231,75,140,.35);
+  border-radius: 10px;
+  background: transparent;
+  padding: 7px 9px;
+  flex: 0 0 auto;
+}
+.osw-mythical-multiplier input {
+  width: 64px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.osw-mythical-multiplier:focus-within { border-color: #E74B8C; }
+.osw-mythical-multiplier input:focus,
+.osw-mythical-multiplier input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
+.osw-mythical-multiplier input:disabled { opacity: .45; }
+.osw-mythical-multiplier input {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.osw-mythical-multiplier input::-webkit-inner-spin-button,
+.osw-mythical-multiplier input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+@keyframes osw-mythical-shine {
+  0%, 100% { background-position: 180% 0; }
+  50% { background-position: -80% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .osw-gamechoice-card.is-mythical.is-selected::before { animation: none; }
+}
+@media (max-width: 420px) {
+  .osw-gamechoice-card.is-mythical { flex-wrap: wrap; }
+  .osw-mythical-multiplier { margin-left: 66px; }
+}
+
+.osw-oneko-panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px;
+  border-radius: var(--osw-radius-card);
+  background: var(--osw-surface);
+}
+
+.osw-oneko-room {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 120px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--osw-radius-control);
+  background: color-mix(in srgb, var(--osw-inset) 86%, #76538f);
+  color: var(--osw-fg-muted);
+  font-size: 12px;
+}
+
+.osw-oneko-coats,
+.osw-oneko-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
+}
+
+.osw-oneko-coat,
+.osw-oneko-sample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--osw-hairline);
+  border-radius: 10px;
+  background: var(--osw-panel);
+  color: var(--osw-fg);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.osw-oneko-coat { flex-direction: column; }
+.osw-oneko-coat-label { text-align: center; }
+.osw-oneko-coat-sprite {
+  width: 32px;
+  height: 32px;
+  background-size: 256px 128px;
+  background-position: -96px -96px;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+
+.osw-oneko-coat:hover,
+.osw-oneko-sample:hover { background: var(--osw-inset-hover); }
+.osw-oneko-coat[aria-pressed="true"],
+.osw-oneko-sample[aria-pressed="true"] {
+  background: var(--osw-accent-wash);
+  border-color: var(--osw-accent);
+}
+.osw-oneko-panel button:focus-visible { outline: 2px solid var(--osw-accent); }
+
+.osw-oneko-samples { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+.osw-oneko-sample { justify-content: flex-start; padding: 8px 10px; }
+.osw-oneko-sample-icon {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+  background: currentColor;
+  clip-path: polygon(14% 0, 94% 50%, 14% 100%);
+}
+.osw-oneko-sample[aria-pressed="true"] .osw-oneko-sample-icon { clip-path: inset(10%); }
+
+.osw-gamecard[data-game-card="oneko"] .osw-gamecard-thumb,
+[data-field-host="g_oneko_enabled"] .osw-game-hero-mark {
+  background-color: #45364d !important;
+}
+
+.osw-oneko-panel textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 170px;
+  font-family: ui-monospace, monospace;
+}
+
+.osw-oneko-preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.osw-oneko-bed-model {
+  position: relative;
+  width: 144px;
+  height: 88px;
+}
+
+.osw-oneko-bed-model .oneko-pixel-bed {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.osw-oneko-bed-sprite {
+  position: absolute;
+  top: 2px;
+  left: 44px;
+  width: 64px;
+  height: 64px;
+  background-position: -128px 0;
+  background-size: 512px 256px;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+
+.osw-section:is([data-section="oneko_bed"], [data-section="oneko_behavior"], [data-section="oneko_thoughts"]) .osw-select-menu {
+  min-width: clamp(116px, 24vw, 200px);
+}
+
+.osw-colorpick-modal .osw-oneko-panel {
+  margin-bottom: 8px;
+  padding: 0;
+  background: transparent;
+}
+
+.osw-colorpick-modal .osw-oneko-room {
+  min-height: 94px;
+}
+
+.osw-section:is([data-section="oneko_companion"], [data-section="oneko_behavior"]) > .osw-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+
+.osw-section[data-section="oneko_companion"] > .osw-fields > :is(.osw-game-hero, .osw-oneko-panel),
+.osw-section[data-section="oneko_behavior"] > .osw-fields > :is([data-field-host="g_oneko_roam_mode"], [data-field-host="g_oneko_bed_hint"]) {
+  grid-column: 1 / -1;
+}
+
+.osw-section:is([data-section="oneko_companion"], [data-section="oneko_behavior"]) > .osw-fields > :is(.osw-row, .osw-slider-card) {
+  min-width: 0;
+}
+
+.osw-section:is([data-section="oneko_companion"], [data-section="oneko_behavior"]) > .osw-fields > .osw-slider-card {
+  padding: 12px 14px;
+  border-radius: var(--osw-radius-card);
+  background: var(--osw-surface);
+}
+
+.osw-section:is([data-section="oneko_companion"], [data-section="oneko_behavior"]) .osw-slider-title {
+  white-space: normal;
+}
+
+.osw-section[data-section="oneko_behavior"] [data-field-host="g_oneko_reducedMotion"] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.osw-section[data-section="oneko_behavior"] [data-field-host="g_oneko_reducedMotion"] .osw-select-menu {
+  width: 100%;
+  min-width: 0;
 }

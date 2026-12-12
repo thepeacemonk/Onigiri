@@ -83,21 +83,57 @@
       if (still.matches) {
         channels.forEach(row => row.forEach(ch => { ch.v = ch.target; ch.velocity = 0; }));
         paint();
-      } else if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
-      placeLabel();
+      } else if (!raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
     }
     // Labels live outside transformed buttons, so spring growth never scales
-    // the text. Choose the closest clear position within the widget's edges.
+    // the text. Read layout geometry BEFORE writing button transforms to avoid
+    // per-frame synchronous reflows.
+    let cachedGeom = null;
+    function readGeom() {
+      const base = stage.getBoundingClientRect();
+      const box = widget.getBoundingClientRect();
+      const head = widget.querySelector(".onigiri-widget-head");
+      const headRect = head ? head.getBoundingClientRect() : null;
+      const rootRect = root.getBoundingClientRect();
+      const scale = rootRect.width / width || 1;
+      cachedGeom = {
+        base,
+        bounds: {
+          left: box.left + 8,
+          right: box.right - 8,
+          top: box.top + 8,
+          bottom: box.bottom - 8,
+        },
+        headRect,
+        scale,
+        rootRestLeft: rootRect.left - (lean.x || 0) * scale,
+        rootRestTop: rootRect.top - (lean.y || 0) * scale,
+        labelSizes: labels.map(l => ({ width: l.offsetWidth, height: l.offsetHeight })),
+      };
+      return cachedGeom;
+    }
     function placeLabel() {
       if (active === null) return;
-      const label = labels[active], base = stage.getBoundingClientRect();
-      const box = widget.getBoundingClientRect();
-      const discs = buttons.map(button => button.getBoundingClientRect());
-      const disc = discs[active], text = label.getBoundingClientRect(), gap = 3;
-      const bounds = {left: box.left + 8, right: box.right - 8,
-        top: box.top + 8, bottom: box.bottom - 8};
-      const head = widget.querySelector(".onigiri-widget-head");
-      const obstacles = head ? [...discs, head.getBoundingClientRect()] : discs;
+      const g = cachedGeom || readGeom();
+      const label = labels[active];
+      const text = g.labelSizes[active] || { width: label.offsetWidth, height: label.offsetHeight };
+      const gap = 3;
+      const scale = g.scale;
+      const lx = lean.x || 0, ly = lean.y || 0;
+      const discs = buttons.map((_button, i) => {
+        const v = channels[i];
+        const pt = pts[i] || [0, 0];
+        const cx = g.rootRestLeft + (PAD + pt[0] + CHIP / 2 + lx + v[0].v) * scale;
+        const cy = g.rootRestTop + (PAD + pt[1] + CHIP / 2 + ly + v[1].v) * scale;
+        const hw = (CHIP / 2) * v[2].v * scale;
+        const hh = (CHIP / 2) * v[3].v * scale;
+        return { left: cx - hw, right: cx + hw, top: cy - hh, bottom: cy + hh };
+      });
+      const disc = discs[active];
+      const obstacles = g.headRect ? [...discs, g.headRect] : discs;
       const cx = (disc.left + disc.right) / 2, cy = (disc.top + disc.bottom) / 2;
       const above = !inRow && active < 2;
       const vertical = [
@@ -110,16 +146,16 @@
         [disc.right + gap, cy - text.height / 2]];
       let best, score = Infinity;
       candidates.forEach(([x, y], order) => {
-        const left = Math.max(bounds.left, Math.min(x, bounds.right - text.width));
-        const top = Math.max(bounds.top, Math.min(y, bounds.bottom - text.height));
+        const left = Math.max(g.bounds.left, Math.min(x, g.bounds.right - text.width));
+        const top = Math.max(g.bounds.top, Math.min(y, g.bounds.bottom - text.height));
         const overlap = obstacles.reduce((sum, rect) => sum +
           Math.max(0, Math.min(left + text.width, rect.right) - Math.max(left, rect.left)) *
           Math.max(0, Math.min(top + text.height, rect.bottom) - Math.max(top, rect.top)), 0);
         const cost = overlap * 1000 + Math.hypot(left - x, top - y) + order;
         if (cost < score) { score = cost; best = [left, top]; }
       });
-      label.style.left = best[0] - base.left + "px";
-      label.style.top = best[1] - base.top + "px";
+      label.style.left = best[0] - g.base.left + "px";
+      label.style.top = best[1] - g.base.top + "px";
     }
     function paint() {
       buttons.forEach((button, i) => {
@@ -157,7 +193,7 @@
       // The loop parks itself the moment the value has settled.
       if (moving) raf = requestAnimationFrame(tick);
     }
-    function choose() { const next = hover === null ? focus : hover; if (next !== active) field(next); }
+    function choose() { const next = hover === null ? focus : hover; if (next !== active) { cachedGeom = null; field(next); } }
     buttons.forEach((button, i) => {
       button.addEventListener("pointerenter", () => { hover = i; choose(); });
       button.addEventListener("pointerleave", () => { hover = null; choose(); });
@@ -173,27 +209,49 @@
        from their rects. Reading a position off a thing this
        displaces is a feedback loop — it settles, but it settles
        by ringing, and on a 44px disc the ring is visible. */
-    function read(e) {
-      if (still.matches) return;
+    let moveRaf = 0;
+    let pendingPointer = null;
+    function applyPointer() {
+      moveRaf = 0;
+      const pt = pendingPointer;
+      pendingPointer = null;
+      if (!pt || still.matches || !root.isConnected) return;
       const b = root.getBoundingClientRect(), scale = b.width / width || 1;
-      const dx = (e.clientX - b.left) / scale - width / 2;
-      const dy = (e.clientY - b.top) / scale - height / 2;
+      const dx = (pt.x - b.left) / scale - width / 2;
+      const dy = (pt.y - b.top) / scale - height / 2;
       const d = Math.hypot(dx, dy), r = Math.hypot(width / 2 - PAD - CHIP / 2,
         height / 2 - PAD - CHIP / 2) + CHIP / 2;
       const drawn = Math.min(1, d / r) * (d <= r ? 1 : Math.max(0, 1 - (d - r) / 44)) * 4.5;
       lean = {x: dx / (d || 1) * drawn, y: dy / (d || 1) * drawn};
       root.style.setProperty("--lx", lean.x + "px");
       root.style.setProperty("--ly", lean.y + "px");
-      placeLabel();
+      if (active !== null && !raf) placeLabel();
     }
-    stage.addEventListener("pointermove", read, {passive: true});
-    stage.addEventListener("pointerleave", () => {
+    function read(e) {
+      if (still.matches) return;
+      pendingPointer = { x: e.clientX, y: e.clientY };
+      if (!moveRaf) moveRaf = requestAnimationFrame(applyPointer);
+    }
+    const onStageLeave = () => {
+      if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+      pendingPointer = null;
+      lean = { x: 0, y: 0 };
       root.style.setProperty("--lx", "0px"); root.style.setProperty("--ly", "0px");
-    });
+    };
+    stage.addEventListener("pointermove", read, {passive: true});
+    stage.addEventListener("pointerleave", onStageLeave);
     // Resize changes the packing, never the disc or icon size.
-    const observer = new ResizeObserver(layout);
+    const onResize = () => { cachedGeom = null; layout(); };
+    const observer = new ResizeObserver(onResize);
     observer.observe(stage);
-    mounted.set(root, () => { cancelAnimationFrame(raf); observer.disconnect(); });
+    mounted.set(root, () => {
+      cancelAnimationFrame(raf);
+      if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+      pendingPointer = null;
+      stage.removeEventListener("pointermove", read);
+      stage.removeEventListener("pointerleave", onStageLeave);
+      observer.disconnect();
+    });
     layout();
   }
   function scan() {
@@ -205,15 +263,21 @@
   function start() {
     scan();
     let scanRaf = 0;
+    let observer = null;
     const scheduleScan = () => {
       if (scanRaf) return;
-      scanRaf = requestAnimationFrame(() => { scanRaf = 0; scan(); });
+      scanRaf = requestAnimationFrame(() => {
+        scanRaf = 0;
+        scan();
+        if (observer) observer.takeRecords();
+      });
     };
-    const observer = new MutationObserver(scheduleScan);
-    observer.observe(document.body, {childList: true, subtree: true});
+    observer = new MutationObserver(scheduleScan);
+    const target = document.querySelector(".unified-grid, .main-content") || document.body;
+    observer.observe(target, {childList: true, subtree: true});
     window.addEventListener("pagehide", () => {
-      if (scanRaf) cancelAnimationFrame(scanRaf);
-      observer.disconnect();
+      if (scanRaf) { cancelAnimationFrame(scanRaf); scanRaf = 0; }
+      if (observer) { observer.disconnect(); observer = null; }
       mounted.forEach(dispose => dispose());
       mounted.clear();
     }, {once: true});

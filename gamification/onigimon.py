@@ -494,12 +494,14 @@ class AnkimonBridge:
         if not self.detect():
             return []
         now = time.time()
-        # Never cache an empty result: Ankimon boots asynchronously and may
-        # attach ``mw.ankimon_db`` a moment after Onigiri's first render.
-        if self._collection_cache and now - self._collection_cache_time < 10:
+        db = getattr(mw, "ankimon_db", None)
+        # Ankimon boots asynchronously and may attach mw.ankimon_db shortly after
+        # startup: use a short 3s TTL for empty results when mw.ankimon_db is not
+        # attached yet, and the full 10s TTL once populated or db is ready.
+        cache_ttl = 10 if (self._collection_cache or db is not None) else 3
+        if self._collection_cache_time > 0 and now - self._collection_cache_time < cache_ttl:
             return self._collection_cache
 
-        db = getattr(mw, "ankimon_db", None)
         if db and hasattr(db, "get_all_pokemon"):
             try:
                 res = []
@@ -1031,12 +1033,24 @@ class AnkimonBridge:
             )
 
         urls: List[str] = []
+        exists_cache = getattr(self, "_sprite_exists_cache", None)
+        if exists_cache is None:
+            exists_cache = {}
+            self._sprite_exists_cache = exists_cache
+        elif len(exists_cache) > 4096:
+            exists_cache.clear()
         for folder, filename in candidates:
             if "shiny" in folder and not shiny:
                 continue
             rel = f"user_files/sprites/{folder}/{filename}"
-            if self.addon_path and os.path.exists(os.path.join(self.addon_path, rel)):
-                urls.append(f"/_addons/{self.addon_id}/{rel}")
+            if self.addon_path:
+                full_path = os.path.join(self.addon_path, rel)
+                exists = exists_cache.get(full_path)
+                if exists is None:
+                    exists = os.path.exists(full_path)
+                    exists_cache[full_path] = exists
+                if exists:
+                    urls.append(f"/_addons/{self.addon_id}/{rel}")
 
         pokesprite = self._pokesprite_url(name, shiny)
         if pokesprite:
@@ -1067,7 +1081,16 @@ class AnkimonBridge:
         onigiri_path = os.path.dirname(os.path.dirname(__file__))
         variant = "shiny" if shiny else "regular"
         local_rel = f"system_files/pokesprite/pokemon-gen8/{variant}/{slug}.png"
-        if os.path.exists(os.path.join(onigiri_path, local_rel)):
+        full_local = os.path.join(onigiri_path, local_rel)
+        exists_cache = getattr(self, "_sprite_exists_cache", None)
+        if exists_cache is None:
+            exists_cache = {}
+            self._sprite_exists_cache = exists_cache
+        exists = exists_cache.get(full_local)
+        if exists is None:
+            exists = os.path.exists(full_local)
+            exists_cache[full_local] = exists
+        if exists:
             try:
                 addon_package = mw.addonManager.addonFromModule(__name__)
                 return f"/_addons/{addon_package}/{local_rel}"
@@ -1093,6 +1116,7 @@ class AnkimonBridge:
         path = self._db_path()
         if not path:
             return {}
+        conn = None
         try:
             uri = f"file:{path}?mode=ro"
             conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
@@ -1101,13 +1125,18 @@ class AnkimonBridge:
                 "SELECT data FROM captured_pokemon WHERE is_main = 1 LIMIT 1"
             )
             row = cur.fetchone()
-            conn.close()
             if row:
                 data = json.loads(row["data"])
                 data["is_main"] = 1
                 return data
         except Exception as e:
             print(f"Onigimon: direct DB read (raw) failed: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         return {}
 
     def _read_collection_from_db(self) -> List[Dict[str, Any]]:
@@ -1115,6 +1144,7 @@ class AnkimonBridge:
         path = self._db_path()
         if not path:
             return []
+        conn = None
         try:
             uri = f"file:{path}?mode=ro"
             conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
@@ -1122,41 +1152,52 @@ class AnkimonBridge:
             rows = conn.execute(
                 "SELECT individual_id, is_main, data FROM captured_pokemon"
             ).fetchall()
-            conn.close()
-            collection = []
-            for row in rows:
-                try:
-                    data = json.loads(row["data"])
-                except (TypeError, json.JSONDecodeError):
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                data["individual_id"] = str(
-                    data.get("individual_id") or row["individual_id"] or ""
-                )
-                data["is_main"] = bool(row["is_main"])
-                collection.append(self._normalize_pokemon(data))
-            return collection
         except Exception as exc:
             print(f"Onigimon: direct DB collection read failed: {exc}")
             return []
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        collection = []
+        for row in rows:
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            data["individual_id"] = str(
+                data.get("individual_id") or row["individual_id"] or ""
+            )
+            data["is_main"] = bool(row["is_main"])
+            collection.append(self._normalize_pokemon(data))
+        return collection
 
     def _read_team_ids_from_db(self) -> List[str]:
         """Read Ankimon team slots in their explicit display order."""
         path = self._db_path()
         if not path:
             return []
+        conn = None
         try:
             uri = f"file:{path}?mode=ro"
             conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             rows = conn.execute(
                 "SELECT individual_id FROM team ORDER BY slot_position ASC"
             ).fetchall()
-            conn.close()
             return [str(row[0]) for row in rows if row and row[0]]
         except Exception as exc:
             print(f"Onigimon: direct DB team read failed: {exc}")
             return []
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _read_main_from_db(self) -> Dict[str, Any]:
         """Reads and normalises the main Pokémon from ankimon.db (read-only fallback)."""
@@ -1170,6 +1211,7 @@ class AnkimonBridge:
         path = self._db_path()
         if not path:
             return False
+        conn = None
         try:
             individual_id = self._pokemon_identity(pokemon_data)
             if not individual_id:
@@ -1182,12 +1224,22 @@ class AnkimonBridge:
             )
             conn.commit()
             changed = cursor.rowcount > 0
-            conn.close()
             if not changed:
                 print(f"Onigimon: direct DB write – no row updated for id={individual_id}")
             return changed
         except Exception as e:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             print(f"Onigimon: direct DB write failed: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         return False
 
 
@@ -1500,11 +1552,21 @@ class OnigimonManager:
         urls = []
         if self.bridge.detect():
             try:
-                import importlib
-                sprite_module = importlib.import_module(
-                    f"{self.bridge.addon_id}.Ankimon.functions.sprite_functions"
-                )
-                if hasattr(sprite_module, "get_sprite_path"):
+                addon_id = self.bridge.addon_id
+                sprite_module_cache = getattr(self, "_sprite_module_cache", None)
+                if sprite_module_cache is None:
+                    sprite_module_cache = {}
+                    self._sprite_module_cache = sprite_module_cache
+                if addon_id not in sprite_module_cache:
+                    try:
+                        import importlib
+                        sprite_module_cache[addon_id] = importlib.import_module(
+                            f"{addon_id}.Ankimon.functions.sprite_functions"
+                        )
+                    except Exception:
+                        sprite_module_cache[addon_id] = None
+                sprite_module = sprite_module_cache.get(addon_id)
+                if sprite_module is not None and hasattr(sprite_module, "get_sprite_path"):
                     try:
                         from ..core import config as oni_config
                         oni_conf = oni_config.get_config_readonly().get("onigimon", {})
@@ -1602,11 +1664,15 @@ class OnigimonManager:
     def on_answer(self, reviewer=None, card=None, ease: int = 0) -> None:
         if not self.is_enabled():
             return
-        if self.status() != "ready":
+        if not self.bridge.detect():
             return
         companion = self.active_companion(refresh_from_ankimon=False)
         if companion is None:
-            return
+            if self.status() != "ready":
+                return
+            companion = self.active_companion(refresh_from_ankimon=False)
+            if companion is None:
+                return
 
         state = self.load()
         today = date.today().isoformat()
@@ -2503,15 +2569,26 @@ def _item_asset_url(item: Dict[str, Any]) -> str:
     return str(item.get("icon_url") or "")
 
 
+_ADDON_ASSET_URL_CACHE: Dict[str, str] = {}
+
+
 def _addon_asset_url(rel_path: str) -> str:
+    cached = _ADDON_ASSET_URL_CACHE.get(rel_path)
+    if cached is not None:
+        return cached
     addon_path = os.path.dirname(os.path.dirname(__file__))
     if os.path.exists(os.path.join(addon_path, rel_path)):
         try:
             addon_package = mw.addonManager.addonFromModule(__name__)
         except Exception:
             addon_package = "1011095603"
-        return f"/_addons/{addon_package}/{rel_path}"
-    return ""
+        url = f"/_addons/{addon_package}/{rel_path}"
+    else:
+        url = ""
+    if len(_ADDON_ASSET_URL_CACHE) >= 128:
+        _ADDON_ASSET_URL_CACHE.pop(next(iter(_ADDON_ASSET_URL_CACHE)))
+    _ADDON_ASSET_URL_CACHE[rel_path] = url
+    return url
 
 
 def _normalize_scene_color(value: Any) -> str:

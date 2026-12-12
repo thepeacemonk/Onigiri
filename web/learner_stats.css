@@ -630,12 +630,79 @@
     .learner-stats-view-donut .learner-stats-tile-grid { gap: 4px; }
     .learner-stats-tile-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
-    /* A 1×2 tile has the height for a useful breakdown but not the width for
-       four tiny columns. Turn its grouped cards into a vertical dashboard:
-       the three in-progress values get a lead card plus a readable pair, and
-       the four "Others" values become a 2×2 grid. */
+    /* ---- 1×2 narrow vertical layout ----
+       A 1×2 card can be as compact as ~200×255px (minimum grid settings) or
+       as tall as ~340×655px. Query both inline and block size via container
+       queries so compact cards use crisp single-line horizontal metric pills
+       (zero vertical clipping) while taller 1×2 cards progressively expand
+       into stacked two-line metric tiles. Font sizes override patcher.py's
+       blanket dashboard scale while still responding proportionally to the
+       user's Stats Titles/Labels size via --lstats-*-scale. */
+    .learner-stats-widget[data-grid-span="1x2"] {
+        container-type: size;
+        container-name: lstats-1x2;
+        padding: min(var(--onigiri-widget-pad, 14px), 12px);
+        gap: 7px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header-row {
+        gap: 6px;
+        min-height: 24px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header h3 {
+        flex: 0 0 auto;
+        min-height: 24px;
+        line-height: 24px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header-controls {
+        gap: 5px !important;
+        min-width: 0;
+        flex: 0 1 auto !important;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle {
+        width: 24px !important;
+        height: 24px !important;
+        min-width: 24px !important;
+        min-height: 24px !important;
+        border-radius: 7px !important;
+        color: var(--fg-subtle, #757575) !important;
+        transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle:hover,
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle:focus-visible {
+        color: var(--fg, #222222) !important;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle-icon,
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle-icon svg {
+        width: 13px;
+        height: 13px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-cycle:focus-visible,
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-deck-trigger.learner-stats-deck-trigger:focus-visible {
+        outline: 1.5px solid var(--accent-color, var(--fg-subtle, #757575)) !important;
+        outline-offset: 1px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header-controls .learner-stats-deck-trigger.learner-stats-deck-trigger,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header-controls .learner-stats-deck-trigger.learner-stats-deck-trigger,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-header-controls .learner-stats-deck-trigger.learner-stats-deck-trigger {
+        height: 24px !important;
+        min-height: 24px !important;
+        padding: 0 7px 0 8px !important;
+        gap: 4px;
+        border-radius: 7px !important;
+        font-size: calc(11px * clamp(0.88, var(--lstats-label-scale, 1), 1.12)) !important;
+        font-weight: 600;
+        line-height: 1 !important;
+        max-width: 100% !important;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-deck-trigger-chevron svg {
+        width: 9px;
+        height: 9px;
+    }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-grouped {
-        gap: 8px;
+        gap: 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-groupbar {
+        height: 5px;
     }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-grouped-groups {
         gap: 5px;
@@ -643,63 +710,103 @@
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-group {
         gap: 3px;
     }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-group-title,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-group-title,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-group-title {
+        flex: 0 0 auto;
+        min-height: 1em;
+        line-height: 1.1;
+        font-size: calc(8.5px * clamp(0.9, var(--lstats-label-scale, 1), 1.1)) !important;
+        letter-spacing: 0.08em;
+    }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-tile-grid {
-        gap: 5px;
+        gap: 4px;
     }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-tile-grid-3,
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-tile-grid-4 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) {
+    /* Lead tile in 3-card In Progress group and trailing odd Total tile in
+       full-mode 9-card grid span both columns. */
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3),
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-tile-grid-3 > .learner-stat-card:last-child:nth-child(odd) {
         grid-column: 1 / -1;
+        padding: 0 8px;
+        gap: 6px;
     }
-    /* Give narrow grouped tiles the same one-line label/value treatment as
-       the ring pills. The previous vertical card layout let the grid rows
-       collapse around the number and clipped the category label. */
+    /* Compact default for 1×2 tiles: clean borderless single-line horizontal
+       metric pills so every row stays 100% unclipped even at the 120px
+       minimum grid row height. */
     .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card {
         flex-direction: row;
-        justify-content: space-between;
         align-items: center;
-        padding: 3px 8px;
-        gap: 6px;
+        justify-content: space-between;
+        padding: 0 9px;
+        gap: 4px;
+        border-radius: 10px;
         line-height: 1.15;
+        overflow: hidden;
+        background: color-mix(in srgb, var(--fg, #222) 4.5%, transparent);
     }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-label {
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-toned {
+        background: color-mix(in srgb, var(--stat-tone, #007aff) 13%, transparent);
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-label,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-label,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-label {
         width: auto;
         flex: 1 1 auto;
+        min-width: 0;
         margin-bottom: 0;
         text-align: left;
+        font-size: calc(9.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.08)) !important;
+        font-weight: 500;
+        line-height: 1.2;
     }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val {
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val {
         flex: 0 0 auto;
-    }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-group-title {
-        flex: 0 0 auto;
-        min-height: 1em;
+        white-space: nowrap;
+        text-align: right;
+        font-size: calc(11px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        font-weight: 700;
         line-height: 1;
+        font-variant-numeric: tabular-nums;
     }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-deck-trigger.learner-stats-deck-trigger {
-        line-height: 1.25 !important;
-    }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card {
-        overflow: visible;
-    }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-label {
-        line-height: 1.25;
-    }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val {
-        font-size: 12px;
-        line-height: 1.15;
-    }
-    /* Minimal grouped mode has 2, 1, then 2 tile rows. Equal-height groups
-       starve the two-row sections and clip the category names. Allocate the
-       available space in the same 2:1:2 ratio as their content instead. */
-    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-group:nth-child(1),
-    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-group:nth-child(3) {
-        flex: 2 1 0;
+    /* Minimal grouped mode has 2 rows, 1 row, then 2 rows under each group
+       title. Allocate group heights proportionally so every pill row gets an
+       identical height across all three groups. */
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-group:nth-child(1) {
+        flex: 2.15 1 0;
     }
     .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-group:nth-child(2) {
-        flex: 1 1 0;
+        flex: 1.25 1 0;
+    }
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-group:nth-child(3) {
+        flex: 2.15 1 0;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-row {
+        gap: 6px;
+        padding-top: 6px;
+        align-items: baseline;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-row::before {
+        height: 1px;
+        background: color-mix(in srgb, var(--border, #e0e0e0) 70%, transparent);
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item {
+        font-size: calc(10.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.1)) !important;
+        line-height: 1.2;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item b,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item b,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item b {
+        font-size: calc(11px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        font-variant-numeric: tabular-nums;
+        margin-left: 2px;
     }
 
     /* ---- Bars view: labeled horizontal bars + footer totals ----
@@ -731,8 +838,41 @@
     }
     /* Bars in a one-column card need a real label lane. Give the names enough
        width to remain whole and let the progress track yield the space. */
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars {
+        gap: 8px;
+    }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-row {
-        grid-template-columns: minmax(64px, 0.95fr) minmax(0, 1.6fr) minmax(24px, auto);
+        grid-template-columns: minmax(60px, 0.9fr) minmax(0, 1.65fr) minmax(20px, auto);
+        gap: 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-label,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-label,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-label {
+        font-size: calc(10.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.1)) !important;
+        line-height: 1.2;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-track {
+        height: 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-value,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-value,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-bar-value {
+        font-size: calc(11px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-row {
+        gap: 4px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item {
+        font-size: calc(9.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.08)) !important;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item b,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item b,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-bars .learner-stats-footer-item b {
+        font-size: calc(10px * clamp(0.9, var(--lstats-value-scale, 1), 1.1)) !important;
     }
     .learner-stats-bar-label {
         font-size: 11px;
@@ -773,9 +913,13 @@
         margin-top: 0;
         padding-top: 6px;
         border-top: none;
+        box-sizing: border-box;
         flex: 0 0 auto;
         min-width: 0;
         position: relative;
+    }
+    .learner-stats-view-donut .learner-stats-footer-row {
+        padding-inline: 12px;
     }
     .learner-stats-footer-row::before {
         content: "";
@@ -840,16 +984,90 @@
         gap: 10px;
         margin-top: 2px;
     }
-    /* In the narrow ring layout the two legend items wrap to separate lines;
-       a smaller row gap preserves the information without a large blank band
-       between In Progress and Mastered. */
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend {
+    /* Narrow 1×2 ring header: the footer is omitted on 1×2 since total already
+       lives beside the ring, freeing space for a larger hero ring, cleaner
+       vertical rhythm, and soft borderless pills. */
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut {
+        gap: 0;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-footer-row {
+        display: none;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-content {
+        gap: 10px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-top {
+        gap: 12px;
+        padding: 2px 2px 0;
+        flex: 0 0 auto;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-ring {
+        width: 48px;
+        height: 48px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-donut-ring {
+        width: 44px;
+        height: 44px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-total {
+        display: flex;
         flex-direction: column;
-        row-gap: 1.5px;
+        justify-content: center;
+        gap: 4px;
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num {
+        display: flex;
+        align-items: baseline;
+        gap: 4px;
+        font-size: calc(22px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.025em;
+        font-variant-numeric: tabular-nums;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num span,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num span,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-donut-num span {
+        font-size: calc(10.5px * clamp(0.9, var(--lstats-label-scale, 1), 1.12)) !important;
+        font-weight: 500;
+        line-height: 1;
+        letter-spacing: 0;
+        margin-left: 0;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 9px;
         margin-top: 0;
     }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend-item {
-        line-height: 1;
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-view-donut .learner-stats-donut-legend {
+        gap: 2px 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend-item,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend-item,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend-item {
+        font-size: calc(10px * clamp(0.9, var(--lstats-label-scale, 1), 1.1)) !important;
+        line-height: 1.2;
+        gap: 4px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-view-donut .learner-stats-donut-legend-item,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-view-donut .learner-stats-donut-legend-item,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-view-donut .learner-stats-donut-legend-item {
+        font-size: calc(9px * clamp(0.9, var(--lstats-label-scale, 1), 1.08)) !important;
+        gap: 3px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend-dot {
+        width: 6px;
+        height: 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-view-donut .learner-stats-donut-legend-dot {
+        width: 5px;
+        height: 5px;
     }
     .learner-stats-donut-legend-item {
         display: flex;
@@ -907,15 +1125,231 @@
         line-height: 1.25;
         flex: 0 0 auto;
     }
-    /* The ring view's rows are deliberately compact, but never text-tight:
-       the label and value keep a real inset at 1×2 so even small type has air
-       around it instead of touching the pill edges. */
+    /* In compact 1×2 donut view, all four rows share equal height as sleek
+       single-line horizontal pills so labels and numbers sit centered with
+       zero vertical clipping. */
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-tile-grid {
-        gap: 4px;
-    }
-    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat {
-        padding: 3px 8px;
+        grid-template-rows: repeat(4, minmax(0, 1fr));
         gap: 6px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 10px;
+        gap: 6px;
+        border-radius: 10px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-label,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-label,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-label {
+        width: auto;
+        flex: 1 1 auto;
+        font-size: calc(10.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.1)) !important;
+        line-height: 1.2;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-val,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-val,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat.is-wide .learner-stat-val {
+        font-size: calc(12.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 9px;
+        gap: 4px;
+        border-radius: 10px;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label {
+        width: auto;
+        flex: 1 1 auto;
+        min-width: 0;
+        font-size: calc(10px * clamp(0.88, var(--lstats-label-scale, 1), 1.08)) !important;
+        line-height: 1.2;
+    }
+    .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val,
+    .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val,
+    .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val {
+        flex: 0 0 auto;
+        font-size: calc(11.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Progressive height expansion for taller 1×2 cards (default widget height
+       150px+ → ~289px+ content height): promote paired metric tiles from
+       single-line pills into airy two-line stacked cards with prominent counts. */
+    @container lstats-1x2 (min-height: 272px) {
+        .learner-stats-body .learner-stats-donut-content {
+            gap: 11px;
+        }
+        .learner-stats-body .learner-stats-view-donut .learner-stats-donut-ring {
+            width: 50px;
+            height: 50px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num {
+            font-size: calc(23px * clamp(0.9, var(--lstats-value-scale, 1), 1.14)) !important;
+        }
+        .learner-stats-body .learner-stats-view-donut .learner-stats-tile-grid {
+            grid-template-rows: minmax(30px, 0.64fr) repeat(3, minmax(0, 1fr));
+            gap: 6px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat.is-wide {
+            padding-inline: 10px;
+        }
+        .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) {
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 5px 10px;
+            gap: 2px;
+            border-radius: 10px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-label {
+            width: 100%;
+            flex: 0 0 auto;
+            font-size: calc(9.5px * clamp(0.9, var(--lstats-label-scale, 1), 1.12)) !important;
+            line-height: 1.15;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stat-card.is-flat:not(.is-wide) .learner-stat-val {
+            font-size: calc(14px * clamp(0.9, var(--lstats-value-scale, 1), 1.15)) !important;
+            line-height: 1.05;
+        }
+        .learner-stats-widget[data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stats-tile-grid {
+            gap: 6px;
+        }
+        .learner-stats-widget[data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) {
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 4px 9px;
+            gap: 2px;
+            border-radius: 9px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-label,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-label,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-label {
+            width: 100%;
+            flex: 0 0 auto;
+            font-size: calc(9.5px * clamp(0.9, var(--lstats-label-scale, 1), 1.12)) !important;
+            line-height: 1.15;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-val,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-val,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="full"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card:not(:last-child) .learner-stat-val {
+            font-size: calc(13.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.15)) !important;
+            line-height: 1.05;
+        }
+    }
+
+    /* Minimal grouped mode has three section titles + five tile rows; at
+       default 150px widget height (~289px content height) each stacked row
+       gets ~36-38px, which fits label + prominent count cleanly. */
+    @container lstats-1x2 (min-height: 282px) {
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-grouped-groups {
+            gap: 6px;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid {
+            gap: 5px;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3:has(> .learner-stat-card:first-child:nth-last-child(3)) {
+            grid-template-rows: minmax(24px, 0.72fr) minmax(0, 1fr);
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-group:nth-child(1) {
+            flex: 1.9 1 0;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-group:nth-child(2) {
+            flex: 1.15 1 0;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-group:nth-child(3) {
+            flex: 2.15 1 0;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card {
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 3px 8px;
+            gap: 1px;
+            border-radius: 9px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-label,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-label,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-label {
+            width: 100%;
+            flex: 0 0 auto;
+            font-size: calc(9.5px * clamp(0.9, var(--lstats-label-scale, 1), 1.12)) !important;
+            line-height: 1.15;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-val,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-val,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-view-grouped .learner-stat-card .learner-stat-val {
+            font-size: calc(13.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.15)) !important;
+            line-height: 1.05;
+        }
+        .learner-stats-widget[data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) {
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 8px;
+            gap: 6px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-label,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-label,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-label {
+            width: auto;
+            flex: 1 1 auto;
+            font-size: calc(10px * clamp(0.88, var(--lstats-label-scale, 1), 1.1)) !important;
+        }
+        .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-val,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-val,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"][data-chart-type="minimal"] .learner-stats-body .learner-stats-tile-grid-3 > .learner-stat-card:first-child:nth-last-child(3) .learner-stat-val {
+            font-size: calc(12.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
+        }
+    }
+
+    /* Extra-narrow 1×2 container fallback (minimum 200px column width or
+       squeezed windows) so labels stay legible without clipping. */
+    @container lstats-1x2 (max-width: 185px) {
+        .learner-stats-body .learner-stats-view-donut .learner-stats-donut-ring {
+            width: 36px;
+            height: 36px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-view-donut .learner-stats-donut-num {
+            font-size: calc(17px * clamp(0.9, var(--lstats-value-scale, 1), 1.1)) !important;
+        }
+        .learner-stats-body .learner-stats-tile-grid .learner-stat-card,
+        .learner-stats-body .learner-stats-tile-grid .learner-stat-card.is-flat:not(.is-wide),
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card.is-flat.is-wide {
+            padding-inline: 7px;
+            gap: 3px;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-label,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-label,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-label {
+            font-size: calc(9px * clamp(0.88, var(--lstats-label-scale, 1), 1.06)) !important;
+        }
+        .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-val,
+        .onigiri-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-val,
+        .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-body .learner-stats-tile-grid .learner-stat-card .learner-stat-val {
+            font-size: calc(10.5px * clamp(0.9, var(--lstats-value-scale, 1), 1.08)) !important;
+        }
+        .learner-stats-body .learner-stats-view-bars .learner-stats-bar-row {
+            grid-template-columns: minmax(52px, 0.85fr) minmax(0, 1.5fr) minmax(20px, auto);
+            gap: 5px;
+        }
     }
 
     .learner-stats-deck-template {

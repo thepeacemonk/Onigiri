@@ -182,7 +182,10 @@ def _build_learning_due_later_notice(col, enabled=True):
         return ""
 
     info = _learning_due_later_info(col)
-    notice_parts = ['<div class="onigiri-learning-due-notice">']
+    notice_class = "onigiri-learning-due-notice"
+    if info["next_seconds"] is None and not info["ready_now"]:
+        notice_class += " is-empty"
+    notice_parts = [f'<div class="{notice_class}">']
     seconds = info["next_seconds"]
     ready_now = info["ready_now"]
     ready_count_text = ""
@@ -1494,9 +1497,11 @@ def _render_body_slideshow_background_css(style_id, image_urls, interval_seconds
             const images = {json.dumps(image_urls)};
             const interval = {max(1, int(interval_seconds or 10)) * 1000};
             let nextIndex = 1;
+            let fadeTimer = 0;
+            let swapTimer = 0;
 
             function updateBackground() {{
-                if (!document.body || images.length < 2) return;
+                if (document.hidden || !document.body || images.length < 2) return;
 
                 let afterStyleTag = document.getElementById('{after_id}');
                 if (!afterStyleTag) {{
@@ -1506,11 +1511,13 @@ def _render_body_slideshow_background_css(style_id, image_urls, interval_seconds
                 }}
                 afterStyleTag.textContent = `body::after {{ background-image: url('${{images[nextIndex]}}') !important; }}`;
 
-                setTimeout(() => {{
+                clearTimeout(fadeTimer);
+                clearTimeout(swapTimer);
+                fadeTimer = setTimeout(() => {{
                     document.body.classList.add('{transition_class}');
                 }}, 50);
 
-                setTimeout(() => {{
+                swapTimer = setTimeout(() => {{
                     let beforeStyleTag = document.getElementById('{before_id}');
                     if (!beforeStyleTag) {{
                         beforeStyleTag = document.createElement('style');
@@ -1524,7 +1531,17 @@ def _render_body_slideshow_background_css(style_id, image_urls, interval_seconds
             }}
 
             if (images.length > 1) {{
-                setInterval(updateBackground, interval);
+                const key = '__onigiriSlideshow_' + {json.dumps(after_id)};
+                if (window[key]) window[key]();
+                const timer = setInterval(updateBackground, interval);
+                const stop = () => {{
+                    clearInterval(timer);
+                    clearTimeout(fadeTimer);
+                    clearTimeout(swapTimer);
+                    if (window[key] === stop) delete window[key];
+                }};
+                window[key] = stop;
+                window.addEventListener('pagehide', stop, {{ once: true }});
             }}
         }})();
     </script>
@@ -1540,16 +1557,10 @@ def open_nook_level_dialog():
 
     open_page()
 
-_onigimon_care_dialog = None
-
 def open_onigimon_care_dialog():
-    global _onigimon_care_dialog
-    from ..gamification.onigimon_web_ui import OnigimonWebDialog
-    if _onigimon_care_dialog is not None:
-        _onigimon_care_dialog.close()
-    _onigimon_care_dialog = OnigimonWebDialog(mw)
-    _onigimon_care_dialog.show()
-    return _onigimon_care_dialog
+    from ..gamification import onigimon_web_ui
+
+    return onigimon_web_ui.open_onigimon_care_dialog()
 
 
 def open_mr_taiyaki_store_dialog():
@@ -2295,7 +2306,7 @@ def patch_overview():
 	flow_mode = conf.get("flowMode", False)
     
 	overview_style = mw.col.conf.get("onigiri_overview_style", "pro")
-	style_class = "mini-overview" if overview_style == "mini" else ""
+	style_class = "mini-overview" if overview_style == "mini" else "micro-overview" if overview_style == "micro" else ""
 
 	# Keep the Overview's component CSS coupled to the HTML patch. Recent Anki
 	# versions can hand webview_will_set_content a wrapper context instead of an
@@ -2328,6 +2339,8 @@ def patch_overview():
 
 	overview_component_css = (
 		overview_asset_link("overview.css")
+		+ overview_asset_link("overview_actions.css")
+		+ overview_asset_link("overview_micro.css")
 		+ overview_asset_link("overview_stats.css")
 		+ generate_dynamic_css(conf)
 		+ generate_box_effect_button_vars_css(conf)
@@ -2387,6 +2400,9 @@ def patch_overview():
                 height: 4px;
             }
             .mini-overview .overview-container {
+                --overview-action-gap: 8px;
+                --overview-action-padding-block: 10px;
+                --overview-action-padding-inline: 6px;
                 width: min(280px, calc(100vw - 32px)) !important;
                 max-width: none !important;
                 box-sizing: border-box;
@@ -2417,33 +2433,18 @@ def patch_overview():
                 box-sizing: border-box !important;
                 margin: 0 auto !important;
                 padding: 8px 12px !important;
-                min-height: 40px;
+                min-height: 44px;
                 font-family: var(--font-main), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
                 font-size: 14px !important;
                 color: var(--fg) !important;
-                border-radius: 9999px;
                 box-shadow: none !important;
-            }
-            .mini-overview .overview-bottom-actions { 
-                width: 100%; 
-                margin: 10px auto 0 auto; 
-                display: flex; 
-                justify-content: center; 
-                gap: 8px; 
-                text-align: center;
-            }
-            .mini-overview .overview-actions-stack {
-                width: 100%;
             }
             .mini-overview .overview-bottom-actions .overview-button { 
                 background: var(--overview-action-button-bg, var(--onigiri-box-effect-bg, var(--canvas-inset, #f5f5f5))) !important; 
                 color: var(--overview-action-button-fg, var(--onigiri-box-effect-fg, var(--fg, #333))) !important; 
                 border: var(--onigiri-box-effect-stroke, 1px) solid var(--overview-action-button-border, var(--onigiri-box-effect-border, var(--border, #d9d9d9))); 
-                border-radius: var(--onigiri-box-effect-radius, 8px); 
                 text-decoration: none; 
                 font-family: var(--font-main), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                font-size: var(--font-size-main, 13px); 
-                padding: 5px 12px; 
                 font-weight: 500; 
                 transition: background-color 0.2s, border-color 0.2s, color 0.2s; 
                 opacity: 1 !important; 
@@ -2536,6 +2537,9 @@ def patch_overview():
 				'</div>'
 			)
 
+		if overview_style == "micro":
+			rows_html = '<div class="onigiri-micro-counts">' + rows_html + "</div>"
+
 		configured_study_now_text = mw.col.conf.get("modern_menu_studyNowText")
 		# ``Study Now`` is the legacy stored default. Preserve user-written
 		# overrides, but translate the default in the selected add-on language.
@@ -2575,8 +2579,9 @@ def patch_overview():
 		actions_stack_class = "overview-actions-stack"
 		if not bottom_actions_html:
 			actions_stack_class += " no-bottom-actions"
-		return (
-			'<div class="overview-container">'
+		table_class = "overview-container onigiri-micro-overview" if overview_style == "micro" else "overview-container"
+		table_html = (
+			f'<div class="{table_class}">'
 				f'<div class="{stats_container_class}">'
 					f'{rows_html}'
 					f'{deck_progress_html}'
@@ -2592,8 +2597,12 @@ def patch_overview():
 					'</div>'
 				'</div>'
 			'</div>'
-			f'{ankimon_team_overview_html()}'
 		)
+
+		if overview_style == "micro" or mw.col.conf.get("onigiri_overview_compact_actions", False):
+			from .overview_actions import compact_actions
+			table_html = compact_actions(table_html, mw.col.conf, force=overview_style == "micro")
+		return table_html + ankimon_team_overview_html()
 
 	Overview._table = new_table
 	
@@ -2642,6 +2651,12 @@ def patch_overview():
         const onigiriContainer = document.querySelector('.overview-container');
         const revealBtn = document.getElementById('onigiri-reveal-btn');
         const revealAction = revealBtn ? revealBtn.closest('.overview-reveal-action') : null;
+        function setRevealLabel(label, expanded) {
+            if (!revealBtn.classList.contains('onigiri-segment')) revealBtn.textContent = label;
+            revealBtn.title = label;
+            revealBtn.setAttribute('aria-label', label);
+            revealBtn.setAttribute('aria-expanded', String(expanded));
+        }
         
         // Find all direct children of the container that are NOT Onigiri content
         const allExternalElements = [];
@@ -2712,13 +2727,13 @@ def patch_overview():
                     allExternalElements.forEach(function(el) {
                         el.style.display = '';
                     });
-	                    revealBtn.textContent = __ONIGIRI_CLICK_TO_HIDE_LABEL__;
+	                    setRevealLabel(__ONIGIRI_CLICK_TO_HIDE_LABEL__, true);
                 } else {
                     // Hide all external elements
                     allExternalElements.forEach(function(el) {
                         el.style.display = 'none';
                     });
-	                    revealBtn.textContent = __ONIGIRI_CLICK_TO_REVEAL_LABEL__;
+	                    setRevealLabel(__ONIGIRI_CLICK_TO_REVEAL_LABEL__, false);
                 }
             });
         }
@@ -2733,7 +2748,9 @@ def patch_overview():
 	reveal_button_css = """
     <style id="onigiri-reveal-button-style">
         #onigiri-reveal-btn {
-            display: block;
+            display: flex;
+            align-items: center;
+            justify-content: center;
             width: 100%;
             box-sizing: border-box;
             margin: 0;
@@ -2747,7 +2764,9 @@ def patch_overview():
             display: flex;
             flex-direction: column;
             align-items: stretch;
-            width: max-content;
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
             max-width: 100%;
             margin: 0 auto;
         }
@@ -3041,12 +3060,14 @@ def generate_deck_browser_backgrounds(addon_path):
                         afterStyleTag.textContent = `.container.modern-main-menu::after {{ background-image: url('${{images[nextIndex]}}'); }}`;
                         
                         // Trigger the fade-in transition
-                        setTimeout(() => {{
+                        clearTimeout(fadeTimer);
+                        clearTimeout(swapTimer);
+                        fadeTimer = setTimeout(() => {{
                             container.classList.add('slideshow-transitioning');
                         }}, 50);
                         
                         // After transition completes, swap layers
-                        setTimeout(() => {{
+                        swapTimer = setTimeout(() => {{
                             // Update the ::before layer with the new image
                             let beforeStyleTag = document.getElementById('slideshow-before-image');
                             if (!beforeStyleTag) {{
@@ -3065,9 +3086,22 @@ def generate_deck_browser_backgrounds(addon_path):
                         }}, 1250); // Slightly longer than transition duration
                     }}
                     
+                    let fadeTimer = 0;
+                    let swapTimer = 0;
                     // Start slideshow only if there are multiple images
                     if (images.length > 1) {{
-                        setInterval(updateBackground, interval);
+                        if (window.__onigiriMainSlideshowStop) window.__onigiriMainSlideshowStop();
+                        const timer = setInterval(() => {{
+                            if (!document.hidden) updateBackground();
+                        }}, interval);
+                        const stop = () => {{
+                            clearInterval(timer);
+                            clearTimeout(fadeTimer);
+                            clearTimeout(swapTimer);
+                            if (window.__onigiriMainSlideshowStop === stop) delete window.__onigiriMainSlideshowStop;
+                        }};
+                        window.__onigiriMainSlideshowStop = stop;
+                        window.addEventListener('pagehide', stop, {{ once: true }});
                     }}
                 }})();
             </script>
@@ -3304,11 +3338,13 @@ def generate_deck_browser_backgrounds(addon_path):
                             }}
                             afterStyleTag.textContent = `.sidebar-left::after {{ background-image: url('${{images[nextIndex]}}'); }}`;
 
-                            setTimeout(() => {{
+                            clearTimeout(fadeTimer);
+                            clearTimeout(swapTimer);
+                            fadeTimer = setTimeout(() => {{
                                 sidebar.classList.add('sidebar-slideshow-transitioning');
                             }}, 50);
 
-                            setTimeout(() => {{
+                            swapTimer = setTimeout(() => {{
                                 let beforeStyleTag = document.getElementById('sidebar-slideshow-before-image');
                                 if (!beforeStyleTag) {{
                                     beforeStyleTag = document.createElement('style');
@@ -3321,8 +3357,21 @@ def generate_deck_browser_backgrounds(addon_path):
                             }}, 1250);
                         }}
 
+                        let fadeTimer = 0;
+                        let swapTimer = 0;
                         if (images.length > 1) {{
-                            setInterval(updateSidebarBackground, interval);
+                            if (window.__onigiriSidebarSlideshowStop) window.__onigiriSidebarSlideshowStop();
+                            const timer = setInterval(() => {{
+                                if (!document.hidden) updateSidebarBackground();
+                            }}, interval);
+                            const stop = () => {{
+                                clearInterval(timer);
+                                clearTimeout(fadeTimer);
+                                clearTimeout(swapTimer);
+                                if (window.__onigiriSidebarSlideshowStop === stop) delete window.__onigiriSidebarSlideshowStop;
+                            }};
+                            window.__onigiriSidebarSlideshowStop = stop;
+                            window.addEventListener('pagehide', stop, {{ once: true }});
                         }}
                     }})();
                 </script>
@@ -4909,7 +4958,7 @@ def refresh_study_tool_reviewer_buttons(conf=None):
             web.eval(script)
 
 
-def generate_reviewer_top_bar_html_and_css(include_overview_class=True):
+def generate_reviewer_top_bar_html_and_css(include_overview_class=True, css_only=False):
     """Generates the HTML and basic structural CSS for the new web-based reviewer top bar."""
 
     conf = config.get_config_readonly()
@@ -4920,46 +4969,50 @@ def generate_reviewer_top_bar_html_and_css(include_overview_class=True):
     if not is_base_hide_mode:
         return "", ""
 
-    # Check if restaurant level should be shown in reviewer header
     show_restaurant_chip = False
     restaurant_chip_html = ""
-    
-    # Get restaurant level config
-    restaurant_conf = conf.get("restaurant_level", {})
-    if not restaurant_conf:
-        achievements_conf = conf.get("achievements", {})
-        restaurant_conf = achievements_conf.get("restaurant_level", {})
-    
-    if (not include_overview_class and
-        restaurant_conf.get("enabled", False) and
-        restaurant_conf.get("show_reviewer_header", False)):
-        restaurant_chip_html = _get_reviewer_nook_level_chip_html()
-        show_restaurant_chip = bool(restaurant_chip_html.strip())
-
-        # Register the hook if not already registered
-        if show_restaurant_chip and not hasattr(mw, '_onigiri_restaurant_hook_registered'):
-            from aqt import gui_hooks
-            gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
-            mw._onigiri_restaurant_hook_registered = True
-
-    # Build the HTML with the restaurant chip if enabled
-    hashi_notes_button_html, pomodoro_button_html = _study_tool_header_buttons(conf)
-    from ..api.sidebar import render_reviewer_toolbar_entries
-    external_buttons_html = "" if include_overview_class else render_reviewer_toolbar_entries()
-
-    # The header gauge only makes sense over a live queue, so it is built for
-    # the reviewer webview and left out of the overview's copy of this header.
-    # Anki sets the reviewer's web content before it fires state_did_change, so
-    # the cache still holds the previous session's settings here: re-read.
-    progress_settings = _reviewer_progress_settings(conf, force=not include_overview_class)
     progress_html = ""
     progress_css = ""
+
+    progress_settings = _reviewer_progress_settings(conf, force=not include_overview_class)
     if not include_overview_class and progress_settings["enabled"]:
-        reset_reviewer_progress_session()
-        progress_html = _reviewer_progress_html(progress_settings)
         progress_css = _reviewer_progress_css(progress_settings)
 
-    header_buttons = f"""
+    if css_only:
+        html = "<!--css_only-->"
+    else:
+        # Get restaurant level config
+        restaurant_conf = conf.get("restaurant_level", {})
+        if not restaurant_conf:
+            achievements_conf = conf.get("achievements", {})
+            restaurant_conf = achievements_conf.get("restaurant_level", {})
+
+        if (not include_overview_class and
+            restaurant_conf.get("enabled", False) and
+            restaurant_conf.get("show_reviewer_header", False)):
+            restaurant_chip_html = _get_reviewer_nook_level_chip_html()
+            show_restaurant_chip = bool(restaurant_chip_html.strip())
+
+            # Register the hook if not already registered
+            if show_restaurant_chip and not hasattr(mw, '_onigiri_restaurant_hook_registered'):
+                from aqt import gui_hooks
+                gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
+                mw._onigiri_restaurant_hook_registered = True
+
+        # Build the HTML with the restaurant chip if enabled
+        hashi_notes_button_html, pomodoro_button_html = _study_tool_header_buttons(conf)
+        from ..api.sidebar import render_reviewer_toolbar_entries
+        external_buttons_html = "" if include_overview_class else render_reviewer_toolbar_entries()
+
+        # The header gauge only makes sense over a live queue, so it is built for
+        # the reviewer webview and left out of the overview's copy of this header.
+        # Anki sets the reviewer's web content before it fires state_did_change, so
+        # the cache still holds the previous session's settings here: re-read.
+        if not include_overview_class and progress_settings["enabled"]:
+            reset_reviewer_progress_session()
+            progress_html = _reviewer_progress_html(progress_settings)
+
+        header_buttons = f"""
     <div class="onigiri-reviewer-header-buttons">
         {progress_html if progress_settings["position"] == "left" else ""}
         <a href="#" onclick="pycmd('decks'); return false;" class="onigiri-reviewer-button">{tr_at("decks")}</a>
@@ -4974,8 +5027,8 @@ def generate_reviewer_top_bar_html_and_css(include_overview_class=True):
         {progress_html if progress_settings["position"] == "right" else ""}
     </div>
     """
-    
-    html = f"""
+
+        html = f"""
     <div id="onigiri-reviewer-header" class="header">
         {header_buttons}
     </div>
@@ -5499,9 +5552,13 @@ def _generate_outer_background_css(mode, light_color, dark_color, light_img_path
             (function() {{
                 const images = {json.dumps(image_urls)};
                 let nextIndex = 1;
-                setInterval(function() {{
+                let fadeTimer = 0;
+                let swapTimer = 0;
+                if (window.__onigiriBarSlideshowStop) window.__onigiriBarSlideshowStop();
+                const timer = setInterval(function() {{
+                    if (document.hidden) return;
                     const outer = document.getElementById('outer');
-                    if (!outer) return;
+                    if (!outer || outer.offsetWidth === 0) return;
                     function imageStyle(id, selector) {{
                         let style = document.getElementById(id);
                         if (!style) {{
@@ -5512,13 +5569,23 @@ def _generate_outer_background_css(mode, light_color, dark_color, light_img_path
                         style.textContent = selector + " {{ background-image: url('" + images[nextIndex] + "') !important; }}";
                     }}
                     imageStyle('onigiri-bar-slideshow-after', '#outer::after');
-                    setTimeout(function() {{ outer.classList.add('onigiri-bar-slideshow-transitioning'); }}, 50);
-                    setTimeout(function() {{
+                    clearTimeout(fadeTimer);
+                    clearTimeout(swapTimer);
+                    fadeTimer = setTimeout(function() {{ outer.classList.add('onigiri-bar-slideshow-transitioning'); }}, 50);
+                    swapTimer = setTimeout(function() {{
                         imageStyle('onigiri-bar-slideshow-before', '#outer::before');
                         outer.classList.remove('onigiri-bar-slideshow-transitioning');
                         nextIndex = (nextIndex + 1) % images.length;
                     }}, 1250);
                 }}, {max(1, int(slideshow_interval or 10)) * 1000});
+                const stop = function() {{
+                    clearInterval(timer);
+                    clearTimeout(fadeTimer);
+                    clearTimeout(swapTimer);
+                    if (window.__onigiriBarSlideshowStop === stop) delete window.__onigiriBarSlideshowStop;
+                }};
+                window.__onigiriBarSlideshowStop = stop;
+                window.addEventListener('pagehide', stop, {{ once: true }});
             }})();
         </script>"""
     return base_css
@@ -6723,6 +6790,23 @@ def generate_font_css(addon_package):
             font-size: {size}px !important;{extra_properties}
         }}"""
             )
+        if "stats_labels" in role_fonts or "stats_values" in role_fonts:
+            lstats_label_scale = (
+                round(role_fonts["stats_labels"][1] / 14.0, 3)
+                if "stats_labels" in role_fonts
+                else 1.0
+            )
+            lstats_value_scale = (
+                round(role_fonts["stats_values"][1] / 14.0, 3)
+                if "stats_values" in role_fonts
+                else 1.0
+            )
+            role_rules.append(
+                f"""        :root {{
+            --lstats-label-scale: {lstats_label_scale};
+            --lstats-value-scale: {lstats_value_scale};
+        }}"""
+            )
         role_font_css = "\n".join(role_rules)
 
     resolved_menu_title_font_key = (
@@ -7826,20 +7910,12 @@ def generate_dynamic_css(conf, include_font_css=True):
 		colors_dict["--heatmap-level-0"] = heatmap_color_zero
 		colors_dict["--heatmap-future-0"] = heatmap_color_zero
 
-		h, s, _l = _hex_to_hsl(heatmap_color)
-
 		for i in range(1, 9):
 			t = i / 8.0
-
-			if is_night_mode:
-				level_l = 0.38 + t * 0.46
-				level_s = s * max(0.75, 1.0 - t * 0.22)
-			else:
-				level_l = 0.90 - t * 0.53
-				level_s = s * (0.55 + t * 0.45)
-
-			colors_dict[f"--heatmap-level-{i}"] = _hsl_to_hex(
-				h, level_s, level_l
+			# The selected color is the full-intensity endpoint, including its
+			# lightness. Lower levels blend toward the chosen empty-cell color.
+			colors_dict[f"--heatmap-level-{i}"] = (
+				heatmap_color if i == 8 else _mix_colors(heatmap_color, heatmap_color_zero, t)
 			)
 
 			future_ratio = 0.08 + t * 0.62
@@ -8409,9 +8485,8 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
     # First, try the direct node property (most reliable in modern Anki)
     if hasattr(node, 'filtered'):
         is_filtered = bool(node.filtered)
-    
-    # Fallback: database lookup if node.filtered not available or returned False
-    if not is_filtered:
+    else:
+        # Fallback: database lookup only on older Anki builds lacking node.filtered
         try:
             did = int(node.deck_id)
             deck_obj = mw.col.decks.get(did)
@@ -8432,7 +8507,12 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
     else:
         deck_type_class = "is-deck"
 
-    buf.append(f"<tr class='{klass} {deck_type_class}' id='{node.deck_id}' data-did='{node.deck_id}'{fav_attr}{mark_attr}>")
+    has_subfolders = any(
+        bool(getattr(child, "children", None)) for child in (node.children or [])
+    )
+    subfolders_attr = ' data-has-subfolders="1"' if has_subfolders else ""
+
+    buf.append(f"<tr class='{klass} {deck_type_class}' id='{node.deck_id}' data-did='{node.deck_id}'{fav_attr}{mark_attr}{subfolders_attr}>")
 
     if node.children:
         collapse_link = f"<a class='collapse {state_class}' href=# onclick='return pycmd(\"onigiri_collapse:{node.deck_id}\")'>{prefix}</a>"
@@ -8490,6 +8570,9 @@ def apply_patches():
     """
     Applies all legacy method patches (wrapping).
     """
+    if getattr(mw, "_onigiri_patches_applied", False):
+        return
+    mw._onigiri_patches_applied = True
     # ... (existing patches)
     
     # Menu styling disabled per user request
@@ -8501,7 +8584,9 @@ def apply_patches():
     # Register the reviewer_did_answer_card hook
     from aqt import gui_hooks
     gui_hooks.sync_did_finish.append(_on_sync_did_finish)
-    gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
+    if not getattr(mw, "_onigiri_restaurant_hook_registered", False):
+        gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
+        mw._onigiri_restaurant_hook_registered = True
     
     # NOTE: DeckBrowser._render_deck_node is patched at top-level in __init__.py
     # to ensure it's applied before the first render (main_window_did_init is too late)
@@ -9371,6 +9456,7 @@ def generate_reviewer_buttons_css(conf):
             // a later empty scrape - caused by our own rebuild, not a real change -
             // doesn't blank the pills out.
             let onigiriLastKnownStats = null;
+            let nativeTimer = null;
 
             function cleanText(value) {
                 return (value || '').replace(/\\s+/g, ' ').trim();
@@ -9708,6 +9794,7 @@ def generate_reviewer_buttons_css(conf):
                     .some(b => b.getAttribute('data-onigiri-ease') || easeFromButton(b));
 
                 const timerNode = findOnigiriNativeTimerNode();
+                nativeTimer = timerNode;
                 const timerText = timerNode ? cleanText(timerNode.textContent) : '';
                 const stats = collectPreAnswerCounts(timerNode, timerText);
 
@@ -9822,50 +9909,61 @@ def generate_reviewer_buttons_css(conf):
 
             let lastPrimary = null;
             let renderDepth = 0;
+            let isClassifying = false;
+            let classifyQueued = false;
+            let observedTarget = null;
 
             function classifyButtons() {
-                stripBottomBarTooltips(document);
-                renderOnigiriCardTypeIndicator();
-                const buttons = document.querySelectorAll('#outer button, button');
-                const answerButtons = [];
-                buttons.forEach(btn => {
-                    const ease = easeFromButton(btn);
-                    if (ease) {
-                        btn.setAttribute('data-onigiri-ease', ease);
-                        btn.classList.toggle('is-fixed', '__ONIGIRI_STATS_MODE__' === 'fixed');
-                        lockAnswerButtonWidth(btn);
-                        answerButtons.push({ btn, ease });
-                    } else {
-                        btn.classList.add('onigiri-other-btn');
+                if (isClassifying) return;
+                isClassifying = true;
+                try {
+                    stripBottomBarTooltips(document);
+                    renderOnigiriCardTypeIndicator();
+                    const buttons = document.querySelectorAll('#outer button, button');
+                    const answerButtons = [];
+                    buttons.forEach(btn => {
+                        const ease = easeFromButton(btn);
+                        if (ease) {
+                            btn.setAttribute('data-onigiri-ease', ease);
+                            btn.classList.toggle('is-fixed', '__ONIGIRI_STATS_MODE__' === 'fixed');
+                            lockAnswerButtonWidth(btn);
+                            answerButtons.push({ btn, ease });
+                        } else {
+                            btn.classList.add('onigiri-other-btn');
+                        }
+                    });
+                    if ('__ONIGIRI_STATS_MODE__' === 'fixed' && answerButtons.length) {
+                        const row = answerButtons[0].btn.closest('tr');
+                        if (row && row.closest('#middle')) {
+                            row.classList.add('onigiri-fixed-answer-row');
+                            const table = row.closest('table');
+                            if (table) table.classList.add('onigiri-fixed-answer-table');
+                        }
                     }
-                });
-                if ('__ONIGIRI_STATS_MODE__' === 'fixed' && answerButtons.length) {
-                    const row = answerButtons[0].btn.closest('tr');
-                    if (row && row.closest('#middle')) {
-                        row.classList.add('onigiri-fixed-answer-row');
-                        const table = row.closest('table');
-                        if (table) table.classList.add('onigiri-fixed-answer-table');
+                    const nativeNumbers = nativeAnswerNumberNodes();
+                    nativeNumbers.forEach(markNativeNumberSource);
+                    answerButtons.forEach((item, index) => prepareAnswerButton(item.btn, item.ease, nativeNumbers[index] || null));
+                    collapseNativeNumberHosts();
+                    prepareShowAnswerCounts(buttons);
+                    renderOnigiriCardTypeIndicator();
+                    const primary = answerButtons.length
+                        ? answerButtons[0].btn.closest('.onigiri-fixed-answer-row')
+                        : document.querySelector('#outer button.onigiri-show-answer-btn');
+                    if (primary && primary !== lastPrimary && '__ONIGIRI_STATS_MODE__' === 'fixed') {
+                        primary.classList.add('onigiri-bbar-enter');
                     }
+                    lastPrimary = primary;
+                } finally {
+                    if (observer) observer.takeRecords();
+                    isClassifying = false;
                 }
-                const nativeNumbers = nativeAnswerNumberNodes();
-                nativeNumbers.forEach(markNativeNumberSource);
-                answerButtons.forEach((item, index) => prepareAnswerButton(item.btn, item.ease, nativeNumbers[index] || null));
-                collapseNativeNumberHosts();
-                prepareShowAnswerCounts(buttons);
-                renderOnigiriCardTypeIndicator();
-                const primary = answerButtons.length
-                    ? answerButtons[0].btn.closest('.onigiri-fixed-answer-row')
-                    : document.querySelector('#outer button.onigiri-show-answer-btn');
-                if (primary && primary !== lastPrimary && '__ONIGIRI_STATS_MODE__' === 'fixed') {
-                    primary.classList.add('onigiri-bbar-enter');
-                }
-                lastPrimary = primary;
             }
 
             // Anki injects this script in <head>, before body exists. Observe
-            // the document root so native DOM updates are styled before paint.
-            // Also wrap Anki's render calls: nested showQuestion -> showAnswer
-            // must finish (including the timer reset) before one atomic update.
+            // #outer once present (falling back to documentElement until then)
+            // so native DOM updates and answer-timer ticks are styled without
+            // background polling. Also wrap Anki's render calls so nested
+            // showQuestion -> showAnswer finish before one atomic update.
             function installRenderHooks() {
                 ['showQuestion', 'showAnswer'].forEach(name => {
                     const original = window[name];
@@ -9883,17 +9981,53 @@ def generate_reviewer_buttons_css(conf):
                     window[name] = render;
                 });
             }
+            function attachObserver() {
+                const target = document.getElementById('outer') || document.body || document.documentElement;
+                if (!target || target === observedTarget) return;
+                observer.disconnect();
+                observedTarget = target;
+                observer.observe(target, { childList: true, subtree: true, characterData: true });
+            }
             function refresh() {
                 installRenderHooks();
+                attachObserver();
                 classifyButtons();
             }
-            const observer = new MutationObserver(() => {
-                if (!renderDepth) classifyButtons();
+            function updateTimerTextInPlace() {
+                if (ONIGIRI_TIMER_POSITION === 'off') return true;
+                const timerText = cleanText(nativeTimer.textContent);
+                const pill = document.querySelector('.onigiri-timer-pill');
+                const outBtn = document.querySelector('.onigiri-timer-out-btn');
+                if (!pill && !outBtn) return false;
+                if (pill && pill.textContent !== timerText) pill.textContent = timerText;
+                if (outBtn && outBtn.textContent !== timerText) outBtn.textContent = timerText;
+                if (observer) observer.takeRecords();
+                return true;
+            }
+            const observer = new MutationObserver((records) => {
+                if (isClassifying || renderDepth || classifyQueued) return;
+                // The native timer can replace its text node on each tick.
+                // Changes elsewhere (including answer counts) still need classification.
+                if (nativeTimer && nativeTimer.isConnected &&
+                    records.every(record => nativeTimer.contains(record.target))) {
+                    if (updateTimerTextInPlace()) return;
+                }
+                classifyQueued = true;
+                const flush = () => {
+                    classifyQueued = false;
+                    if (!renderDepth) {
+                        installRenderHooks();
+                        attachObserver();
+                        classifyButtons();
+                    }
+                };
+                if (typeof queueMicrotask === 'function') queueMicrotask(flush);
+                else Promise.resolve().then(flush);
             });
-            observer.observe(document.documentElement, { childList: true, subtree: true });
             refresh();
             document.addEventListener('DOMContentLoaded', refresh, { once: true });
-            setInterval(refresh, 100);
+            window.addEventListener('load', refresh, { once: true });
+            window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
         })();
         </script>
         """
@@ -9910,15 +10044,28 @@ def generate_reviewer_buttons_css(conf):
     (function() {
         if (window.__onigiriBottomBarTooltipsDisabled) return;
         window.__onigiriBottomBarTooltipsDisabled = true;
+        let observer = null;
+        let queued = false;
         function stripBottomBarTitles() {
             document.querySelectorAll('#outer [title], #outer button[title], button[title]').forEach(node => node.removeAttribute('title'));
+            if (observer) observer.takeRecords();
         }
         function start() {
             stripBottomBarTitles();
-            setInterval(stripBottomBarTitles, 500);
-            if (document.body) {
-                const observer = new MutationObserver(stripBottomBarTitles);
-                observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
+            const target = document.getElementById('outer') || document.body;
+            if (target && typeof MutationObserver === 'function') {
+                observer = new MutationObserver(() => {
+                    if (queued) return;
+                    queued = true;
+                    const flush = () => {
+                        queued = false;
+                        stripBottomBarTitles();
+                    };
+                    if (typeof queueMicrotask === 'function') queueMicrotask(flush);
+                    else Promise.resolve().then(flush);
+                });
+                observer.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
+                window.addEventListener('pagehide', () => observer && observer.disconnect(), { once: true });
             }
         }
         if (document.body) start();

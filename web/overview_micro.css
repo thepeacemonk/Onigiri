@@ -1,0 +1,252 @@
+/* Micro shares its information hierarchy between the Overview and Settings. */
+.overview-center-container.micro-overview {
+    align-self: flex-start;
+    padding-top: 58px;
+}
+.micro-overview .overview-profile-bar,
+.onigiri-micro-overview .osw-preview-ovstyle-profilebar {
+    display: none;
+}
+.micro-overview .overview-title,
+.onigiri-micro-overview .osw-preview-ovstyle-title {
+    max-width: 100%;
+    margin: 0 0 8px;
+    font-size: 16px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.overview-container.onigiri-micro-overview,
+.osw-preview-ovstyle-wrap.onigiri-micro-overview {
+    width: min(280px, 100%);
+    max-width: 280px;
+    box-sizing: border-box;
+}
+.onigiri-micro-overview .stats-container,
+.onigiri-micro-overview .osw-preview-ovstyle-box {
+    width: 100%;
+    padding: 10px !important;
+    margin-bottom: 8px;
+}
+.onigiri-micro-counts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.onigiri-micro-counts .stats-row,
+.onigiri-micro-counts .osw-preview-ovstyle-row {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    font-size: 11px;
+    line-height: 1.3;
+    text-align: center;
+}
+.onigiri-micro-counts .stats-row > span:first-child,
+.onigiri-micro-counts .osw-preview-ovstyle-row > span:first-child {
+    max-width: 100%;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.onigiri-micro-counts .stats-row > span:last-child,
+.onigiri-micro-counts .osw-preview-ovstyle-bubble {
+    min-width: 0;
+    padding: 2px 9px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+}
+.onigiri-micro-overview .onigiri-deck-progress {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 8px;
+    margin-top: 0;
+    padding-top: 8px;
+}
+.onigiri-micro-overview .onigiri-deck-progress-heading {
+    grid-column: 2;
+    grid-row: 1;
+    margin: 0;
+    font-size: 11px;
+}
+.onigiri-micro-overview .onigiri-deck-progress-heading > span {
+    display: none;
+}
+.onigiri-micro-overview .onigiri-deck-progress-track {
+    grid-column: 1;
+    grid-row: 1;
+    height: 4px;
+    margin: 0;
+    background: rgba(127, 127, 127, 0.18);
+}
+.onigiri-micro-overview .onigiri-deck-progress-meta {
+    grid-column: 1 / -1;
+    margin: 0;
+    gap: 4px;
+    font-size: 10px;
+}
+.onigiri-micro-overview .onigiri-deck-progress-details {
+    grid-column: 1 / -1;
+    margin: 0;
+    font-size: 10px;
+}
+.onigiri-micro-overview .onigiri-learning-due-notice {
+    margin: 6px 0 0;
+    font-size: 10px;
+    line-height: 1.3;
+}
+.onigiri-micro-overview .onigiri-learning-due-notice.is-empty,
+.onigiri-micro-overview .onigiri-learning-due-notice p:nth-of-type(n+2) {
+    display: none;
+}
+.onigiri-micro-overview .onigiri-learning-due-notice p { margin: 0; }
+
+/* A single frame contains the real Island and the Micro card. */
+.overview-center-container.micro-overview.has-micro-island { padding-top: 14px; }
+.onigiri-micro-island-group {
+    width: min(360px, 100%);
+    max-width: 360px;
+    box-sizing: border-box;
+    background: var(--overview-box-bg, var(--ovstyle-box-bg, var(--canvas-inset)));
+    color: var(--fg, var(--ovstyle-text));
+    border: var(--overview-box-stroke, var(--ovstyle-box-stroke, 1px)) solid var(--overview-box-border, var(--ovstyle-box-border, var(--border)));
+    border-radius: 24px;
+    overflow: hidden;
+    backdrop-filter: blur(var(--overview-box-blur, var(--ovstyle-box-blur, 0px)));
+}
+.onigiri-micro-island-group #onigiri-reviewer-header.is-island {
+    position: relative !important;
+    top: auto !important;
+    left: auto !important;
+    right: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 3px !important;
+    box-sizing: border-box;
+    z-index: 4;
+}
+.onigiri-micro-island-group .onigiri-island-surface { display: none; }
+.onigiri-micro-island-group .onigiri-island-shell,
+.onigiri-micro-island-group .onigiri-island-bar { width: 100%; }
+.onigiri-micro-island-group #onigiri-reviewer-header .onigiri-reviewer-header-buttons {
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+.onigiri-micro-island-group .onigiri-island-notice { max-width: 100%; }
+.onigiri-micro-island-group .overview-title,
+.onigiri-micro-island-group .osw-preview-ovstyle-title { padding: 0 10px; margin-bottom: 0; }
+.onigiri-micro-island-group .overview-container.onigiri-micro-overview {
+    width: 100%;
+    max-width: none;
+    margin-bottom: 0;
+}
+.onigiri-micro-island-group .stats-container,
+.onigiri-micro-island-group .osw-preview-ovstyle-box {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    clip-path: none;
+    backdrop-filter: none;
+    margin-bottom: 0;
+}
+.onigiri-micro-island-group .onigiri-overview-segments {
+    width: calc(100% - 20px);
+    margin: 0 10px 10px;
+}
+.osw-preview-ovstyle-wrap.onigiri-micro-island-group { width: min(360px, 100%); max-width: 360px; }
+.onigiri-micro-preview-dock { position: relative; width: 100%; min-height: 42px; }
+.onigiri-micro-preview-dock > .osw-preview-rprog-wrap {
+    position: relative;
+    inset: auto;
+    padding: 3px;
+    gap: 0;
+}
+.onigiri-micro-preview-dock .osw-preview-rdock-surface { display: none; }
+.onigiri-micro-preview-dock .osw-preview-rprog-card { display: none; }
+.onigiri-micro-island-group .onigiri-island-notice {
+    position: relative;
+    top: auto;
+    left: auto;
+    transform: none;
+    width: 100%;
+}
+/* Keep count colours explicit when the summary shares the Island surface. */
+.onigiri-micro-overview .new-count-bubble {
+    background-color: var(--overview-new-bubble-bg, #55a8de);
+    color: var(--overview-new-count-fg, #ffffff);
+}
+.onigiri-micro-overview .learn-count-bubble {
+    background-color: var(--overview-learn-bubble-bg, #ed5e68);
+    color: var(--overview-learn-count-fg, #ffffff);
+}
+.onigiri-micro-overview .review-count-bubble {
+    background-color: var(--overview-review-bubble-bg, #15d48b);
+    color: var(--overview-review-count-fg, #123d2e);
+}
+.onigiri-micro-counts > :nth-child(1) {
+    --micro-counter-color: var(--micro-new-color, var(--overview-new-bubble-bg, #55a8de));
+}
+.onigiri-micro-counts > :nth-child(2) {
+    --micro-counter-color: var(--micro-learn-color, var(--overview-learn-bubble-bg, #ed5e68));
+}
+.onigiri-micro-counts > :nth-child(3) {
+    --micro-counter-color: var(--micro-review-color, var(--overview-review-bubble-bg, #15d48b));
+}
+.onigiri-micro-island-group .onigiri-micro-counts > div > span:first-child {
+    color: var(--micro-counter-color);
+}
+/* The embedded preview follows the Overview Dock, including wrapped rows. */
+.onigiri-micro-preview-dock .osw-preview-rdock-island {
+    width: 100%;
+    max-width: 100%;
+}
+.onigiri-micro-preview-dock .osw-preview-rdock-island-host { padding-top: 0; }
+.onigiri-micro-preview-dock .osw-preview-rdock-bar {
+    width: 100%;
+    min-height: 42px;
+    justify-content: center;
+    flex-wrap: wrap;
+    padding: 4px 6px;
+}
+.onigiri-micro-island-group .onigiri-rubber-dock,
+.onigiri-micro-preview-dock .osw-preview-rdock-strip {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2px;
+}
+.onigiri-micro-preview-dock .osw-preview-rdock-item {
+    flex: none;
+    width: 34px;
+    height: 34px;
+}
+.onigiri-micro-preview-dock .osw-preview-rdock-ink-icon {
+    width: 17px;
+    height: 17px;
+}
+.onigiri-micro-preview-dock .osw-preview-rdock-notice {
+    position: relative;
+    top: auto;
+    left: auto;
+    transform: none;
+    max-width: 100%;
+}
+
+/* Micro occupies the same top anchor in the preview as the live Overview. */
+.osw-preview-ovstyle-canvas .osw-preview-stage-center.is-micro {
+    align-items: flex-start;
+    padding: 58px 20px 20px;
+    transform: none;
+}
+.osw-preview-ovstyle-canvas .osw-preview-stage-center.is-micro.is-micro-island {
+    padding-top: 14px;
+}

@@ -22,9 +22,29 @@ from .picker_chrome import (
     segment_bar_qss,
     title_qss,
 )
+from collections import OrderedDict
 from .emoji_sprites import EMOJI_SPRITES
 from .system_icons import pickable_system_icons
 from ..core.translations import tr_literal
+
+_SVG_TEXT_CACHE = OrderedDict()
+_SVG_TEXT_CACHE_MAX = 512
+
+
+def _read_svg_text_cached(filepath: str) -> str:
+    abs_path = os.path.abspath(filepath)
+    st = os.stat(abs_path)
+    key = (abs_path, st.st_mtime_ns, st.st_size)
+    cached = _SVG_TEXT_CACHE.get(key)
+    if cached is not None:
+        _SVG_TEXT_CACHE.move_to_end(key)
+        return cached
+    with open(abs_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    _SVG_TEXT_CACHE[key] = text
+    while len(_SVG_TEXT_CACHE) > _SVG_TEXT_CACHE_MAX:
+        _SVG_TEXT_CACHE.popitem(last=False)
+    return text
 
 
 class LongPressIconCell(QFrame):
@@ -116,6 +136,20 @@ class LongPressIconCell(QFrame):
             painter.fillRect(rect, color)
 
 
+class _ClickableIconCell(QFrame):
+    """Lightweight clickable cell emitting a Qt signal (avoids widget-closure ref cycles)."""
+
+    clicked = pyqtSignal(str, object)
+
+    def __init__(self, value, parent=None):
+        super().__init__(parent)
+        self._value = value
+
+    def mousePressEvent(self, event):
+        self.clicked.emit(self._value, self)
+        super().mousePressEvent(event)
+
+
 class DeckIconPickerDialog(QDialog):
     iconSelected = pyqtSignal(str)
     colorsChanged = pyqtSignal(dict)
@@ -147,6 +181,8 @@ class DeckIconPickerDialog(QDialog):
         self.preview_color_key = preview_color_key or (self.color_options[0].get("key") if self.color_options else None)
         self._color_buttons = {}
         self._cell_widgets = {}
+        self._pixmap_cache = {}
+        self.finished.connect(self._clear_picker_caches)
         self._has_color_mode_pairs = self._color_options_have_mode_pairs()
         self.setWindowTitle(self._title)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -589,13 +625,29 @@ class DeckIconPickerDialog(QDialog):
         """Modern, theme-aware scrollbar matching the rest of Onigiri's dialogs."""
         return scroll_qss(self._pal)
 
+    def _clear_picker_caches(self, *_args):
+        self._cell_widgets.clear()
+        self._pixmap_cache.clear()
+        self.deleteLater()
+
+    def _drop_cell_widget(self, widget):
+        if widget is None:
+            return
+        key = widget.property("_onigiri_icon_key")
+        if key is not None and self._cell_widgets.get(key) is widget:
+            self._cell_widgets.pop(key, None)
+
     def _search_field(self, placeholder, on_text):
         search = QLineEdit()
         search.setPlaceholderText(placeholder)
         search.setFixedHeight(38)
         search.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         search.setStyleSheet(search_qss(self._pal))
-        search.textChanged.connect(lambda text: on_text(text.strip().lower()))
+        debounce = QTimer(search)
+        debounce.setSingleShot(True)
+        debounce.setInterval(120)
+        debounce.timeout.connect(lambda: on_text(search.text().strip().lower()))
+        search.textChanged.connect(lambda _text: debounce.start())
         return search
 
     def _grid_panel(self, scroll):
@@ -632,8 +684,10 @@ class DeckIconPickerDialog(QDialog):
         def render(filter_text=""):
             while flow.count():
                 item = flow.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                w = item.widget()
+                if w:
+                    self._drop_cell_widget(w)
+                    w.deleteLater()
             for item in all_items:
                 if item.get("is_add_button"):
                     flow.addWidget(self._icon_cell(item, image_mode=False))
@@ -670,15 +724,21 @@ class DeckIconPickerDialog(QDialog):
         def render(filter_text=""):
             while flow.count():
                 item = flow.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                w = item.widget()
+                if w:
+                    self._drop_cell_widget(w)
+                    w.deleteLater()
             for item in items:
                 haystack = f"{item.get('label', '')} {item.get('name', '')}".lower()
                 if filter_text and filter_text not in haystack:
                     continue
                 flow.addWidget(self._icon_cell(item, image_mode=image_mode))
 
-        search.textChanged.connect(lambda text: render(text.strip().lower()))
+        debounce = QTimer(search)
+        debounce.setSingleShot(True)
+        debounce.setInterval(120)
+        debounce.timeout.connect(lambda: render(search.text().strip().lower()))
+        search.textChanged.connect(lambda _text: debounce.start())
         render()
         return tab
 
@@ -698,8 +758,10 @@ class DeckIconPickerDialog(QDialog):
         def render(filter_text=""):
             while flow.count():
                 item = flow.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                w = item.widget()
+                if w:
+                    self._drop_cell_widget(w)
+                    w.deleteLater()
             for emoji in self.EMOJIS:
                 haystack = f"{emoji.get('label', '')} {emoji.get('value', '')}".lower()
                 if filter_text and filter_text not in haystack:
@@ -754,7 +816,7 @@ class DeckIconPickerDialog(QDialog):
 
     def _emoji_cell(self, emoji):
         value = f"emoji:{emoji['value']}"
-        cell = QFrame()
+        cell = _ClickableIconCell(value)
         cell.setFixedSize(ICON_CELL_SIZE, ICON_CELL_SIZE)
         cell.setToolTip(emoji.get("label", emoji["value"]))
         cell.setStyleSheet(self._cell_style(value == self.current_icon))
@@ -771,11 +833,9 @@ class DeckIconPickerDialog(QDialog):
             label.setStyleSheet("background: transparent; border: none; font-size: 26px;")
         layout.addWidget(label)
         cell.setCursor(Qt.CursorShape.PointingHandCursor)
+        cell.setProperty("_onigiri_icon_key", value)
         self._cell_widgets[value] = cell
-        def select_emoji(event, v=value, c=cell):
-            self._select_pending_icon(v, c)
-            return None
-        cell.mousePressEvent = select_emoji
+        cell.clicked.connect(self._select_pending_icon)
         return cell
 
     def _custom_emoji_row(self):
@@ -842,16 +902,20 @@ class DeckIconPickerDialog(QDialog):
 
     def _render_emoji_svg_to_label(self, filepath, label):
         try:
-            renderer = QSvgRenderer(filepath)
             dpr = label.devicePixelRatioF() if hasattr(label, "devicePixelRatioF") else 1.0
-            pixmap = QPixmap(int(26 * dpr), int(26 * dpr))
-            pixmap.setDevicePixelRatio(dpr)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            renderer.render(painter, svg_contain_rect(renderer, 26))
-            painter.end()
+            cache_key = ("emoji", filepath, round(dpr, 2))
+            pixmap = self._pixmap_cache.get(cache_key)
+            if pixmap is None:
+                renderer = QSvgRenderer(filepath)
+                pixmap = QPixmap(int(26 * dpr), int(26 * dpr))
+                pixmap.setDevicePixelRatio(dpr)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(pixmap)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                renderer.render(painter, svg_contain_rect(renderer, 26))
+                painter.end()
+                self._pixmap_cache[cache_key] = pixmap
             label.setPixmap(pixmap)
         except Exception:
             label.setText("?")
@@ -892,31 +956,34 @@ class DeckIconPickerDialog(QDialog):
             # "inset" token is an rgba() string Qt can't parse.
             cell = LongPressIconCell(item["name"], self._select_pending_icon, on_delete, preview, bg_color=self._pal["surface_solid"], fill_color=icon_color)
         else:
-            cell = QFrame()
-            def select_icon(event, v=item["name"], c=cell):
-                self._select_pending_icon(v, c)
-                return None
-            cell.mousePressEvent = select_icon
+            cell = _ClickableIconCell(item["name"])
+            cell.clicked.connect(self._select_pending_icon)
 
         cell.setFixedSize(ICON_CELL_SIZE, ICON_CELL_SIZE)
         cell.setStyleSheet(self._cell_style(item["name"] == self.current_icon))
         layout = QVBoxLayout(cell)
         layout.setContentsMargins(6, 6, 6, 6)
         if image_mode:
-            pixmap = QPixmap(item["path"])
-            if not pixmap.isNull():
-                dpr = preview.devicePixelRatioF() if hasattr(preview, "devicePixelRatioF") else 1.0
-                scaled = pixmap.scaled(
-                    int(24 * dpr), int(24 * dpr),
-                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-                scaled.setDevicePixelRatio(dpr)
+            dpr = preview.devicePixelRatioF() if hasattr(preview, "devicePixelRatioF") else 1.0
+            cache_key = ("img", item["path"], round(dpr, 2))
+            scaled = self._pixmap_cache.get(cache_key)
+            if scaled is None:
+                pixmap = QPixmap(item["path"])
+                if not pixmap.isNull():
+                    scaled = pixmap.scaled(
+                        int(24 * dpr), int(24 * dpr),
+                        Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    )
+                    scaled.setDevicePixelRatio(dpr)
+                    self._pixmap_cache[cache_key] = scaled
+            if scaled is not None and not scaled.isNull():
                 preview.setPixmap(scaled)
         else:
             self._render_svg_to_label(item["path"], preview)
         layout.addWidget(preview)
         if not is_custom:
             cell.setCursor(Qt.CursorShape.PointingHandCursor)
+        cell.setProperty("_onigiri_icon_key", item["name"])
         self._cell_widgets[item["name"]] = cell
         return cell
 
@@ -924,22 +991,25 @@ class DeckIconPickerDialog(QDialog):
         if not filepath or not os.path.exists(filepath):
             return QIcon()
         try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                svg_xml = f.read()
-            if "currentColor" in svg_xml:
-                svg_xml = svg_xml.replace("currentColor", color)
-            renderer = QSvgRenderer(svg_xml.encode("utf-8"))
             dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
-            pixmap = QPixmap(int(size * dpr), int(size * dpr))
-            pixmap.setDevicePixelRatio(dpr)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            renderer.render(painter, svg_contain_rect(renderer, size))
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            painter.fillRect(QRectF(0, 0, size, size), QColor(color))
-            painter.end()
+            cache_key = ("icon", filepath, str(color), int(size), round(dpr, 2))
+            pixmap = self._pixmap_cache.get(cache_key)
+            if pixmap is None:
+                svg_xml = _read_svg_text_cached(filepath)
+                if "currentColor" in svg_xml:
+                    svg_xml = svg_xml.replace("currentColor", color)
+                renderer = QSvgRenderer(svg_xml.encode("utf-8"))
+                pixmap = QPixmap(int(size * dpr), int(size * dpr))
+                pixmap.setDevicePixelRatio(dpr)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(pixmap)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                renderer.render(painter, svg_contain_rect(renderer, size))
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                painter.fillRect(QRectF(0, 0, size, size), QColor(color))
+                painter.end()
+                self._pixmap_cache[cache_key] = pixmap
             return QIcon(pixmap)
         except Exception:
             return QIcon()
@@ -947,22 +1017,25 @@ class DeckIconPickerDialog(QDialog):
     def _render_svg_to_label(self, filepath, label):
         color = self._gallery_icon_color()
         try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                svg_xml = f.read()
-            if "currentColor" in svg_xml:
-                svg_xml = svg_xml.replace("currentColor", color)
-            renderer = QSvgRenderer(svg_xml.encode("utf-8"))
             dpr = label.devicePixelRatioF() if hasattr(label, "devicePixelRatioF") else 1.0
-            pixmap = QPixmap(int(22 * dpr), int(22 * dpr))
-            pixmap.setDevicePixelRatio(dpr)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            renderer.render(painter, svg_contain_rect(renderer, 22))
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            painter.fillRect(QRectF(0, 0, 22, 22), QColor(color))
-            painter.end()
+            cache_key = ("label", filepath, str(color), round(dpr, 2))
+            pixmap = self._pixmap_cache.get(cache_key)
+            if pixmap is None:
+                svg_xml = _read_svg_text_cached(filepath)
+                if "currentColor" in svg_xml:
+                    svg_xml = svg_xml.replace("currentColor", color)
+                renderer = QSvgRenderer(svg_xml.encode("utf-8"))
+                pixmap = QPixmap(int(22 * dpr), int(22 * dpr))
+                pixmap.setDevicePixelRatio(dpr)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(pixmap)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                renderer.render(painter, svg_contain_rect(renderer, 22))
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                painter.fillRect(QRectF(0, 0, 22, 22), QColor(color))
+                painter.end()
+                self._pixmap_cache[cache_key] = pixmap
             label.setPixmap(pixmap)
         except Exception:
             label.setText("?")

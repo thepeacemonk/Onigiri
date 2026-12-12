@@ -107,15 +107,17 @@ class _EmbedFilter(QObject):
         return False
 
 
-_state: dict = {"addcards": None, "overlay": None, "filter": None}
+_state: dict = {"addcards": None, "overlay": None, "filter": None, "curtain_gen": 0}
 
 
-def drop_curtain() -> None:
+def drop_curtain(gen: Optional[int] = None) -> None:
     """Tear down the anti-flash curtain put up by open_inline.
 
     Called from the `ba:embed-ready` pycmd that addcard.js fires from
     its reveal() once the editor body has had a chance to settle. Safe
     to call multiple times — second+ calls are no-ops."""
+    if gen is not None and gen != _state.get("curtain_gen"):
+        return
     c = _state.pop("curtain", None)
     _state.pop("drop_curtain", None)
     if c is not None:
@@ -139,6 +141,7 @@ def close_inline() -> None:
 
     # Clear state FIRST so the patched ac._close (which calls back into
     # close_inline) returns immediately on its recursive entry.
+    _state["curtain_gen"] = _state.get("curtain_gen", 0) + 1
     _state["addcards"] = None
     _state["overlay"] = None
     _state["filter"] = None
@@ -173,6 +176,19 @@ def close_inline() -> None:
         except Exception:
             pass
     if ac is not None:
+        # Stop the inline chevron-refresh QTimer parented to `ac` before tearing
+        # down the embedded QMainWindow so it cannot keep firing on dead widgets.
+        timer = getattr(ac, "_ba_history_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+                timer.deleteLater()
+            except Exception:
+                pass
+            try:
+                ac._ba_history_timer = None
+            except Exception:
+                pass
         # Use AddCards' own teardown method (synchronous). Going through
         # the public .close() would route via ifCanClose → editor.call_-
         # after_note_saved, which never completes when we've reparented
@@ -188,6 +204,10 @@ def close_inline() -> None:
                 ac.close()
             except Exception:
                 pass
+        try:
+            ac.deleteLater()
+        except Exception:
+            pass
     # Restore the sidebar's active tab.
     try:
         w = getattr(mw, "web", None)
@@ -195,6 +215,26 @@ def close_inline() -> None:
             w.eval("window.__baSetActive && window.__baSetActive('decks');")
     except Exception:
         pass
+
+
+_EMBEDDED_ADDCARDS_CLS: Any = None
+
+
+def _get_embedded_addcards_cls() -> Any:
+    """Cache the AddCards subclass once so PyQt does not leak a C++ QMetaObject per open."""
+    global _EMBEDDED_ADDCARDS_CLS
+    if _EMBEDDED_ADDCARDS_CLS is None:
+        from aqt.addcards import AddCards
+
+        class _EmbeddedAddCards(AddCards):  # type: ignore[misc, valid-type]
+            _ba_suppress_show = True
+
+            def show(self) -> None:  # noqa: D401 — Qt method override
+                if not self._ba_suppress_show:
+                    super().show()
+
+        _EMBEDDED_ADDCARDS_CLS = _EmbeddedAddCards
+    return _EMBEDDED_ADDCARDS_CLS
 
 
 def open_inline(parent_mw: Any = None) -> None:
@@ -255,18 +295,7 @@ def open_inline(parent_mw: Any = None) -> None:
         pass
 
     try:
-        from aqt.addcards import AddCards
-        # Anki's AddCards.__init__ ends with `self.show()`, which would
-        # flash the standalone QMainWindow on screen for one paint before
-        # we reparent its central widget into the overlay and hide the
-        # window. Subclassing to no-op `show()` keeps it invisible from
-        # the start; everything else (geometry restore, hook firing,
-        # central-widget construction via _redress) still runs in the
-        # parent constructor.
-        class _EmbeddedAddCards(AddCards):  # type: ignore[misc, valid-type]
-            def show(self) -> None:  # noqa: D401 — Qt method override
-                pass
-        ac = _EmbeddedAddCards(parent_mw)
+        ac = _get_embedded_addcards_cls()(parent_mw)
     except Exception:
         # Anki's normal flow as a last resort.
         try:
@@ -280,13 +309,17 @@ def open_inline(parent_mw: Any = None) -> None:
             pass
         return
 
+    overlay = None
+    flt = None
     try:
+        _state["addcards"] = ac
         central = ac.centralWidget()
 
         # Build an overlay frame holding the redressed AddCards centralWidget.
         # No back button — the sidebar already has a "Decks" item, and we
         # mark "Add" as active there so the user knows what tab they're on.
         overlay = QFrame(parent_mw.form.centralwidget)
+        _state["overlay"] = overlay
         overlay.setObjectName("ba-embed")
         # Palette + autoFillBackground paints the QFrame opaque in the
         # native paint path, beating any first-frame transparency before
@@ -349,16 +382,18 @@ def open_inline(parent_mw: Any = None) -> None:
         # the editor, sandboxed iframe, etc.), fall back to loadFinished
         # plus a short grace, and a hard cap so the user is never
         # stranded behind paper.
+        curtain_gen = _state.get("curtain_gen", 0) + 1
+        _state["curtain_gen"] = curtain_gen
         try:
             page = ac.editor.web.page()
 
-            def _on_loaded(_ok: bool) -> None:
-                QTimer.singleShot(280, drop_curtain)
+            def _on_loaded(_ok: bool, _g: int = curtain_gen) -> None:
+                QTimer.singleShot(280, lambda: drop_curtain(_g))
 
             page.loadFinished.connect(_on_loaded)
         except Exception:
             pass
-        QTimer.singleShot(2000, drop_curtain)
+        QTimer.singleShot(2000, lambda _g=curtain_gen: drop_curtain(_g))
 
         # Resize the overlay with the main window.
         flt = _EmbedFilter(overlay)
@@ -405,12 +440,20 @@ def open_inline(parent_mw: Any = None) -> None:
         # down the overlay too. We monkey-patch _close — the legitimate
         # cleanup path — to call our close_inline after.
         try:
+            import weakref as _weakref
             orig_close = ac._close
-            def _wrapped_close(orig=orig_close) -> None:
+            ac_ref = _weakref.ref(ac)
+            def _wrapped_close(orig=orig_close, ref=ac_ref) -> None:
+                target = ref()
+                if target is not None:
+                    try:
+                        target._close = orig  # type: ignore[assignment]
+                    except Exception:
+                        pass
                 try:
                     orig()
                 finally:
-                    if _state.get("addcards") is ac:
+                    if target is not None and _state.get("addcards") is target:
                         close_inline()
             ac._close = _wrapped_close  # type: ignore[assignment]
         except Exception:
@@ -421,12 +464,14 @@ def open_inline(parent_mw: Any = None) -> None:
             f"[anki-design.embed] failed: {e}\n{traceback.format_exc()}",
             flush=True,
         )
-        # Best-effort cleanup, then fall back to the standalone window.
+        # Tear down partial embed state cleanly, then fall back to standalone AddCards.
+        if flt is not None and _state.get("filter") is None:
+            _state["filter"] = flt
         try:
             close_inline()
         except Exception:
             pass
         try:
-            ac.show()
+            parent_mw.onAddCard()
         except Exception:
             pass

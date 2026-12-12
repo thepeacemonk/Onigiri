@@ -14,9 +14,10 @@
     // Anki injects `background-position-y: -44px` inline — kill it so
     // we don't get a horizontal banding artifact.
     try {
-      document.body.style.removeProperty("background-position-y");
-      document.body.style.removeProperty("background-position");
-      document.body.style.removeProperty("background-image");
+      var st = document.body.style;
+      if (st.getPropertyValue("background-position-y")) st.removeProperty("background-position-y");
+      if (st.getPropertyValue("background-position")) st.removeProperty("background-position");
+      if (st.getPropertyValue("background-image")) st.removeProperty("background-image");
     } catch (_) {}
   }
 
@@ -104,16 +105,45 @@
   // styles permanently from CSS, so observe and re-strip when it reappears.
   function watchBody() {
     if (!document.body || !window.MutationObserver) return;
-    var mo = new MutationObserver(function () {
-      cleanupBody();
-      wrapAnswer();
+    var styleQueued = false;
+    var styleMo = new MutationObserver(function () {
+      if (styleQueued) return;
+      styleQueued = true;
+      var flush = function () {
+        styleQueued = false;
+        cleanupBody();
+        styleMo.takeRecords();
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(flush);
+      else Promise.resolve().then(flush);
     });
-    mo.observe(document.body, {
+    styleMo.observe(document.body, {
       attributes: true,
       attributeFilter: ["style"],
-      childList: true,
-      subtree: true,
     });
+
+    var qaQueued = false;
+    var qaTarget = document.getElementById("qa") || document.body;
+    var qaMo = new MutationObserver(function () {
+      if (qaQueued) return;
+      qaQueued = true;
+      var flush = function () {
+        qaQueued = false;
+        wrapAnswer();
+        qaMo.takeRecords();
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(flush);
+      else Promise.resolve().then(flush);
+    });
+    qaMo.observe(qaTarget, {
+      childList: true,
+      subtree: qaTarget === document.body,
+    });
+
+    window.addEventListener("pagehide", function () {
+      styleMo.disconnect();
+      qaMo.disconnect();
+    }, { once: true });
   }
 
   // Click-the-card to reveal: clicking anywhere on the card area while in

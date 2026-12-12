@@ -209,6 +209,8 @@ def _icon_data_uri(path: Path | None) -> str:
         mime = "image/png" if path.suffix.lower() == ".png" else "image/svg+xml"
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         uri = f"data:{mime};base64,{encoded}"
+        if len(_icon_data_cache) >= 128:
+            _icon_data_cache.pop(next(iter(_icon_data_cache)))
         _icon_data_cache[cache_key] = uri
         return uri
     except OSError:
@@ -326,9 +328,15 @@ def generate_top_bar_html_and_css(
     if conf is None:
         conf = config.get_config_readonly()
     mode = dock_mode(conf)
-    base_html, base_css = patcher.generate_reviewer_top_bar_html_and_css(
-        include_overview_class=include_overview_class
-    )
+    try:
+        base_html, base_css = patcher.generate_reviewer_top_bar_html_and_css(
+            include_overview_class=include_overview_class,
+            css_only=(mode != "static"),
+        )
+    except TypeError:
+        base_html, base_css = patcher.generate_reviewer_top_bar_html_and_css(
+            include_overview_class=include_overview_class
+        )
     if not base_html.strip() or mode == "static":
         return base_html, base_css
 
@@ -355,6 +363,9 @@ def generate_top_bar_html_and_css(
         return header_html, full_css
 
     # mode == "island"
+    notification_style = (
+        "minimal" if conf.get("onigiri_island_notification_style") == "minimal" else "expanding"
+    )
     dock_items_html = _render_icon_buttons(items, "onigiri-dock-item", conf)
     goo = resolve_goo_palette(conf)
     header_style = (
@@ -373,7 +384,7 @@ def generate_top_bar_html_and_css(
         else ""
     )
     header_html = f"""
-    <div id="onigiri-reviewer-header" class="header is-island" style="{header_style}">
+    <div id="onigiri-reviewer-header" class="header is-island" data-notification-style="{notification_style}" style="{header_style}">
         <div class="onigiri-island-shell">
             <span class="onigiri-island-surface" aria-hidden="true"></span>
             <div class="onigiri-island-bar">

@@ -184,6 +184,7 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
   const TRASH='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>',RESTORE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8v5h5M5 13a7 7 0 1 0 2-6"/></svg>',PLUS='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',NOTE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h5"/></svg>',FOLDER='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',PENCIL='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',UNGROUP='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 15 4 20"/><path d="M15 9l5-5"/><path d="M4 15h5v5M20 9h-5V4"/></svg>',BACK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>',CHECK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',TAKEOUT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/></svg>',STACK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 14 9 5 9-5"/></svg>';
   function safe(value){return String(value||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
   function stripHtml(value){const node=document.createElement("div");node.innerHTML=value||"";return(node.textContent||"").replace(/\s+/g," ").trim();}
+  function plainBody(note){if(note.__plainBody===undefined)note.__plainBody=stripHtml(note.body_md);return note.__plainBody;}
   const DARK_NOTE_COLORS={"#ffd2d2":"#704146","#ffdfbf":"#704d38","#fff0a8":"#67582d","#c9efcf":"#345e48","#c7e8f7":"#315569","#d4dcff":"#414979","#e6d0f5":"#59436b","#f5d0e0":"#6b4156","#d8dcd9":"#4b504c"};function normalizeHex(value){let h=String(value||"").trim().replace("#","");if(h.length===3)h=h.split("").map((c)=>c+c).join("");return/^[0-9a-f]{6}$/i.test(h)?"#"+h.toLowerCase():"";}function hexToRgb(hex){const h=normalizeHex(hex).slice(1);return[parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];}function rgbToHex(rgb){return"#"+rgb.map((n)=>Math.max(0,Math.min(255,Math.round(n))).toString(16).padStart(2,"0")).join("");}function mixHex(a,b,amount){const x=hexToRgb(a),y=hexToRgb(b);return rgbToHex(x.map((n,i)=>n+(y[i]-n)*amount));}function paperForTheme(value){const source=normalizeHex(value);return!source||!isDark?source:(DARK_NOTE_COLORS[source]||mixHex(source,"#23211f",.52));}const INK_DARK="#241f1b",INK_LIGHT="#fffdf7";function relLuminance(color){const rgb=hexToRgb(color).map((n)=>{const v=n/255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);});return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];}function contrastRatio(a,b){const la=relLuminance(a),lb=relLuminance(b);return (Math.max(la,lb)+.05)/(Math.min(la,lb)+.05);}function textOnPaper(color){const cd=contrastRatio(INK_DARK,color),cl=contrastRatio(INK_LIGHT,color),dark=cd>=cl,ink=dark?INK_DARK:INK_LIGHT,best=dark?cd:cl;if(best>=4.5)return ink;const extreme=dark?"#000000":"#ffffff";return contrastRatio(extreme,color)>best?extreme:ink;}function mutedInk(fg,paper,amount,minRatio){for(let step=amount;step>0;step-=.06){const candidate=mixHex(fg,paper,step);if(contrastRatio(candidate,paper)>=minRatio)return candidate;}return fg;}
   function iconHtml(value){if(!value)return"";const base=ctx.addonBase||"";if(value.indexOf("emoji:")===0){const emoji=value.slice(6),asset=(ctx.emojiSprites||{})[emoji];return asset?'<img src="'+base+'system_files/emojis/'+safe(asset)+'">':safe(emoji);}if(value.indexOf("system:")===0){const src=base+"system_files/system_icons/available_for_users/"+value.slice(7);return'<span class="hashi-sysmask" style="-webkit-mask-image:url(&quot;'+safe(src)+'&quot;);mask-image:url(&quot;'+safe(src)+'&quot;)"></span>';}return'<img src="'+base+'user_files/custom_deck_icons/'+safe(value)+'">';}
   function relativeDate(iso){const date=new Date(iso);if(isNaN(date))return"";const days=Math.floor((Date.now()-date.getTime())/86400000);if(days<1)return tS("hashi_today","today");if(days<2)return tS("hashi_yesterday","yesterday");const pattern=tS("hashi_days_ago","{}d ago");return pattern.replace("{}",days);}
@@ -200,7 +201,7 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
   function itemForKey(key){const id=key.slice(2);if(key.charAt(0)==="g"){const group=groupById(id);return group?{kind:"group",group:group}:null;}const note=active.find((n)=>n.id===id)||trashed.find((n)=>n.id===id);return note?{kind:"note",note:note}:null;}
   function noteItems(list){return list.map((note)=>({kind:"note",note:note}));}
   function topLevelItems(){const items=noteItems(active.filter((note)=>!note.group||!groupById(note.group)));groups.forEach((group)=>{if(notesInGroup(group.id).length)items.push({kind:"group",group:group});});return items;}
-  function matches(note){if(!query)return true;const haystack=[note.title,stripHtml(note.body_md),(note.tags||[]).join(" ")].join(" ").toLowerCase();return haystack.includes(query);}
+  function matches(note){if(!query)return true;if(note.__searchHaystack===undefined)note.__searchHaystack=[note.title,plainBody(note),(note.tags||[]).join(" ")].join(" ").toLowerCase();return note.__searchHaystack.includes(query);}
   function currentItems(){if(view==="trash")return noteItems(trashed.filter(matches));if(query)return noteItems(active.filter(matches));if(openGroup)return noteItems(notesInGroup(openGroup));return topLevelItems();}
 
   // Sort keys other than "manual" also have to rank group cards, so every key
@@ -241,7 +242,7 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
   function paintPaper(card,note){const paper=paperForTheme(normalizeHex(note.bg_color||note.color));card.style.setProperty("--card-accent",paper||accent);if(!paper)return"";const fg=textOnPaper(paper);card.style.setProperty("--card-fill",paper);card.style.setProperty("--card-fg",fg);card.style.setProperty("--card-fg2",mutedInk(fg,paper,.30,4.5));card.style.setProperty("--card-fg3",mutedInk(fg,paper,.48,3));card.style.setProperty("--card-soft","color-mix(in srgb, "+fg+" 11%, transparent)");return fg;}
   function noteCard(note){const card=document.createElement("article");card.className="card";card.dataset.key="n:"+note.id;
     paintPaper(card,note);card.style.setProperty("--priority",priorityColor(note.priority));
-    const body=stripHtml(note.body_md).slice(0,280),tags=(note.tags||[]).slice(0,3).map((tag)=>"#"+safe(tag)).join(" · ");
+    const body=plainBody(note).slice(0,280),tags=(note.tags||[]).slice(0,3).map((tag)=>"#"+safe(tag)).join(" · ");
     let actions="";
     if(view==="trash")actions='<button data-act="restore" title="'+safe(tS("hashi_restore","Restore"))+'">'+RESTORE+'</button><button data-act="delete" title="'+safe(tS("hashi_delete_forever","Delete forever"))+'">'+TRASH+'</button>';
     else{if(openGroup&&!query)actions+='<button data-act="takeout" title="'+safe(tS("hashi_take_out_of_group","Take out of group"))+'">'+TAKEOUT+'</button>';
@@ -263,7 +264,7 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
   function groupCard(group){const card=document.createElement("article");card.className="card groupcard";card.dataset.key="g:"+group.id;
     const members=notesInGroup(group.id),shown=members.slice(0,members.length>4?3:4);
     const tiles=shown.map((note)=>{const probe=document.createElement("div"),fg=paintPaper(probe,note),paper=probe.style.getPropertyValue("--card-fill");
-      const face=iconHtml(note.icon)||('<span>'+safe((note.title||stripHtml(note.body_md)||tS("hashi_empty_note","Empty note")).slice(0,22))+'</span>');
+      const face=iconHtml(note.icon)||('<span>'+safe((note.title||plainBody(note)||tS("hashi_empty_note","Empty note")).slice(0,22))+'</span>');
       return '<div class="group-tile" style="'+(paper?"background:"+paper+";color:"+fg+";":"")+'">'+face+'</div>';}).join("");
     const overflow=members.length>4?'<div class="group-tile more">+'+(members.length-3)+'</div>':'';
     card.innerHTML='<div class="card-top"><div class="card-icon">'+FOLDER+'</div><div class="card-title-wrap"><div class="card-title group-title">'+safe(group.title||tS("hashi_group","Group"))+'</div><div class="card-age">'+members.length+" "+safe(tS("hashi_group_notes_suffix","notes"))+'</div></div></div><div class="group-mini">'+tiles+overflow+'</div><div class="actions"><button data-act="rename" title="'+safe(tS("hashi_rename_group","Rename group"))+'">'+PENCIL+'</button><button data-act="ungroup" title="'+safe(tS("hashi_ungroup","Ungroup"))+'">'+UNGROUP+'</button></div>'+SEL_BADGE;
@@ -279,12 +280,16 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
     return card;}
   function ungroup(group){ensureManual();let next=topLevelItems().length;notesInGroup(group.id).forEach((note)=>{note.group="";note.order=next++;});groups=groups.filter((other)=>other.id!==group.id);
     if(openGroup===group.id)openGroup=null;selection.delete("g:"+group.id);persistLayout();render();}
-  function startRename(el,group){if(!el)return;el.setAttribute("contenteditable","true");el.classList.add("editing");el.focus();
+  function startRename(el,group){if(!el)return;if(el.__hashiRenameCleanup)el.__hashiRenameCleanup();
+    el.setAttribute("contenteditable","true");el.classList.add("editing");el.focus();
     const range=document.createRange();range.selectNodeContents(el);const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);
-    const commit=()=>{el.removeAttribute("contenteditable");el.classList.remove("editing");
+    const onKey=(event)=>{if(event.key==="Enter"){event.preventDefault();el.blur();}else if(event.key==="Escape"){event.preventDefault();el.textContent=group.title;el.blur();}};
+    const cleanup=()=>{el.removeEventListener("keydown",onKey);el.removeEventListener("blur",commit);if(el.__hashiRenameCleanup===cleanup)delete el.__hashiRenameCleanup;};
+    const commit=()=>{cleanup();el.removeAttribute("contenteditable");el.classList.remove("editing");
       group.title=(el.textContent||"").trim().slice(0,80)||tS("hashi_group","Group");el.textContent=group.title;persistLayout();renderChrome();};
+    el.__hashiRenameCleanup=cleanup;
     el.addEventListener("blur",commit,{once:true});
-    el.addEventListener("keydown",(event)=>{if(event.key==="Enter"){event.preventDefault();el.blur();}else if(event.key==="Escape"){event.preventDefault();el.textContent=group.title;el.blur();}});}
+    el.addEventListener("keydown",onKey);}
 
   function newCard(){const card=document.createElement("article");card.className="card newcard";card.innerHTML='<div class="new-plus">'+PLUS+'</div><div class="new-title">'+safe(tS("hashi_new_note","New note"))+'</div><div class="new-sub">'+safe(tS("hashi_new_note_sub","Capture it before it slips away"))+'</div>';card.addEventListener("click",()=>{if(!suppressClick)openNote("hashi:new");});return card;}
   function emptyState(message,sub){const state=document.createElement("div");state.className="empty-state";state.innerHTML='<div class="empty-orbit">'+NOTE+'</div><div class="empty-title">'+safe(message)+'</div><div class="empty-sub">'+safe(sub||"")+'</div>';return state;}
@@ -375,19 +380,31 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
   // the multi-card ghost stack and edge auto-scroll all need live coordinates
   // the native drag events never give up.
   const grid=$("grid"),canvas=document.querySelector(".canvas");
-  let pending=null,drag=null,suppressClick=false;
+  let pending=null,drag=null,suppressClick=false,dragRaf=0,lastDragEvt=null;
   const canArrange=()=>view==="active"&&!query;   // trash and search results stay fixed
   const canMerge=()=>canArrange()&&!openGroup;    // no groups inside groups
+  function removeDragListeners(){
+    window.removeEventListener("pointermove",onPointerMove);
+    window.removeEventListener("pointerup",onPointerUp);
+    window.removeEventListener("pointercancel",cancelDrag);
+    window.removeEventListener("blur",cancelDrag);
+    if(dragRaf){cancelAnimationFrame(dragRaf);dragRaf=0;}
+    lastDragEvt=null;
+  }
   grid.addEventListener("pointerdown",(event)=>{
     if(event.button!==0||!canArrange())return;
     const card=event.target.closest(".card[data-key]");
     if(!card||event.target.closest("button")||event.target.closest("[contenteditable='true']"))return;
     pending={card:card,x:event.clientX,y:event.clientY};
     window.addEventListener("pointermove",onPointerMove);
-    window.addEventListener("pointerup",onPointerUp,{once:true});});
+    window.addEventListener("pointerup",onPointerUp);
+    window.addEventListener("pointercancel",cancelDrag);
+    window.addEventListener("blur",cancelDrag);});
   function onPointerMove(event){
+    if(!pending&&!drag){removeDragListeners();return;}
     if(!drag){if(Math.hypot(event.clientX-pending.x,event.clientY-pending.y)<6)return;startDrag(event);}
-    updateDrag(event);}
+    lastDragEvt={clientX:event.clientX,clientY:event.clientY};
+    if(!dragRaf){dragRaf=requestAnimationFrame(()=>{dragRaf=0;if(drag&&lastDragEvt)updateDrag(lastDragEvt);});}}
   function startDrag(event){const key=pending.card.dataset.key;
     if(!selection.has(key)){selection.clear();syncSelection();}
     const keys=selection.has(key)?renderedItems.map(keyOf).filter((k)=>selection.has(k)):[key];
@@ -449,15 +466,16 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
     if(drag.holder.parentNode)drag.holder.remove();
     drag.els.forEach((el)=>el.classList.remove("is-dragging"));
     document.body.classList.remove("is-dragging-cards");}
-  function onPointerUp(){window.removeEventListener("pointermove",onPointerMove);
+  function onPointerUp(){removeDragListeners();
     if(!drag){pending=null;return;}
     const mergeKey=drag.merge?drag.merge.dataset.key:null,index=dropIndex(),keys=drag.keys;
     endDragVisuals();drag=null;pending=null;
     suppressClick=true;setTimeout(()=>{suppressClick=false;},0);
     if(mergeKey)applyMerge(keys,mergeKey);else applyReorder(keys,index);
     persistLayout();render();}
-  function cancelDrag(){if(!drag)return;endDragVisuals();drag=null;pending=null;
-    window.removeEventListener("pointermove",onPointerMove);
+  function cancelDrag(){removeDragListeners();
+    if(!drag){pending=null;return;}
+    endDragVisuals();drag=null;pending=null;
     suppressClick=true;setTimeout(()=>{suppressClick=false;},0);render();}
   function applyReorder(keys,index){ensureManual();
     const moving=renderedItems.filter((item)=>keys.includes(keyOf(item)));
@@ -488,7 +506,8 @@ const HASHI_DATA = /*__HASHI_DATA__*/null;
 
   // ── Wiring ─────────────────────────────────────────────────────────────────
   $("newBtn").addEventListener("click",()=>openNote("hashi:new"));
-  $("search").addEventListener("input",(event)=>{query=event.target.value.trim().toLowerCase();selection.clear();render();});
+  let searchTimer=0;
+  $("search").addEventListener("input",(event)=>{const val=event.target.value.trim().toLowerCase();clearTimeout(searchTimer);searchTimer=setTimeout(()=>{query=val;selection.clear();render();},120);});
   grid.addEventListener("click",(event)=>{if(event.target===grid&&selection.size)clearSelection();});
   const segButtons=Array.from($("viewseg").querySelectorAll("button")),segThumb=$("segThumb");
   function moveThumb(){const current=segButtons.find((button)=>button.classList.contains("on"))||segButtons[0];if(!current)return;segThumb.style.width=current.offsetWidth+"px";segThumb.style.transform="translateX("+current.offsetLeft+"px)";}

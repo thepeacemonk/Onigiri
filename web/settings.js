@@ -67,6 +67,42 @@
   let deferringPreviewRefresh = false;
   const FLUSH_DELAY = 300;
 
+  // Node-scoped cleanup registry so ResizeObservers, preview loops, and open
+  // popups are torn down whenever a tab/page re-renders or the dialog closes.
+  // Passing a `slot` replaces and disposes any previous cleanup registered on
+  // the same `(node, slot)` so repeated preview repaints cannot accumulate
+  // stale closures or detached DOM subtrees.
+  const activeNodeCleanups = new Set();
+  function registerNodeCleanup(node, dispose, slot) {
+    if (!node || typeof dispose !== "function") return function () {};
+    if (slot) {
+      const slots = node.__oswCleanupSlots || (node.__oswCleanupSlots = {});
+      if (typeof slots[slot] === "function") slots[slot]();
+    }
+    const entry = { node: node, dispose: dispose, slot: slot || null };
+    activeNodeCleanups.add(entry);
+    const cleanup = function () {
+      if (!activeNodeCleanups.delete(entry)) return;
+      if (slot && node.__oswCleanupSlots && node.__oswCleanupSlots[slot] === cleanup) {
+        delete node.__oswCleanupSlots[slot];
+      }
+      try { dispose(); } catch (_err) { /* ignore */ }
+    };
+    if (slot) node.__oswCleanupSlots[slot] = cleanup;
+    return cleanup;
+  }
+  function disposeSubtree(root) {
+    activeNodeCleanups.forEach(function (entry) {
+      if (!root || !entry.node || !entry.node.isConnected || root === entry.node || root.contains(entry.node)) {
+        activeNodeCleanups.delete(entry);
+        if (entry.slot && entry.node && entry.node.__oswCleanupSlots) {
+          delete entry.node.__oswCleanupSlots[entry.slot];
+        }
+        try { entry.dispose(); } catch (_err) { /* ignore */ }
+      }
+    });
+  }
+
   // ── helpers ────────────────────────────────────────────────────────────────
 
   function el(tag, className, text) {
@@ -241,6 +277,9 @@
       // Python resolves Sync with Anki from Anki's current mode. Repaint
       // the open settings window after the preference has been persisted.
       if (res.localization) applyLocalization(res.localization);
+      if (typeof res.onekoBirthday === "string" && fieldById.oneko_preview) {
+        fieldById.oneko_preview.onekoAssets.birthday = res.onekoBirthday;
+      }
       if (res.appearance && !("onigiri_theme_mode" in pending)) {
         CTX.dark = res.appearance.dark;
         CTX.palette = res.appearance.palette;
@@ -401,6 +440,9 @@
      plain input — a cascade or a native picker can move them without the click
      that would otherwise have repainted them. */
   function refreshGamesFields() {
+    document.querySelectorAll(".osw-oneko-panel").forEach(function (node) {
+      node.__syncOneko?.();
+    });
     Array.prototype.forEach.call(document.querySelectorAll(".osw-gamechoice"), function (node) {
       if (node.__syncGameChoice) node.__syncGameChoice();
     });
@@ -700,6 +742,7 @@
       const picker = el("div", "osw-select-menu");
       const trigger = el("button", "osw-select-menu-trigger");
       trigger.type = "button";
+      trigger.setAttribute("aria-label", field.label);
       trigger.setAttribute("aria-haspopup", "listbox");
       trigger.setAttribute("aria-expanded", "false");
       const selected = (field.options || []).filter(function (opt) { return opt.value === values[field.id]; })[0] || (field.options || [])[0] || {};
@@ -708,7 +751,8 @@
       const list = el("div", "osw-select-menu-list");
       list.setAttribute("role", "listbox");
       control.__selectList = list;
-      const floating = field.id === "pomodoro_start_sound" || field.id === "pomodoro_end_sound";
+      const floating = field.id.startsWith("g_oneko_") ||
+        field.id === "pomodoro_start_sound" || field.id === "pomodoro_end_sound";
       let detachObserver = null;
 
       function positionList() {
@@ -740,8 +784,19 @@
 
       function onKeydown(event) {
         if (event.key === "Escape") {
+          event.preventDefault();
           close();
           trigger.focus();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          const options = Array.from(list.querySelectorAll("[role=option]"));
+          const index = options.indexOf(document.activeElement);
+          const next = index < 0 ? (event.key === "ArrowDown" ? 0 : options.length - 1) :
+            (index + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+          event.preventDefault();
+          options[next]?.focus();
+        } else if (event.key === "Tab") {
+          close();
+          trigger.focus({ preventScroll: true });
         }
       }
 
@@ -749,6 +804,8 @@
       // can collapse cleanly. A custom select's list is intentionally outside
       // the row, though; let this one row escape while its menu is open.
       function setOpen(open) {
+        const wasOpen = picker.classList.contains("is-open");
+        if (open === wasOpen) return;
         if (floating && open) {
           document.querySelectorAll(".osw-select-menu-list.is-floating").forEach(function (other) {
             if (other !== list && other.__closePicker) other.__closePicker();
@@ -758,6 +815,11 @@
         trigger.setAttribute("aria-expanded", open ? "true" : "false");
         const fieldHost = control.closest("[data-field-host]");
         if (fieldHost) fieldHost.classList.toggle("has-open-select", open);
+        if (open) {
+          document.addEventListener("click", close);
+        } else {
+          document.removeEventListener("click", close);
+        }
         if (floating) {
           if (open) {
             list.classList.add("is-floating");
@@ -790,6 +852,7 @@
         setOpen(false);
       }
       list.__closePicker = close;
+      registerNodeCleanup(picker, close);
       trigger.addEventListener("click", function (event) {
         event.stopPropagation();
         setOpen(!picker.classList.contains("is-open"));
@@ -805,12 +868,12 @@
           bridge("osw:haptic:1");
           close();
           setValue(field.id, opt.value);
+          if (floating) trigger.focus({ preventScroll: true });
         });
         list.appendChild(option);
       });
       picker.appendChild(trigger);
       picker.appendChild(list);
-      document.addEventListener("click", close);
       control.appendChild(picker);
       row.appendChild(control);
       return row;
@@ -1301,7 +1364,7 @@
       ratio = Math.max(0, Math.min(1, ratio));
       let rawVal = min + ratio * (max - min);
       let stepped = Math.round((rawVal - min) / step) * step + min;
-      stepped = Math.max(min, Math.min(max, stepped));
+      stepped = Math.max(min, Math.min(max, Number(stepped.toFixed(6))));
 
       if (stepped !== lastHapticVal) {
         lastHapticVal = stepped;
@@ -1322,6 +1385,8 @@
       updateFromClientX(e.clientX);
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+      window.addEventListener("blur", onPointerUp);
     }
 
     function onPointerMove(e) {
@@ -1329,15 +1394,18 @@
       updateFromClientX(e.clientX);
     }
 
-    function onPointerUp(e) {
+    function onPointerUp() {
       if (!isDragging) return;
       isDragging = false;
       card.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
     }
 
     track.addEventListener("pointerdown", onPointerDown);
+    registerNodeCleanup(card, onPointerUp);
 
     // An alpha slider's value lives inside another field's colour, so it has to
     // be repainted whenever that colour — or the theme deciding which colour it
@@ -4377,7 +4445,12 @@
     const shell = openPickerShell(field.label || str("color", "Color"));
     shell.modal.classList.add("osw-colorpick-modal");
     const original = String(initial || "");
-    const editor = mountColorEditor(shell.body, original);
+    const bedField = field.id.startsWith("g_oneko_bed_") && fieldById.oneko_bed_preview;
+    const bedPreview = bedField ? renderOnekoBedPreview(bedField) : null;
+    if (bedPreview) shell.body.appendChild(bedPreview);
+    const editor = mountColorEditor(shell.body, original, bedPreview
+      ? function (hex) { bedPreview.__syncOneko({ [field.id]: hex }); }
+      : undefined);
     const footer = el("div", "osw-settings-picker-footer");
     const defaultColor = restoreTo === undefined ? field.default : restoreTo;
     const restoreAvailable = canRestore === undefined
@@ -4421,6 +4494,45 @@
     return target ? vals[target.id] || "" : "";
   }
 
+  function fontImportButton(className, onImported) {
+    const button = el("button", className, str("add_your_font", "Add Your Own Font") + " (.ttf)");
+    button.type = "button";
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      button.classList.add("is-busy");
+      call("osw:font_import:").then(function (res) {
+        if (!res || !res.ok) {
+          toast(res && res.error || str("autosave_error", "Could not import font"));
+          return;
+        }
+        if (res.cancelled) return;
+        let faces = document.getElementById("osw-imported-font-faces");
+        if (!faces) {
+          faces = document.createElement("style");
+          faces.id = "osw-imported-font-faces";
+          document.head.appendChild(faces);
+        }
+        faces.textContent = res.css || "";
+        CTX.fontGallery = res.fonts;
+        Object.values(fieldById).forEach(function (field) {
+          if (field.type !== "font") return;
+          const options = new Map((field.options || []).map(function (option) { return [option.value, option]; }));
+          res.fonts.forEach(function (option) { options.set(option.value, option); });
+          field.options = Array.from(options.values());
+        });
+        const galleryGrid = document.querySelector(".osw-font-gallery-grid");
+        if (galleryGrid) paintFontGallery(galleryGrid);
+        if (onImported) onImported(res.added);
+      }).catch(function (error) {
+        toast(String(error));
+      }).finally(function () {
+        button.disabled = false;
+        button.classList.remove("is-busy");
+      });
+    });
+    return button;
+  }
+
   function openFontPicker(field) {
     const shell = openPickerShell(field.label || str("fonts", "Fonts"));
     shell.modal.classList.add("osw-fontpick-modal");
@@ -4436,6 +4548,14 @@
     search.setAttribute("aria-label", str("search", "Search fonts"));
     const grid = el("div", "osw-fontpick-grid");
     shell.body.appendChild(search);
+    const importFont = fontImportButton("osw-settings-picker-btn", function (added) {
+      if (!settingsPicker || settingsPicker.root !== shell.root) return;
+      selected = added || selected;
+      search.value = "";
+      paint();
+      const chosen = grid.querySelector(".selected");
+      if (chosen) chosen.scrollIntoView({ block: "nearest" });
+    });
     shell.body.appendChild(grid);
 
     // The same always-visible swatch row as the icon picker, below the list.
@@ -4564,6 +4684,7 @@
     save.type = cancel.type = reset.type = "button";
     footer.appendChild(save);
     footer.appendChild(cancel);
+    footer.appendChild(importFont);
     footer.appendChild(reset);
     shell.modal.appendChild(footer);
     search.addEventListener("input", paint);
@@ -4656,9 +4777,17 @@
     ICON_POPUP_COMPANIONS["rdock_icon_" + key] = ["rdock_icon_color_" + key];
   });
 
+  ["study", "options", "custom", "description", "reveal", "rebuild", "empty"].forEach(function (key) {
+    ICON_POPUP_COMPANIONS["overview_icon_" + key] = ["overview_icon_color_" + key];
+  });
+
   let iconPicker = null; // null when closed
-  let userIcons = (CTX.iconPicker || []).filter(function (i) { return !i.system; });
-  const systemIcons = (CTX.iconPicker || []).filter(function (i) { return i.system; });
+  const _hydratedIcons = (CTX.iconPicker || []).map(function (i) {
+    if (i.url) return i;
+    return Object.assign({}, i, { url: (CTX.iconAssets || {})[i.name] || "" });
+  }).filter(function (i) { return !!i.url; });
+  let userIcons = _hydratedIcons.filter(function (i) { return !i.system; });
+  const systemIcons = _hydratedIcons.filter(function (i) { return i.system; });
 
   function iconPickerOpen() { return iconPicker !== null; }
 
@@ -5072,7 +5201,7 @@
 
     // Reuses the same `gallery` slot as openGallery so the two popovers can
     // never both be open (closeGallery() above already guards the reverse case).
-    gallery = { field: field, root: root, close: close };
+    gallery = { field: field, root: root, close: close, onKey: onKey };
     paintGrid();
   }
 
@@ -5261,16 +5390,29 @@
      every resize so widening the window brings the full words straight
      back. Options without a `short` never change. */
   function observeHeaderCompact(head) {
+    let ro = null;
+    let wasConnected = head.isConnected;
+    let dispose = function () {};
     function update() {
+      if (!head.isConnected) {
+        if (wasConnected) dispose();
+        return;
+      }
+      wasConnected = true;
       head.classList.remove("is-compact");
       if (head.scrollWidth > head.clientWidth + 1) head.classList.add("is-compact");
     }
     update();
     if (window.ResizeObserver) {
-      new ResizeObserver(update).observe(head);
+      ro = new ResizeObserver(update);
+      ro.observe(head);
     } else {
       window.addEventListener("resize", update);
     }
+    dispose = registerNodeCleanup(head, function () {
+      if (ro) { ro.disconnect(); ro = null; }
+      else window.removeEventListener("resize", update);
+    });
   }
 
   function renderHeadChoice(field, card) {
@@ -6750,7 +6892,7 @@
     widget.style.setProperty("--prepw-box-stroke", stroke + "px");
     widget.style.setProperty("--prepw-box-blur", ((blur / 100) * 20).toFixed(1) + "px");
     const head = el("div", "onigiri-widget-head");
-    head.appendChild(el("h3", "", str("prep_widget_title", "Study Plans")));
+    head.appendChild(el("h3", "", str("prep_widget_title", "Prep Station")));
     widget.appendChild(head);
     const cards = el("div", "prep-plan-cards");
     const plans = [
@@ -7788,14 +7930,9 @@
   // 9-step level ramp matches the real widget's CSS vars exactly.
   function heatmapLevelVars(colorFull, colorZero, isNight) {
     const vars = { "--heatmap-level-0": colorZero, "--heatmap-future-0": colorZero };
-    const hsl = hexToHsl(colorFull);
-    const h = hsl[0], s = hsl[1];
     for (let i = 1; i <= 8; i += 1) {
       const t = i / 8;
-      let levelL, levelS;
-      if (isNight) { levelL = 0.38 + t * 0.46; levelS = s * Math.max(0.75, 1.0 - t * 0.22); }
-      else { levelL = 0.90 - t * 0.53; levelS = s * (0.55 + t * 0.45); }
-      vars["--heatmap-level-" + i] = hslToHex(h, levelS, levelL);
+      vars["--heatmap-level-" + i] = i === 8 ? colorFull : mixColors(colorFull, colorZero, t);
       const futureRatio = 0.08 + t * 0.62;
       vars["--heatmap-future-" + i] = isNight
         ? mixColors("#ffffff", colorZero, futureRatio)
@@ -8028,6 +8165,8 @@
     Object.keys(levelVars).forEach(function (k) { container.style.setProperty(k, levelVars[k]); });
 
     const shapeMask = heatmapShapeMaskUrl(vals);
+    container.classList.toggle("heatmap-native-square",
+      !!shapeMask && shapeMask === iconAssetUrl("system:square.svg"));
     if (shapeMask) {
       const safeMask = String(shapeMask).replace(/"/g, "%22");
       container.style.setProperty("--heatmap-shape-mask", 'url("' + safeMask + '")');
@@ -8104,8 +8243,12 @@
       return;
     }
     stage.__heatmapStructKey = structKey;
-    if (stage.__heatmapContainer && stage.__heatmapContainer.__particles) {
-      stage.__heatmapContainer.__particles.destroy();
+    if (stage.__heatmapContainer) {
+      if (typeof stage.__heatmapContainer.__heatmapCleanup === "function") {
+        stage.__heatmapContainer.__heatmapCleanup();
+      } else if (stage.__heatmapContainer.__particles) {
+        stage.__heatmapContainer.__particles.destroy();
+      }
     }
 
     stage.innerHTML = "";
@@ -8130,22 +8273,24 @@
     window.OnigiriHeatmap.render(
       container, HEATMAP_PREVIEW_DATA, previewConfig
     );
+    registerNodeCleanup(stage, function () {
+      if (stage.__heatmapContainer === container) stage.__heatmapContainer = null;
+      if (typeof container.__heatmapCleanup === "function") container.__heatmapCleanup();
+      else if (container.__particles) container.__particles.destroy();
+    }, "heatmap_preview");
     heatmapPaintCosmetics(container, vals, isDark);
   };
 
   // ── Overview Style preview ─────────────────────────────────────────────────
   //
-  // The Overviewer/Congrats card (settings/_page_overviews.py:587-1525): box,
-  // Study Now button and the three card-count colours, floated on the same
-  // backdrop as the Overviewer Background section's own preview (OVERVIEW_BG_KEYS)
-  // so the two sections agree on what the box sits over. Title/count labels are
-  // hardcoded demo text, matching the legacy Qt preview's own hardcoded sample
-  // strings (_draw_overview_style_sample never runs them through tr()).
+  // Match the current Overview layout, using the production deck-progress
+  // renderer and stylesheet with a coherent, localized sample deck. The
+  // backdrop is shared with Overview Background's preview (OVERVIEW_BG_KEYS).
 
   const OVSTYLE_TONE_FALLBACK = {
     box_bg: "#f3f3f3", box_border: "#e0e0e0", study_button: "#0077C8",
-    new_bubble: "#1e8cff", new_text: "#ffffff", learn_bubble: "#19c96b", learn_text: "#ffffff",
-    review_bubble: "#ff5757", review_text: "#ffffff"
+    new_bubble: "#1e8cff", new_text: "#ffffff", learn_bubble: "#ff5757", learn_text: "#ffffff",
+    review_bubble: "#19c96b", review_text: "#ffffff"
   };
 
   /* Overview Style keeps its own light/dark colours always split (legacy's
@@ -8195,6 +8340,15 @@
     return Math.max(minimum, Math.min(maximum, number));
   }
 
+  function ovstyleStudyTextColor(color) {
+    const channels = hexToRgb(color).map(function (channel) {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#ffffff";
+  }
+
   function ovstyleFontStack(fieldId, fallback) {
     const field = fieldById[fieldId] || {};
     const selected = values[fieldId];
@@ -8226,8 +8380,17 @@
 
     if (stage.__ovstylePreviewResizeObserver) stage.__ovstylePreviewResizeObserver.disconnect();
     if (typeof ResizeObserver !== "undefined") {
-      stage.__ovstylePreviewResizeObserver = new ResizeObserver(fit);
-      stage.__ovstylePreviewResizeObserver.observe(stage);
+      const ro = new ResizeObserver(fit);
+      stage.__ovstylePreviewResizeObserver = ro;
+      ro.observe(stage);
+      if (typeof registerNodeCleanup === "function") {
+        registerNodeCleanup(stage, function () {
+          if (stage.__ovstylePreviewResizeObserver === ro) {
+            ro.disconnect();
+            stage.__ovstylePreviewResizeObserver = null;
+          }
+        }, "ovstyle_ro");
+      }
     }
     fit();
   }
@@ -8247,17 +8410,19 @@
   }
 
   PREVIEW_PAINTERS.overview_style = function (stage, vals, isDark) {
+    if (typeof disposeSubtree === "function") disposeSubtree(stage);
     stage.innerHTML = "";
     stage.style.padding = "0";
     designerPaintBackdrop(stage, vals, isDark, OVERVIEW_BG_KEYS);
 
     const isMini = vals["ovstyle_design"] === "mini";
+    const isMicro = vals["ovstyle_design"] === "micro";
     const eff = ovstyleEffectValues(vals, isDark);
     const opacity = ovstyleNumber(eff.opacity, 100, 0, 100);
     const blurPx = ovstyleNumber(eff.blur, 0, 0, 100);
     let boxBg = eff.boxBg || (isDark ? "#2c2c2c" : "#f3f3f3");
     let alpha = (isNaN(opacity) ? 100 : opacity) / 100;
-    if (blurPx > 0) alpha = Math.min(alpha, 0.82);
+    if (blurPx > 0) alpha = Math.min(alpha, 0.62);
     if (alpha < 1) boxBg = rgba(boxBg, alpha);
     const boxBorder = eff.boxBorder || (isDark ? "#565656" : "#e0e0e0");
     const boxRadius = ovstyleNumber(eff.radius, 20, 0, 60);
@@ -8289,15 +8454,23 @@
     );
     const subtleFont = ovstyleFontStack("onigiri_font_subtle", mainFont);
     const profileType = vals["modern_menu_profile_type"] || "bar";
-    const showProfileBar = vals["show_overview_profile_bar"] !== false && profileType === "bar";
+    const showProfileBar = !isMicro && vals["show_overview_profile_bar"] !== false && profileType === "bar";
     const showCongratsProfileBar = vals["show_congrats_profile_bar"] !== false && profileType === "bar";
-    const studyText = (vals["overview_study_now_text"] || "").trim() || "Study Now";
+    const configuredStudyText = (vals["overview_study_now_text"] || "").trim();
+    const studyText = !configuredStudyText || configuredStudyText === "Study Now"
+      ? str("study_now", "Study Now") : configuredStudyText;
+    const overviewSample = CTX.overviewPreview || {};
+    const sampleCounts = overviewSample.counts || [31, 0, 0];
 
     const wrapStyle = [
+      "--micro-new-color: " + ovstyleColor(vals, "new_bubble", isDark),
+      "--micro-learn-color: " + ovstyleColor(vals, "learn_bubble", isDark),
+      "--micro-review-color: " + ovstyleColor(vals, "review_bubble", isDark),
       "--ovstyle-box-bg: " + boxBg, "--ovstyle-box-border: " + boxBorder,
       "--ovstyle-box-radius: " + boxRadius + "px", "--ovstyle-box-stroke: " + boxStroke + "px",
       "--ovstyle-box-blur: " + ((blurPx / 100) * 20).toFixed(2) + "px",
       "--ovstyle-study-btn-bg: " + studyBtnColor,
+      "--ovstyle-study-btn-fg: " + ovstyleStudyTextColor(studyBtnColorRaw),
       "--ovstyle-study-btn-radius: " + (studyBtnRadiusPct >= 100 ? "999px" : ((studyBtnRadiusPct / 100) * 24).toFixed(1) + "px"),
       "--ovstyle-study-btn-stroke: " + studyBtnStroke + "px",
       "--ovstyle-study-btn-stroke-style: " + (studyBtnDashed ? "dashed" : "solid"),
@@ -8312,6 +8485,8 @@
       "--ovstyle-description-btn-bg: " + descriptionButtonColor,
       "--ovstyle-description-btn-fg: " + readableTextColor(descriptionButtonColor),
       "--ovstyle-text: " + textColor,
+      "--ovstyle-subtle: " + (vals["theme_subtle_" + (isDark ? "dark" : "light")] || textColor),
+      "--ovstyle-accent: " + (vals["theme_accent_" + (isDark ? "dark" : "light")] || CTX.accent || "#00a982"),
       "--ovstyle-main-size: " + mainFontSize + "px",
       "--ovstyle-font-main: " + mainFont,
       "--ovstyle-font-subtle: " + subtleFont,
@@ -8320,12 +8495,14 @@
     ].join("; ");
 
     const canvas = el("div", "osw-preview-ovstyle-canvas");
-    const holder = el("div", "osw-preview-stage-center " + (isMini ? "is-mini" : "is-pro"));
-    const wrap = el("div", "osw-preview-ovstyle-wrap " + (isMini ? "is-mini" : "is-pro"));
+    const holder = el("div", "osw-preview-stage-center " + (isMicro ? "is-micro" : isMini ? "is-mini" : "is-pro"));
+    const wrap = el("div", "osw-preview-ovstyle-wrap " + (isMini ? "is-mini mini-overview" : "is-pro"));
     wrap.setAttribute("style", wrapStyle);
     const profileBar =
       '<div class="osw-preview-ovstyle-profilebar"><span class="osw-preview-ovstyle-profile-avatar"></span>' +
-      '<span class="osw-preview-ovstyle-profile-name">' + str("profile", "Profile") + '</span><span class="osw-preview-ovstyle-profile-streak">' + str("preview_day_streak", "12 day streak") + '</span></div>';
+      '<span class="osw-preview-ovstyle-profile-name">' + escapeCopy(vals["userName"] || "USER") + '</span>' +
+      (CTX.profileLevel && CTX.profileLevel.enabled ? '<span class="osw-preview-ovstyle-profile-streak">' +
+        escapeCopy(str("level_prefix", "Level") + " " + CTX.profileLevel.level) + '</span>' : '') + '</div>';
     if (ovstyleActiveScreen === "congrats") {
       const message = (vals["overview_congrats_message"] || "").trim() ||
         str("congrats_message", "Congratulations! You have finished this deck for now.");
@@ -8335,35 +8512,72 @@
         '<div class="osw-preview-ovstyle-box"><h3 class="osw-preview-ovstyle-congrats-title">' + str("congratulations", "Congratulations!") + '</h3>' +
         '<p class="osw-preview-ovstyle-congrats-message">' + message + "</p></div>";
     } else {
-      const learningNotice = vals["show_overview_due_later_notice"] !== false
+      const learningNotice = !isMicro && vals["show_overview_due_later_notice"] !== false
         ? '<div class="osw-preview-ovstyle-learning-notice">' +
-            '<p>' + str("preview_next_learning_card", "The next learning card will be ready in 15 minutes.") + '</p>' +
-            '<p>' + str("preview_due_later_today", "3 learning cards are due later today.") + '</p>' +
-            '<button type="button" tabindex="-1" data-preview-inert="true">' + str("one_learning_card_ready_now", "One learning card is ready now.") + '</button>' +
+            '<p>' + str("no_learning_cards_later_today", "No learning cards later today here.") + '</p>' +
           '</div>'
         : "";
       wrap.innerHTML =
         '<div class="osw-preview-ovstyle-title">' + str("title", "Title") + '</div>' +
         (showProfileBar ? profileBar : "") +
-        '<div class="osw-preview-ovstyle-box">' +
-          ovstyleBubbleRow(str("lstats_new", "New"), "123", ovstyleColor(vals, "new_bubble", isDark), ovstyleColor(vals, "new_text", isDark)) +
+        '<div class="osw-preview-ovstyle-box' + (showProfileBar ? '' : ' is-no-profile') + '">' +
+          ovstyleBubbleRow(str("new", "New"), sampleCounts[0], ovstyleColor(vals, "new_bubble", isDark), ovstyleColor(vals, "new_text", isDark)) +
           '<div class="osw-preview-ovstyle-divider"></div>' +
-          ovstyleBubbleRow(str("learning", "Learning"), "321", ovstyleColor(vals, "learn_bubble", isDark), ovstyleColor(vals, "learn_text", isDark)) +
+          ovstyleBubbleRow(str("learning", "Learning"), sampleCounts[1], ovstyleColor(vals, "learn_bubble", isDark), ovstyleColor(vals, "learn_text", isDark)) +
           '<div class="osw-preview-ovstyle-divider"></div>' +
-          ovstyleBubbleRow(str("to_review", "To Review"), "321", ovstyleColor(vals, "review_bubble", isDark), ovstyleColor(vals, "review_text", isDark)) +
+          ovstyleBubbleRow(str("to_review", "To Review"), sampleCounts[2], ovstyleColor(vals, "review_bubble", isDark), ovstyleColor(vals, "review_text", isDark)) +
+          '<div class="osw-preview-ovstyle-divider"></div>' +
+          (overviewSample.deckProgressHtml || "") +
           learningNotice +
         "</div>" +
         '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-button' + (studyBtnAnimated ? " is-animated" : "") + '">' + studyText + "</button>" +
         '<div class="osw-preview-ovstyle-actions-stack">' +
           '<div class="osw-preview-ovstyle-actions">' +
             '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-action-button is-options">' + str("options", "Options") + "</button>" +
-            '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-action-button is-custom-study">' + str("custom_study", "Custom Study") + "</button>" +
+            '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-action-button is-custom-study">' + (isMini ? str("custom", "Custom") : str("custom_study", "Custom Study")) + "</button>" +
             '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-action-button is-description">' + str("description", "Description") + "</button>" +
           "</div>" +
           '<div class="osw-preview-ovstyle-actions osw-preview-ovstyle-reveal-action">' +
             '<button type="button" tabindex="-1" data-preview-inert="true" class="osw-preview-ovstyle-action-button is-options osw-preview-ovstyle-reveal-button">' + str("click_to_reveal", "Click to reveal") + "</button>" +
           "</div>" +
         "</div>";
+    }
+
+    if (isMicro && ovstyleActiveScreen === "overviewer") {
+      wrap.classList.add("onigiri-micro-overview");
+      const box = wrap.querySelector(".osw-preview-ovstyle-box");
+      const counts = el("div", "onigiri-micro-counts");
+      box.querySelectorAll(".osw-preview-ovstyle-row").forEach(function (row) { counts.appendChild(row); });
+      box.querySelectorAll(".osw-preview-ovstyle-divider").forEach(function (node) { node.remove(); });
+      box.prepend(counts);
+    }
+    if ((isMicro || vals["overview_compact_actions"]) && ovstyleActiveScreen === "overviewer") {
+      const menu = el("nav", "onigiri-overview-segments");
+      menu.setAttribute("aria-label", str("overviewer", "Overview"));
+      const defaults = {study: "play", options: "settings-2", custom: "book-open", description: "file-text", reveal: "eye"};
+      const keys = ["study", "options", "custom", "description", "reveal"];
+      const buttons = wrap.querySelectorAll(".osw-preview-ovstyle-button, .osw-preview-ovstyle-action-button");
+      buttons.forEach(function (button, index) {
+        const key = keys[index];
+        const label = button.textContent;
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.classList.add("onigiri-segment");
+        const icon = el("span", "onigiri-segment-icon");
+        icon.setAttribute("aria-hidden", "true");
+        const raw = vals["overview_icon_" + key] || "system:lucide-overview-" + defaults[key] + ".svg";
+        if (raw.indexOf("emoji:") === 0) {
+          icon.classList.add("is-emoji");
+          icon.textContent = raw.slice(6);
+        } else {
+          const url = resolveIconAssetUrl(raw) || resolveIconAssetUrl("system:lucide-overview-" + defaults[key] + ".svg");
+          if (url) icon.style.setProperty("--segment-icon", "url('" + url + "')");
+          icon.style.backgroundColor = vals["overview_icon_color_" + key] || "currentColor";
+        }
+        button.replaceChildren(icon);
+        menu.appendChild(button);
+      });
+      wrap.querySelector(".osw-preview-ovstyle-actions-stack").replaceWith(menu);
     }
 
     [
@@ -8378,7 +8592,21 @@
     holder.appendChild(wrap);
     canvas.appendChild(holder);
     stage.appendChild(canvas);
+    if (isMicro && ovstyleActiveScreen === "overviewer" && vals["reviewer_dock_mode"] === "island" &&
+        vals["hideNativeHeaderAndBottomBar"] !== false && !vals["flowMode"] && PREVIEW_PAINTERS.reviewer_dock) {
+      wrap.classList.add("onigiri-micro-island-group");
+      holder.classList.add("is-micro-island");
+      const dockStage = el("div", "onigiri-micro-preview-dock");
+      wrap.prepend(dockStage);
+      PREVIEW_PAINTERS.reviewer_dock(dockStage, vals, isDark, { surface: "overview" });
+      dockStage.style.background = "transparent";
+    }
     layoutOvstylePreviewViewport(stage, canvas);
+    const compactMenu = wrap.querySelector(".onigiri-overview-segments");
+    if (compactMenu && window.OnigiriReviewerDock) {
+      const cleanup = window.OnigiriReviewerDock.mountCompactActions(compactMenu);
+      if (typeof registerNodeCleanup === "function") registerNodeCleanup(compactMenu, cleanup, "overview_motion");
+    }
   };
 
   // ── Reviewer Bottom Bar preview ────────────────────────────────────────────
@@ -8998,7 +9226,16 @@
     };
   }
 
-  PREVIEW_PAINTERS.reviewer_dock = function (stage, vals, isDark) {
+  PREVIEW_PAINTERS.reviewer_dock = function (stage, vals, isDark, options) {
+    const overviewSurface = options && options.surface === "overview";
+    const dockItemSize = overviewSurface ? 34 : 28;
+    const glyphSize = overviewSurface ? 17 : 14;
+    const dockButtons = RDOCK_PREVIEW_BUTTONS.filter(function (spec) {
+      if (!overviewSurface) return true;
+      if (spec.id === "hashi_notes") return vals["hashi_notes_visible"] !== false && vals["hashi_show_header"] !== false;
+      if (spec.id === "pomodoro") return vals["pomodoro_visible"] !== false && vals["pomodoro_show_header"] !== false;
+      return true;
+    });
     if (stage._rdockCleanup) {
       stage._rdockCleanup();
       stage._rdockCleanup = null;
@@ -9006,20 +9243,21 @@
     stage._triggerDockNotice = null;
     stage.innerHTML = "";
     stage.style.padding = "0";
-    paintResolvedBackdropState(stage, designerBgSourceState(vals, isDark, REVIEWER_BG_KEYS));
+    // An embedded Overview shares its parent frame and backdrop.
+    if (!overviewSurface) paintResolvedBackdropState(stage, designerBgSourceState(vals, isDark, REVIEWER_BG_KEYS));
 
     const mode = vals["reviewer_dock_mode"] || "static";
     const wrap = el("div", "osw-preview-rprog-wrap osw-preview-rdock-wrap" + (isDark ? " is-dark" : ""));
     const data = rprogSample();
-    const progEnabled = vals["rprog_enabled"] !== false;
+    const progEnabled = !overviewSurface && vals["rprog_enabled"] !== false;
     const progPos = vals["rprog_position"] || "right";
     const progChip = progEnabled ? rprogChip(vals, isDark, data) : null;
-    const levelChip = rdockLevelChip(vals, isDark, mode === "island");
+    const levelChip = overviewSurface ? null : rdockLevelChip(vals, isDark, mode === "island");
 
     if (mode !== "island") {
       const header = el("div", "osw-preview-rprog-header" + (mode === "minimal" ? " is-minimal" : ""));
       if (progChip && progPos === "left") header.appendChild(progChip);
-      RDOCK_PREVIEW_BUTTONS.forEach(function (spec) {
+      dockButtons.forEach(function (spec) {
         const label = str(spec.labelKey, spec.fallback);
         if (mode === "minimal") {
           const btn = el("button", "osw-preview-rdock-minbtn");
@@ -9029,13 +9267,13 @@
           const iconVal = vals["rdock_icon_" + spec.id] || spec.defIcon;
           const iconColor = vals["rdock_icon_color_" + spec.id + (isDark ? "_dark" : "_light")] ||
             (isDark ? "#ffffff" : "#17181a");
-          btn.appendChild(designerIconGlyph(iconVal, iconColor, 14));
+          btn.appendChild(designerIconGlyph(iconVal, iconColor, glyphSize));
           header.appendChild(btn);
         } else {
           header.appendChild(el("span", "osw-preview-rprog-btn", label));
         }
       });
-      header.appendChild(levelChip);
+      if (levelChip) header.appendChild(levelChip);
       if (progChip && progPos !== "left") header.appendChild(progChip);
       wrap.appendChild(header);
       wrap.appendChild(el("div", "osw-preview-rprog-card", "Question"));
@@ -9043,7 +9281,7 @@
       return;
     }
 
-    // Island mode: interactive Rubber Dock + downward animated notification preview.
+    const minimalNotice = vals["island_notification_style"] === "minimal";
     const gooColor = rdockNormalizeHex(
       designerPairValue(vals, "rdock_goo_color_light", "rdock_goo_color_dark", "rdock_goo_color_theme_mode", isDark),
       isDark ? "#ffffff" : "#17181a"
@@ -9052,6 +9290,7 @@
 
     const header = el("div", "osw-preview-rdock-island-host");
     const island = el("div", "osw-preview-rdock-island" + (isDark ? " is-dark" : ""));
+    if (minimalNotice) island.classList.add("is-minimal-notice");
     const surface = el("span", "osw-preview-rdock-surface");
     const bar = el("div", "osw-preview-rdock-bar");
     const strip = el("div", "osw-preview-rdock-strip");
@@ -9067,7 +9306,7 @@
     const baseGlyphs = [];
     const inkClones = [];
 
-    RDOCK_PREVIEW_BUTTONS.forEach(function (spec) {
+    dockButtons.forEach(function (spec) {
       const label = str(spec.labelKey, spec.fallback);
       const btn = el("button", "osw-preview-rdock-item");
       btn.type = "button";
@@ -9076,7 +9315,7 @@
       const iconVal = vals["rdock_icon_" + spec.id] || spec.defIcon;
       const iconColor = vals["rdock_icon_color_" + spec.id + (isDark ? "_dark" : "_light")] ||
         (isDark ? "#ffffff" : "#17181a");
-      const glyph = designerIconGlyph(iconVal, iconColor, 14);
+      const glyph = designerIconGlyph(iconVal, iconColor, glyphSize);
       btn.appendChild(glyph);
       strip.appendChild(btn);
 
@@ -9101,13 +9340,15 @@
       progChip.classList.add("is-island");
       info.appendChild(progChip);
     }
-    info.appendChild(levelChip);
+    if (levelChip) info.appendChild(levelChip);
     if (progChip && progPos !== "left") {
       progChip.classList.add("is-island");
       info.appendChild(progChip);
     }
-    bar.appendChild(divider);
-    bar.appendChild(info);
+    if (info.childElementCount) {
+      bar.appendChild(divider);
+      bar.appendChild(info);
+    }
 
     const notice = el("div", "osw-preview-rdock-notice");
     const noticeInner = el("div", "osw-preview-rdock-notice-inner");
@@ -9125,7 +9366,7 @@
     // Measure & wire interactive Rubber Dock + downward expansion springs.
     let stripMetrics = [];
     let stripW = 0;
-    let stripH = 28;
+    let stripH = dockItemSize;
     let barW = 0;
     let barH = 34;
     let activeIdx = -1;
@@ -9136,16 +9377,18 @@
     let alive = true;
     const isAlive = function () { return alive && stage.isConnected; };
 
-    const pillSpring = rdockCreateSprings([0, 28], function (axes) {
+    const pillSpring = rdockCreateSprings([0, dockItemSize], function (axes) {
       const left = axes[0].x;
       const right = axes[1].x;
       const minW = 18;
       const width = Math.max(minW, right - left);
       const center = (left + right) / 2;
       const x = center - width / 2;
-      const itemSize = 28;
+      const selectedMetric = stripMetrics[Math.max(0, activeIdx)];
+      const itemSize = overviewSurface && selectedMetric ? selectedMetric.height : dockItemSize;
       const height = itemSize * Math.max(0.7, Math.min(1.08, Math.sqrt(itemSize / Math.max(1, width))));
-      const top = (stripH - height) / 2;
+      const top = overviewSurface && selectedMetric
+        ? selectedMetric.top + (itemSize - height) / 2 : (stripH - height) / 2;
       indicator.style.left = x.toFixed(1) + "px";
       indicator.style.width = width.toFixed(1) + "px";
       indicator.style.top = top.toFixed(1) + "px";
@@ -9176,27 +9419,29 @@
       surface.style.height = h.toFixed(1) + "px";
       surface.style.borderRadius = r.toFixed(1) + "px";
       island.style.setProperty("--island-height", h.toFixed(1) + "px");
-      notice.style.setProperty("--notice-room", Math.max(0, h - barH).toFixed(1) + "px");
+      const noticeRoom = minimalNotice ? h : Math.max(0, h - barH);
+      notice.style.setProperty("--notice-room", noticeRoom.toFixed(1) + "px");
     }, isAlive);
 
     function measureDock(snapSurface) {
       const sRect = strip.getBoundingClientRect();
       const bRect = bar.getBoundingClientRect();
       if (!sRect.width || !bRect.width) return;
-      stripW = sRect.width;
-      stripH = sRect.height || 28;
-      barW = bRect.width;
-      barH = bRect.height || 34;
+      stripW = overviewSurface ? strip.clientWidth : sRect.width;
+      stripH = (overviewSurface ? strip.clientHeight : sRect.height) || dockItemSize;
+      barW = overviewSurface ? bar.offsetWidth : bRect.width;
+      barH = (overviewSurface ? bar.offsetHeight : bRect.height) || 34;
+      if (minimalNotice) notice.style.setProperty("--island-bar-height", barH + "px");
       stripMetrics = buttons.map(function (btn, idx) {
         const r = btn.getBoundingClientRect();
-        const l = r.left - sRect.left;
-        const w = r.width || 28;
-        const t = r.top - sRect.top;
-        const h = r.height || 28;
+        const l = overviewSurface ? btn.offsetLeft : r.left - sRect.left;
+        const w = (overviewSurface ? btn.offsetWidth : r.width) || dockItemSize;
+        const t = overviewSurface ? btn.offsetTop : r.top - sRect.top;
+        const h = (overviewSurface ? btn.offsetHeight : r.height) || dockItemSize;
         const clone = inkClones[idx];
-        clone.style.left = (l + (w - 14) / 2).toFixed(1) + "px";
-        clone.style.top = (t + (h - 14) / 2).toFixed(1) + "px";
-        return { left: l, right: l + w, cx: l + w / 2 };
+        clone.style.left = (l + (w - glyphSize) / 2).toFixed(1) + "px";
+        clone.style.top = (t + (h - glyphSize) / 2).toFixed(1) + "px";
+        return { left: l, right: l + w, cx: l + w / 2, top: t, height: h };
       });
       if (snapSurface && !noticeOpen) {
         surfaceSpring.move([barW, barH, barH / 2], null, true);
@@ -9249,7 +9494,9 @@
       noticeInner.innerHTML = "";
       const row = el("div", "osw-preview-rdock-notice-row");
       const meta = el("div", "osw-preview-rdock-notice-meta");
-      meta.appendChild(el("span", "osw-preview-rdock-notice-pill", str("notification", "Notification")));
+      if (!minimalNotice) {
+        meta.appendChild(el("span", "osw-preview-rdock-notice-pill", str("notification", "Notification")));
+      }
       const msgCol = el("div", "osw-preview-rdock-notice-copy");
       msgCol.appendChild(el("div", "osw-preview-rdock-notice-title", str("dock_notice_preview_title", "Sync Complete")));
       msgCol.appendChild(el("div", "osw-preview-rdock-notice-sub", str("dock_notice_preview_body", "Collection synchronized")));
@@ -9257,22 +9504,29 @@
       row.appendChild(meta);
       const closeBtn = el("button", "osw-preview-rdock-notice-close", "×");
       closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", str("close", "Close"));
       closeBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         hideDockNotice();
       });
       row.appendChild(closeBtn);
       noticeInner.appendChild(row);
-      const progressTrack = el("div", "osw-preview-rdock-notice-track");
-      progressTrack.appendChild(el("div", "osw-preview-rdock-notice-fill"));
-      noticeInner.appendChild(progressTrack);
+      if (!minimalNotice) {
+        const progressTrack = el("div", "osw-preview-rdock-notice-track");
+        progressTrack.appendChild(el("div", "osw-preview-rdock-notice-fill"));
+        noticeInner.appendChild(progressTrack);
+      }
 
       notice.classList.add("has-message");
       island.classList.add("island-notice");
 
-      const targetW = Math.max(barW || 240, 256);
-      const nHeight = Math.max(54, notice.scrollHeight || 58);
-      surfaceSpring.move([targetW, barH + nHeight, 20], [[380, 24], [300, 22], [300, 22]], false);
+      if (minimalNotice) {
+        surfaceSpring.move([barW || 240, barH, barH / 2], null, true);
+      } else {
+        const targetW = Math.max(barW || 240, 256);
+        const nHeight = Math.max(54, notice.scrollHeight || 58);
+        surfaceSpring.move([targetW, barH + nHeight, 20], [[380, 24], [300, 22], [300, 22]], false);
+      }
       noticeTimer = window.setTimeout(hideDockNotice, 2600);
     }
 
@@ -9324,6 +9578,15 @@
       surfaceSpring.destroy();
       popSprings.forEach(function (s) { s.destroy(); });
     };
+    const dockCleanup = stage._rdockCleanup;
+    if (typeof registerNodeCleanup === "function") {
+      registerNodeCleanup(stage, function () {
+        if (stage._rdockCleanup === dockCleanup) {
+          dockCleanup();
+          stage._rdockCleanup = null;
+        }
+      }, "rdock_preview");
+    }
   };
 
   // ── Sidebar previews (Background / Action Buttons / Deck Icons) ───────────
@@ -9545,8 +9808,17 @@
     }
     if (stage.__sidebarPreviewResizeObserver) stage.__sidebarPreviewResizeObserver.disconnect();
     if (typeof ResizeObserver !== "undefined") {
-      stage.__sidebarPreviewResizeObserver = new ResizeObserver(fitSidebar);
-      stage.__sidebarPreviewResizeObserver.observe(stage);
+      const ro = new ResizeObserver(fitSidebar);
+      stage.__sidebarPreviewResizeObserver = ro;
+      ro.observe(stage);
+      if (typeof registerNodeCleanup === "function") {
+        registerNodeCleanup(stage, function () {
+          if (stage.__sidebarPreviewResizeObserver === ro) {
+            ro.disconnect();
+            stage.__sidebarPreviewResizeObserver = null;
+          }
+        }, "sidebar_ro");
+      }
     }
     fitSidebar();
 
@@ -11444,8 +11716,12 @@
       }
       return paintWidgetGridPreview();
     });
+    let lastDisplayedBgJson = "";
     activeWidgetGridBackgroundReceiver = function (background) {
       if (!canvas.isConnected) return;
+      const sig = JSON.stringify(background || null);
+      if (sig === lastDisplayedBgJson) return;
+      lastDisplayedBgJson = sig;
       displayedMenuBackground = background;
       paintWidgetGridPreview();
     };
@@ -11460,10 +11736,13 @@
           stopWidgetGridBackgroundSync();
           return;
         }
+        if (document.hidden) return;
         bridge("osw:grid_background:");
       }
       syncBackground();
-      widgetGridBackgroundTimer = setInterval(syncBackground, 500);
+      if (values.modern_menu_background_mode === "slideshow") {
+        widgetGridBackgroundTimer = setInterval(syncBackground, 1500);
+      }
     });
     // Older integrations could register a Bento widget at cell zero, which
     // collides with the title widget in a unified grid. Config normalisation
@@ -11805,6 +12084,13 @@
       gamesContextPending = false;
       if (!res || !res.games) return;
       Object.keys(res.games).forEach(function (key) { gamesCtx[key] = res.games[key]; });
+      const fieldValues = res.games.fieldValues || {};
+      Object.keys(fieldValues).forEach(function (id) {
+        if (!(id in pending) && fieldById[id]) {
+          values[id] = fieldValues[id];
+          syncField(id);
+        }
+      });
       refreshGamesLive();
     });
   }
@@ -12012,8 +12298,8 @@
 
     const list = el("div", "osw-gamechoice-list");
     (field.options || []).forEach(function (option) {
-      const card = el("button", "osw-gamechoice-card");
-      card.type = "button";
+      const card = el(option.multiplier_field ? "div" : "button", "osw-gamechoice-card");
+      if (!option.multiplier_field) card.type = "button";
       card.setAttribute("data-value", option.value);
 
       const badge = el("span", "osw-gamechoice-badge");
@@ -12043,6 +12329,35 @@
         check.style.borderColor = option.accent;
       }
       card.appendChild(check);
+      if (option.multiplier_field) {
+        card.classList.add("is-mythical");
+        const choose = el("button", "osw-gamechoice-select");
+        choose.type = "button";
+        choose.setAttribute("aria-label", option.label);
+        Array.from(card.children).forEach(function (node) { choose.appendChild(node); });
+        card.appendChild(choose);
+        const editor = el("label", "osw-mythical-multiplier");
+        editor.appendChild(el("span", "", "×"));
+        const input = document.createElement("input");
+        input.type = "number";
+        input.min = "5";
+        input.step = "1";
+        input.value = Math.max(5, Math.trunc(Number(values[option.multiplier_field]) || 5));
+        input.setAttribute("aria-label", option.multiplier_label || "Difficulty multiplier");
+        input.setAttribute("data-multiplier-field", option.multiplier_field);
+        function writeMultiplier(commit) {
+          const number = Number(input.value);
+          if (!commit && !input.value) return;
+          const next = Number.isFinite(number) ? Math.max(5, Math.trunc(number)) : 5;
+          if (commit) input.value = next;
+          setValue(option.multiplier_field, next, { keepDom: true, debounce: !commit });
+        }
+        input.addEventListener("input", function () { writeMultiplier(false); });
+        input.addEventListener("change", function () { writeMultiplier(true); });
+        input.addEventListener("click", function (event) { event.stopPropagation(); });
+        editor.appendChild(input);
+        card.appendChild(editor);
+      }
 
       card.addEventListener("click", function () {
         bridge("osw:haptic:1");
@@ -12057,6 +12372,11 @@
       Array.prototype.forEach.call(list.querySelectorAll(".osw-gamechoice-card"), function (card) {
         const active = card.getAttribute("data-value") === String(value);
         card.classList.toggle("is-selected", active);
+        const choose = card.querySelector(".osw-gamechoice-select");
+        if (choose) choose.setAttribute("aria-pressed", String(active));
+        else card.setAttribute("aria-pressed", String(active));
+        const multiplier = card.querySelector("[data-multiplier-field]");
+        if (multiplier) multiplier.disabled = !active;
         const option = (field.options || []).filter(function (o) {
           return String(o.value) === card.getAttribute("data-value");
         })[0];
@@ -12435,7 +12755,7 @@
   function renderGamesGallery(section) {
     const host = el("div", "osw-gamegrid");
     (section.cards || []).forEach(function (card) {
-      const tile = el("button", "osw-gamecard" + (card.wide ? " is-wide" : ""));
+      const tile = el("button", "osw-gamecard");
       tile.type = "button";
       tile.setAttribute("data-game-card", card.id);
       if (card.accent) tile.style.setProperty("--osw-gamecard-accent", card.accent);
@@ -12803,6 +13123,7 @@
     const isMinimal = mode === "minimal";
     const isWar = mode === "war";
     const isStatic = vals.g_onigimon_hud_motion === "static";
+    const mainSpriteView = vals.g_onigimon_hud_main_sprite_view === "front" ? "front" : "back";
     const scalePct = Math.max(75, Math.min(135, Number(vals.g_onigimon_hud_scale) || 100));
     const rawOpacity = vals.g_onigimon_hud_opacity;
     const opacityPct = Math.max(
@@ -12854,6 +13175,16 @@
       allyCandidates = companion.sprite ? [companion.sprite] : [];
     }
     allyCandidates = allyCandidates.filter(Boolean);
+    if (mainSpriteView === "back") {
+      const backCandidates = allyCandidates
+        .map(function (u) {
+          return String(u).indexOf("front_default") !== -1
+            ? String(u).replace("front_default", "back_default")
+            : "";
+        })
+        .filter(Boolean);
+      allyCandidates = backCandidates.concat(allyCandidates);
+    }
     if (allyCandidates.indexOf(fallbackAlly) === -1) allyCandidates.push(fallbackAlly);
 
     const bagOpen = Boolean(stage.__onigimonHudPreviewBagOpen) && enabled;
@@ -12892,6 +13223,7 @@
     } else {
       const hudWrap = el("div", "osw-onihud-wrap");
       hudWrap.setAttribute("data-mode", mode);
+      hudWrap.setAttribute("data-main-view", mainSpriteView);
       hudWrap.classList.toggle("is-static", isStatic);
       hudWrap.classList.toggle("has-no-shadow", !shadowOn || alpha <= 0.01);
       hudWrap.classList.toggle("is-light-surface", isLightSurface);
@@ -12935,10 +13267,11 @@
         mainRow.appendChild(bagBtn);
       }
 
-      function makeSpriteImg(urls) {
+      function makeSpriteImg(urls, flip) {
         const img = document.createElement("img");
         img.className = "osw-onihud-sprite";
         img.alt = "";
+        if (flip) img.style.transform = "scaleX(-1)";
         let idx = 0;
         img.src = urls[0] || "";
         img.addEventListener("error", function () {
@@ -12951,7 +13284,7 @@
       function buildFighter(spec) {
         const fighter = el("div", "osw-onihud-fighter osw-onihud-fighter--" + spec.side);
         const sWrap = el("div", "osw-onihud-sprite-wrap");
-        sWrap.appendChild(makeSpriteImg(spec.sprites));
+        sWrap.appendChild(makeSpriteImg(spec.sprites, spec.flip));
         fighter.appendChild(sWrap);
 
         const info = el("div", "osw-onihud-info");
@@ -13028,6 +13361,7 @@
         badgeClass: "is-boost",
         types: [{ label: "electric", bg: "rgba(207,160,29,0.16)", fg: "#cfa01d" }],
         sprites: allyCandidates,
+        flip: mainSpriteView === "front",
       }));
 
       mainRow.appendChild(el("div", "osw-onihud-divider"));
@@ -13141,7 +13475,295 @@
     paintLiveNotification(stage, vals, isDark, payload);
   };
 
+  let onekoEngineLoad;
+
+  function loadOnekoEngine(url) {
+    if (window.OnigiriOneko) return Promise.resolve(window.OnigiriOneko);
+    if (!onekoEngineLoad) {
+      onekoEngineLoad = new Promise(function (resolve, reject) {
+        const script = document.createElement("script");
+        script.src = url;
+        script.onload = function () { resolve(window.OnigiriOneko); };
+        script.onerror = function () {
+          script.remove();
+          onekoEngineLoad = null;
+          reject(new Error("Oneko assets"));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return onekoEngineLoad;
+  }
+
+  function renderOnekoPreview(field) {
+    const host = el("div", "osw-oneko-panel");
+    const room = el("div", "osw-oneko-room");
+    room.setAttribute("aria-label", field.label);
+    host.append(el("div", "osw-row-label", field.label), room);
+
+    let cat = null;
+    let last = "";
+    let disposed = false;
+
+    function sync() {
+      if (disposed || !room.isConnected || !window.OnigiriOneko) return;
+      const prefs = {
+        assetBase: field.onekoAssets.assets,
+        birthday: field.onekoAssets.birthday,
+        skin: values.g_oneko_skin,
+        spriteSrc: values.g_oneko_spriteSrc,
+        scale: values.g_oneko_scale,
+        opacity: values.g_oneko_opacity,
+        hueRotate: values.g_oneko_hueRotate,
+        rotationAmount: values.g_oneko_rotationAmount,
+        seasonal: values.g_oneko_seasonal,
+        speed: values.g_oneko_speed,
+        followDistance: values.g_oneko_followDistance,
+        animationSpeed: values.g_oneko_animationSpeed,
+        followCursor: values.g_oneko_followCursor,
+        friend: values.g_oneko_friend,
+        sleepEnabled: values.g_oneko_sleepEnabled,
+        grabbable: values.g_oneko_grabbable,
+        treats: values.g_oneko_treats,
+        reducedMotion: "rest",
+        persistPosition: false,
+        storageKey: "onigiri:oneko:settings-preview",
+        zIndex: 2,
+      };
+      const signature = JSON.stringify(prefs);
+      if (signature === last) return;
+      last = signature;
+      if (cat) cat.update(prefs);
+      else cat = window.OnigiriOneko.create(prefs, { container: room });
+    }
+
+    host.__syncOneko = sync;
+    registerNodeCleanup(host, function () {
+      disposed = true;
+      cat?.destroy();
+      cat = null;
+    });
+    loadOnekoEngine(field.onekoAssets.engine).then(function () {
+      if (!disposed) requestAnimationFrame(sync);
+    }).catch(function () {
+      if (!disposed) room.textContent = str("oneko_preview_unavailable", "Preview unavailable");
+    });
+    return host;
+  }
+
+  function renderOnekoCoats(field) {
+    const host = el("div", "osw-oneko-panel");
+    host.setAttribute("data-field", field.id);
+    const label = el("div", "osw-row-label", field.label);
+    const list = el("div", "osw-oneko-coats");
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-label", field.label);
+    const cards = field.options.map(function (option) {
+      const card = el("button", "osw-oneko-coat");
+      card.type = "button";
+      card.dataset.value = option.value;
+      const sprite = el("span", "osw-oneko-coat-sprite");
+      sprite.style.backgroundImage = "url(" + JSON.stringify(option.image) + ")";
+      sprite.setAttribute("aria-hidden", "true");
+      card.append(sprite, el("span", "osw-oneko-coat-label", option.label));
+      card.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        setValue("g_oneko_spriteSrc", "");
+        setValue(field.id, option.value);
+      });
+      list.appendChild(card);
+      return card;
+    });
+    host.__syncOneko = function () {
+      cards.forEach(function (card) {
+        const selected = !values.g_oneko_spriteSrc && card.dataset.value === values[field.id];
+        card.setAttribute("aria-pressed", String(selected));
+      });
+    };
+    host.__syncOneko();
+    host.append(label, list);
+    return host;
+  }
+
+  function renderOnekoSoundSamples(field) {
+    const host = el("div", "osw-oneko-panel");
+    const list = el("div", "osw-oneko-samples");
+    const status = el("div", "osw-row-desc");
+    status.setAttribute("role", "status");
+    host.append(el("div", "osw-row-label", field.label), list, status);
+    let audio = null;
+    let playing = null;
+    let generation = 0;
+    let disposed = false;
+
+    function stop() {
+      generation++;
+      if (playing) playing.setAttribute("aria-pressed", "false");
+      playing = null;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+    }
+
+    field.options.forEach(function (option) {
+      const button = el("button", "osw-oneko-sample");
+      button.type = "button";
+      button.dataset.sound = option.value;
+      button.setAttribute("aria-pressed", "false");
+      const icon = el("span", "osw-oneko-sample-icon");
+      icon.setAttribute("aria-hidden", "true");
+      button.append(icon, el("span", "", option.label));
+      button.addEventListener("click", async function () {
+        const wasPlaying = playing === button;
+        stop();
+        status.textContent = "";
+        if (wasPlaying) return;
+        const playId = generation;
+        playing = button;
+        button.setAttribute("aria-pressed", "true");
+        try {
+          const [engine, response] = await Promise.all([
+            loadOnekoEngine(field.onekoAssets.engine),
+            call("osw:oneko_sound:" + option.value),
+          ]);
+          if (disposed || playId !== generation) return;
+          const clip = response.clip || {};
+          if (clip.mode === "mute") {
+            stop();
+            status.textContent = str("oneko_audio_muted", "This sound is muted.");
+            return;
+          }
+          if (!audio) {
+            audio = new Audio();
+            audio.addEventListener("ended", stop);
+          }
+          const file = engine.SOUND_POOLS[option.value][0];
+          audio.src = clip.dataUrl || field.onekoAssets.assets + "cat-sounds/" + file;
+          audio.volume = Math.max(0, Math.min(1, Number(values.g_oneko_volume) || 0));
+          await audio.play();
+        } catch (_error) {
+          if (disposed || playId !== generation) return;
+          stop();
+          status.textContent = str("oneko_preview_unavailable", "Preview unavailable");
+        }
+      });
+      list.appendChild(button);
+    });
+
+    host.__syncOneko = function () {
+      if (audio) audio.volume = Math.max(0, Math.min(1, Number(values.g_oneko_volume) || 0));
+    };
+    registerNodeCleanup(host, function () {
+      disposed = true;
+      stop();
+      audio?.removeEventListener("ended", stop);
+      audio = null;
+    });
+    return host;
+  }
+
+  function renderOnekoPresets(field) {
+    const host = el("div", "osw-oneko-panel");
+    const actions = el("div", "osw-oneko-preset-actions");
+    const input = el("textarea", "osw-textarea-input");
+    const feedback = el("div", "osw-row-desc");
+    const labels = field.onekoAssets;
+    input.placeholder = labels.placeholder;
+    input.setAttribute("aria-label", field.label + " JSON");
+    feedback.setAttribute("role", "status");
+    const exportButton = el("button", "osw-btn", labels.export);
+    const importButton = el("button", "osw-btn", labels.import);
+    exportButton.type = importButton.type = "button";
+    actions.append(exportButton, importButton);
+    host.append(input, actions, feedback);
+
+    exportButton.addEventListener("click", async function () {
+      const response = await call("osw:oneko_export:");
+      if (!host.isConnected) return;
+      if (response.ok) {
+        input.value = response.preset;
+        input.focus();
+        input.select();
+      } else feedback.textContent = response.error || "";
+    });
+    importButton.addEventListener("click", async function () {
+      if (!input.value.trim()) return;
+      importButton.disabled = true;
+      const response = await call("osw:oneko_import:" + input.value);
+      importButton.disabled = false;
+      if (response.ok) {
+        Object.entries(response.values || {}).forEach(function ([id, value]) {
+          if (fieldById[id] && !(id in pending)) values[id] = value;
+        });
+        refreshGameCards();
+        feedback.textContent = labels.applied;
+      } else feedback.textContent = response.error || "";
+    });
+    return host;
+  }
+
+  function renderOnekoBedPreview(field) {
+    const host = el("div", "osw-oneko-panel");
+    const stage = el("div", "osw-oneko-room");
+    const model = el("div", "osw-oneko-bed-model");
+    const cat = el("span", "osw-oneko-bed-sprite");
+    model.innerHTML = field.onekoAssets.bed;
+    model.appendChild(cat);
+    stage.appendChild(model);
+    host.append(el("div", "osw-row-label", field.label), stage);
+    const parts = model.querySelectorAll("[data-oneko-tone]");
+    const pillows = model.querySelectorAll("[data-oneko-pillow]");
+    const read = function (key) { return values["g_oneko_" + key]; };
+    let last = "";
+
+    function shade(hex, delta) {
+      return "#" + hex.slice(1).match(/../g).map(function (part) {
+        const channel = Math.max(0, Math.min(255, parseInt(part, 16) + delta));
+        return channel.toString(16).padStart(2, "0");
+      }).join("");
+    }
+
+    host.__syncOneko = function (overrides = {}) {
+      function color(key) {
+        const fieldId = "g_oneko_" + key;
+        const value = overrides[fieldId] || values[fieldId];
+        return /^#[\da-f]{6}$/i.test(value) ? value : fieldById[fieldId].default;
+      }
+      const frame = color("bed_frame_color");
+      const cushion = color("bed_cushion_color");
+      const pillow = color("bed_pillow_color");
+      const side = read("bed_pillow");
+      const image = read("spriteSrc") || field.onekoAssets.assets + "skins/" + encodeURIComponent(read("skin")) + ".png";
+      const opacity = read("opacity");
+      const tint = read("hueRotate");
+      const state = JSON.stringify([frame, cushion, pillow, side, image, opacity, tint]);
+      if (state === last) return;
+      last = state;
+      const tones = {
+        frame_base: frame, frame_mid: shade(frame, 28), frame_hi: shade(frame, 52),
+        frame_dark: shade(frame, -20), frame_deep: shade(frame, -36),
+        cushion: cushion, pillow: pillow, pillow_shade: shade(pillow, -30),
+      };
+      parts.forEach(function (part) { part.setAttribute("fill", tones[part.dataset.onekoTone]); });
+      pillows.forEach(function (group) {
+        group.setAttribute("display", side === "both" || side === group.dataset.onekoPillow ? "inline" : "none");
+      });
+      cat.style.backgroundImage = "url(" + JSON.stringify(image) + ")";
+      cat.style.opacity = opacity;
+      cat.style.filter = "hue-rotate(" + tint + "deg)";
+    };
+    host.__syncOneko();
+    return host;
+  }
+
   const FIELD_RENDERERS = {
+    oneko_bed_preview: renderOnekoBedPreview,
+    oneko_presets: renderOnekoPresets,
+    oneko_preview: renderOnekoPreview,
+    oneko_coats: renderOnekoCoats,
+    oneko_sound_samples: renderOnekoSoundSamples,
     toggle: renderToggle,
     notif_position: renderNotifPosition,
     game_choice: renderGameChoice,
@@ -13276,17 +13898,23 @@
       setLevel(levelFromClientX(e.clientX));
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+      window.addEventListener("blur", onPointerUp);
     }
     function onPointerMove(e) {
       if (isDragging) setLevel(levelFromClientX(e.clientX));
     }
     function onPointerUp() {
+      if (!isDragging) return;
       isDragging = false;
       card.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
     }
     track.addEventListener("pointerdown", onPointerDown);
+    registerNodeCleanup(card, onPointerUp);
 
     card.addEventListener("keydown", function (e) {
       if (e.key === "ArrowRight" || e.key === "ArrowUp") setLevel(Math.min(maxLevel, currentLevel() + 1));
@@ -13698,18 +14326,8 @@
     return clean || fallback;
   }
 
-  function buildThingsPreviewDocument(mode) {
+  function buildThingsPreviewStyles(mode) {
     const asset = CTX.thingsPreview || {};
-    const decks = Array.isArray(asset.decks) && asset.decks.length ? asset.decks : [
-      { did: 1, name: "Japanese", depth: 0, new: 38, learn: 0, review: 24, done: 18 },
-      { did: 2, name: "Biology", depth: 0, new: 17, learn: 0, review: 12, done: 4 },
-      { did: 3, name: "Design notes", depth: 0, new: 8, learn: 0, review: 0, done: 0 },
-    ];
-    const standing = Object.assign({
-      due: 57, new: 63, learn: 4, today: 42, total: 915, streak: 8,
-      last14: [2, 5, 4, 9, 7, 12, 8, 14, 11, 18, 16, 23, 20, 28],
-      states: { new: 25, learning: 4, relearning: 6, young: 54, mature: 2 },
-    }, asset.standing || {});
     const configuredMainLight = String(
       values.things_main_background_light || ""
     ).toLowerCase() === "#f6f3ec" ? "" : values.things_main_background_light;
@@ -13796,15 +14414,37 @@
       const visibleOpacity = Math.min(opacity, 100 - blurIntensity * 0.3);
       const blur = blurIntensity * 0.24;
       return "--rf-" + surface + "-opacity:" + visibleOpacity + "%;" +
-        "--rf-" + surface + "-blur:" + blur + "px;";
+        "--rf-" + surface + "-blur:" + blur + "px;" +
+        "--rf-" + surface + "-backdrop:" + (blur > 0 ? "blur(" + blur + "px)" : "none") + ";";
     }).join("") + (safeBackgroundUrl
       ? '--rf-background-image:url("' + safeBackgroundUrl + '");'
       : "--rf-background-image:none;");
     const showReviewChart = values.things_show_review_chart !== false;
     const showHeatmap = values.things_show_heatmap !== false;
+    return {
+      rootVars: variables + sidebarVariables + activeVariables + dashboardVariables + surfaceVariables,
+      hasBackground: !!safeBackgroundUrl,
+      showReviewChart: showReviewChart,
+      showHeatmap: showHeatmap,
+    };
+  }
+
+  function buildThingsPreviewDocument(mode) {
+    const asset = CTX.thingsPreview || {};
+    const decks = Array.isArray(asset.decks) && asset.decks.length ? asset.decks : [
+      { did: 1, name: "Japanese", depth: 0, new: 38, learn: 0, review: 24, done: 18 },
+      { did: 2, name: "Biology", depth: 0, new: 17, learn: 0, review: 12, done: 4 },
+      { did: 3, name: "Design notes", depth: 0, new: 8, learn: 0, review: 0, done: 0 },
+    ];
+    const standing = Object.assign({
+      due: 57, new: 63, learn: 4, today: 42, total: 915, streak: 8,
+      last14: [2, 5, 4, 9, 7, 12, 8, 14, 11, 18, 16, 23, 20, 28],
+      states: { new: 25, learning: 4, relearning: 6, young: 54, mature: 2 },
+    }, asset.standing || {});
+    const styleSpec = buildThingsPreviewStyles(mode);
     const previewClasses = [
-      showReviewChart ? "" : "preview-hide-review",
-      showHeatmap ? "" : "preview-hide-heatmap",
+      styleSpec.showReviewChart ? "" : "preview-hide-review",
+      styleSpec.showHeatmap ? "" : "preview-hide-heatmap",
     ].filter(Boolean).join(" ");
     const scriptEnd = "</scr" + "ipt>";
     const safeScript = function (source) {
@@ -13829,14 +14469,13 @@
       '</div></section>';
     }
     return '<!doctype html><html data-rf-theme="' + mode + '" data-rf-density="comfortable"' +
-      (safeBackgroundUrl ? ' data-rf-background="image"' : '') + '>' +
+      (styleSpec.hasBackground ? ' data-rf-background="image"' : '') + '>' +
       '<head><meta charset="utf-8">' + (asset.localizationScript || "") + '<style>' + String(asset.css || "") +
-      ':root{' + variables + sidebarVariables + activeVariables + dashboardVariables + surfaceVariables + '}' +
       'html,body{width:' + THINGS_PREVIEW_WIDTH + 'px;min-height:' + THINGS_PREVIEW_HEIGHT + 'px;}' +
       'body{overflow:auto!important}.ba-home{min-height:' + THINGS_PREVIEW_HEIGHT + 'px}' +
       '.preview-hide-review .ba-review-chart,.preview-hide-heatmap .ba-heatmap-card{display:none!important}' +
       '.preview-hide-review .ba-analytics,.preview-hide-heatmap .ba-analytics{grid-template-columns:minmax(0,1fr)}' +
-      '</style></head><body class="fancy ' + previewClasses + '">' +
+      '</style><style id="oswThingsPreviewVars">:root{' + styleSpec.rootVars + '}</style></head><body class="fancy ' + previewClasses + '">' +
       '<center class="ba-home ba-multi"><div class="ad-list ad-list--home" id="thingsPreviewDecks"></div>' +
       analytics + '</center>' +
       '<script>' + seed + scriptEnd +
@@ -13844,6 +14483,22 @@
       '<script>if(window.__adDeckList){window.__adDeckList.render(document.getElementById("thingsPreviewDecks"),window.__baDeckTree,{dragMove:false});}' + scriptEnd +
       '<script>' + safeScript(asset.sidebarJs) + scriptEnd +
       '</body></html>';
+  }
+
+  let thingsPreviewPending = false;
+  function ensureThingsPreviewContext() {
+    if ((CTX.thingsPreview && CTX.thingsPreview.loaded) || thingsPreviewPending) return;
+    thingsPreviewPending = true;
+    call("osw:things_preview:").then(function (res) {
+      thingsPreviewPending = false;
+      if (!res || !res.thingsPreview) return;
+      const existingPalettes = CTX.thingsPreview && CTX.thingsPreview.palettes;
+      CTX.thingsPreview = Object.assign({}, res.thingsPreview);
+      if (existingPalettes) CTX.thingsPreview.palettes = existingPalettes;
+      Array.prototype.forEach.call(document.querySelectorAll(".osw-things3-config"), function (node) {
+        if (node.__forceThingsPreview) node.__forceThingsPreview();
+      });
+    });
   }
 
   function renderThingsTheme(section) {
@@ -13894,13 +14549,51 @@
     host.appendChild(controls);
 
     let lastSignature = "";
+    let lastStructSignature = "";
+    let srcdocTimer = null;
+    let iframeReady = false;
+    let disposed = false;
+
     function syncScale() {
       const scale = stage.clientWidth / THINGS_PREVIEW_WIDTH;
       iframe.style.transform = "scale(" + scale + ")";
       stage.style.height = Math.round(THINGS_PREVIEW_HEIGHT * scale) + "px";
     }
-    if (window.ResizeObserver) new ResizeObserver(syncScale).observe(stage);
+    const thingsRo = window.ResizeObserver ? new ResizeObserver(syncScale) : null;
+    if (thingsRo) thingsRo.observe(stage);
+    registerNodeCleanup(stage, function () {
+      disposed = true;
+      if (srcdocTimer) { clearTimeout(srcdocTimer); srcdocTimer = null; }
+      if (thingsRo) thingsRo.disconnect();
+      try { iframe.srcdoc = ""; } catch (_e) { /* ignore */ }
+      try { iframe.src = "about:blank"; } catch (_e) { /* ignore */ }
+    }, "things_preview");
     requestAnimationFrame(syncScale);
+
+    function applyLiveStyles(mode) {
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc || !doc.documentElement || !doc.body) return false;
+        const varsStyle = doc.getElementById("oswThingsPreviewVars");
+        if (!varsStyle) return false;
+        const spec = buildThingsPreviewStyles(mode);
+        varsStyle.textContent = ":root{" + spec.rootVars + "}";
+        doc.documentElement.setAttribute("data-rf-theme", mode);
+        if (spec.hasBackground) doc.documentElement.setAttribute("data-rf-background", "image");
+        else doc.documentElement.removeAttribute("data-rf-background");
+        doc.body.classList.toggle("preview-hide-review", !spec.showReviewChart);
+        doc.body.classList.toggle("preview-hide-heatmap", !spec.showHeatmap);
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    }
+
+    iframe.addEventListener("load", function () {
+      if (disposed) return;
+      iframeReady = true;
+      applyLiveStyles(previewMode);
+    });
 
     function syncHeader() {
       const dynamic = values.onigiri_theme_mode === "system";
@@ -13910,10 +14603,20 @@
       modeBtn.title = previewMode === "dark" ? str("light_mode", "Light") : str("dark_mode", "Dark");
     }
 
+    function commitSrcdoc() {
+      if (disposed) return;
+      srcdocTimer = null;
+      iframeReady = false;
+      iframe.srcdoc = buildThingsPreviewDocument(previewMode);
+    }
+
     function paint(force) {
-      const signature = [previewMode,
+      const structSignature = [
         values.things_show_due, values.things_show_tasks,
         values.things_show_active_cards, values.things_show_progress,
+        CTX.thingsPreview && CTX.thingsPreview.loaded ? "1" : "0",
+      ].join("|");
+      const signature = [previewMode, structSignature,
         values.things_show_review_chart, values.things_show_heatmap,
         values.things_active_new_color, values.things_active_learning_color,
         values.things_active_relearning_color, values.things_active_young_color,
@@ -13937,8 +14640,28 @@
       syncHeader();
       if (!force && signature === lastSignature) return;
       lastSignature = signature;
-      iframe.srcdoc = buildThingsPreviewDocument(previewMode);
+
+      if (!CTX.thingsPreview || !CTX.thingsPreview.loaded) {
+        ensureThingsPreviewContext();
+        return;
+      }
+
+      if (!force && iframeReady && structSignature === lastStructSignature && applyLiveStyles(previewMode)) {
+        return;
+      }
+      const isInitial = !lastStructSignature;
+      lastStructSignature = structSignature;
+      if (srcdocTimer) { clearTimeout(srcdocTimer); srcdocTimer = null; }
+      if (isInitial || force) {
+        commitSrcdoc();
+      } else {
+        srcdocTimer = setTimeout(commitSrcdoc, 120);
+      }
     }
+
+    host.__forceThingsPreview = function () {
+      paint(true);
+    };
 
     dynamicBtn.addEventListener("click", function () {
       bridge("osw:haptic:1");
@@ -13950,7 +14673,7 @@
       if (values.onigiri_theme_mode !== "system") {
         setValue("onigiri_theme_mode", previewMode);
       } else {
-        paint(true);
+        paint(false);
       }
     });
 
@@ -14856,10 +15579,42 @@
     return root;
   }
 
+  function paintFontGallery(grid) {
+    grid.replaceChildren();
+    (CTX.fontGallery || []).forEach(function (font) {
+      const card = el("li", "osw-font-gallery-card");
+      const sample = el("span", "osw-font-gallery-sample", "Aa Bb 123");
+      if (font.family) sample.style.fontFamily = font.family;
+      sample.setAttribute("aria-hidden", "true");
+      card.appendChild(sample);
+      card.appendChild(el("span", "osw-font-gallery-name", font.label));
+      grid.appendChild(card);
+    });
+  }
+
+  function renderFontGallery() {
+    const host = el("div", "osw-assets-group");
+    const header = el("div", "osw-assets-head osw-font-gallery-head");
+    const button = fontImportButton("osw-btn osw-assets-import");
+    const icon = el("span", "osw-assets-import-icon");
+    icon.innerHTML = ICON_PLUS;
+    icon.setAttribute("aria-hidden", "true");
+    button.prepend(icon);
+    header.appendChild(button);
+    host.appendChild(header);
+    const grid = el("ul", "osw-font-gallery-grid");
+    grid.setAttribute("role", "list");
+    grid.setAttribute("aria-live", "polite");
+    host.appendChild(grid);
+    paintFontGallery(grid);
+    return host;
+  }
+
   const SECTION_RENDERERS = {
     ladder: renderLadder,
     color_gallery: renderColorGallery,
     gallery_assets: renderGalleryAssets,
+    font_gallery: renderFontGallery,
     markers: renderMarkers,
     font_role: renderFontRole,
     font_roles: renderFontRoles,
@@ -15179,12 +15934,15 @@
     const buttons = {};
 
     function mount(sectionId) {
+      closeCompactFontMenu();
+      if (activeTileMenuClose) activeTileMenuClose();
       activeId = sectionId;
       activeTabByPage[page.id] = sectionId;
       Object.keys(buttons).forEach(function (id) {
         buttons[id].classList.toggle("is-active", id === sectionId);
         buttons[id].setAttribute("aria-selected", id === sectionId ? "true" : "false");
       });
+      disposeSubtree(body);
       body.innerHTML = "";
       activeDesignerPreviews = [];
       activeWidgetGridPreviews = [];
@@ -15336,6 +16094,7 @@
 
   function showPage(pageId) {
     closeCompactFontMenu();
+    if (activeTileMenuClose) activeTileMenuClose();
     let page = pageById[pageId];
     if (!page) return;
     if (!pageIsAvailable(page)) {
@@ -15353,7 +16112,7 @@
     currentPage = pageId;
     // Live game state is fetched on demand: everything below paints an empty
     // shape now and repaints when it lands.
-    if (page.group === "games") ensureGamesContext();
+    if (page.group === "games" && pageId !== "oneko") ensureGamesContext();
 
     Array.prototype.forEach.call(document.querySelectorAll("[data-nav-item]"), function (node) {
       node.classList.toggle("is-active", node.getAttribute("data-nav-item") === pageId);
@@ -15365,6 +16124,7 @@
     document.getElementById("oswPageDesc").textContent = "";
 
     const host = document.getElementById("oswPage");
+    disposeSubtree(host);
     host.innerHTML = "";
     activeDesignerPreviews = [];
     activeWidgetGridPreviews = [];
@@ -15460,6 +16220,8 @@
   }
 
   function renderSearchResults(needle) {
+    closeCompactFontMenu();
+    if (activeTileMenuClose) activeTileMenuClose();
     const matches = SEARCH_RECORDS.filter(function (record) {
       if (!SETTINGS_MODE_PARITY && settingsComplexity === "advanced" && record.simpleOnly) return false;
       if (!pageIsAvailable(pageById[record.pageId])) return false;
@@ -15470,8 +16232,13 @@
     const tabs = document.getElementById("oswPageTabs");
     tabs.innerHTML = "";
     tabs.classList.remove("is-icons");
+    if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
     const host = document.getElementById("oswPage");
+    disposeSubtree(host);
     host.innerHTML = "";
+    activeDesignerPreviews = [];
+    activeWidgetGridPreviews = [];
+    stopWidgetGridBackgroundSync();
     const list = el("div", "osw-search-results");
     matches.forEach(function (record) {
       const button = el("button", "osw-search-result");
@@ -15767,8 +16534,25 @@
       if (linked) setValue(linked.darkField, next);
     }
   };
-  setInterval(refreshLiveProfileContext, 1000);
+  let profileContextTimer = 0;
+  function syncProfileContextTimer() {
+    if (document.hidden) {
+      if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
+    } else if (!profileContextTimer) {
+      profileContextTimer = setInterval(refreshLiveProfileContext, 5000);
+    }
+  }
+  syncProfileContextTimer();
+  document.addEventListener("visibilitychange", syncProfileContextTimer);
   window.addEventListener("focus", refreshLiveProfileContext);
+  window.addEventListener("pagehide", function () {
+    if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
+    stopWidgetGridBackgroundSync();
+    if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
+    document.removeEventListener("visibilitychange", syncProfileContextTimer);
+    window.removeEventListener("focus", refreshLiveProfileContext);
+    disposeSubtree(null);
+  }, { once: true });
   // Qt checks this marker after loadFinished. Removing the HTML guard first
   // means the dialog's first visible frame already has the final theme,
   // populated navigation, active page, labels, and button styling. Do not use

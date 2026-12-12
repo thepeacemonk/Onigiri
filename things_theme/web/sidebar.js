@@ -741,15 +741,30 @@
   if (document.readyState !== "loading") inject();
   else document.addEventListener("DOMContentLoaded", inject);
 
-  var moScheduled = false;
-  try {
-    new MutationObserver(function () {
-      if (moScheduled) return;
-      moScheduled = true;
-      requestAnimationFrame(function () {
-        moScheduled = false;
-        if (!document.querySelector(".ba-side")) inject();
+  var moRaf = 0;
+  var mo = null;
+  function startSidebarObserver() {
+    if (mo || !window.MutationObserver) return;
+    var target = document.body || document.documentElement;
+    try {
+      mo = new MutationObserver(function () {
+        if (moRaf) return;
+        moRaf = requestAnimationFrame(function () {
+          moRaf = 0;
+          if (!document.querySelector(".ba-side")) {
+            inject();
+            if (mo) { try { mo.takeRecords(); } catch (e) {} }
+          }
+        });
       });
-    }).observe(document.documentElement, { childList: true, subtree: true });
-  } catch (e) {}
+      mo.observe(target, { childList: true });
+    } catch (e) {}
+  }
+  if (document.body) startSidebarObserver();
+  else document.addEventListener("DOMContentLoaded", startSidebarObserver, { once: true });
+
+  window.addEventListener("pagehide", function () {
+    if (moRaf) { cancelAnimationFrame(moRaf); moRaf = 0; }
+    if (mo) { try { mo.disconnect(); } catch (e) {} mo = null; }
+  }, { once: true });
 })();

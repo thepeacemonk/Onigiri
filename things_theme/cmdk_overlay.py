@@ -95,94 +95,40 @@ def _start_fade(snap: QLabel, start: float, end: float, on_done=None) -> None:
     anim.start()
 
 
+# Generation counter so rapid close->reopen never lets a stale close callback
+# strip #ba-cmdk-overlay-mode while the palette is open.
+_generation: int = 0
+
+
 def _hide_embeds_with_fade() -> None:
-    """Snapshot each visible embed, display the snapshot above it as a
-    QLabel, hide the real embed, fade the snapshot out. The real embed is
-    hidden immediately so cmdk can take focus; the snapshot is what the
-    user actually sees fading."""
+    """Hide visible inline embeds so cmdk in mw.web can take focus without a
+    heavy synchronous Retina `overlay.grab()` GPU readback."""
     for mod_name in _embed_modules():
         try:
-            from importlib import import_module
-            mod = import_module("." + mod_name, __package__)
+            import sys as _sys
+            mod = _sys.modules.get(f"{__package__}.{mod_name}")
+            if mod is None:
+                continue
             st = getattr(mod, "_state", None)
             if not isinstance(st, dict):
                 continue
             overlay = st.get("overlay")
             if overlay is None or not overlay.isVisible():
                 continue
-            parent = overlay.parent()
-            if parent is None:
-                continue
-            try:
-                pixmap = overlay.grab()
-                snap = QLabel(parent)
-                # WA_NativeWindow forces the QLabel to have its own native
-                # window so it stacks correctly above mw.web's QWebEngineView,
-                # whose GPU-composited surface otherwise paints over sibling
-                # Qt widgets that are technically above it in z-order.
-                snap.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-                snap.setPixmap(pixmap)
-                snap.setGeometry(overlay.geometry())
-                snap.show()
-                snap.raise_()
-                overlay.hide()
-                _start_fade(snap, 1.0, 0.0, on_done=snap.deleteLater)
+            overlay.hide()
+            if overlay not in _hidden:
                 _hidden.append(overlay)
-            except Exception:
-                # Fall back to instant hide if grab/QLabel setup fails.
-                try:
-                    overlay.hide()
-                    _hidden.append(overlay)
-                except Exception:
-                    pass
         except Exception:
             continue
 
 
 def _show_embeds_with_fade() -> None:
-    """For each previously-hidden embed: snapshot its current state,
-    display the snapshot at opacity 0 above where the embed will appear,
-    fade snapshot to opacity 1, then swap the snapshot for the real
-    embed (visually identical at opacity 1, so the swap is invisible)."""
+    """Restore previously hidden inline embeds without a GPU readback."""
     while _hidden:
         overlay = _hidden.pop()
         try:
-            parent = overlay.parent()
-            if parent is None:
-                # No parent to host the snapshot — just show the embed.
-                overlay.show()
-                overlay.raise_()
-                continue
-            try:
-                # grab() on a hidden widget renders to a pixmap regardless
-                # of its visibility — perfect for a fade-in snapshot.
-                pixmap = overlay.grab()
-                snap = QLabel(parent)
-                snap.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-                snap.setPixmap(pixmap)
-                snap.setGeometry(overlay.geometry())
-                snap.show()
-                snap.raise_()
-
-                def _swap(ov=overlay, sn=snap):
-                    try:
-                        ov.show()
-                        ov.raise_()
-                    except Exception:
-                        pass
-                    try:
-                        sn.deleteLater()
-                    except Exception:
-                        pass
-
-                _start_fade(snap, 0.0, 1.0, on_done=_swap)
-            except Exception:
-                # Fall back to instant show if grab/QLabel setup fails.
-                try:
-                    overlay.show()
-                    overlay.raise_()
-                except Exception:
-                    pass
+            overlay.show()
+            overlay.raise_()
         except RuntimeError:
             # Embed was destroyed (e.g. action torn it down). Nothing to do.
             pass
@@ -215,15 +161,14 @@ _REMOVE_CSS_JS = (
 
 
 def open(initial: str = "") -> None:
-    """Inject the hide-content CSS, snapshot+fade the embed out, then open
-    the palette. Sequenced via evalWithCallback so the stylesheet is in
-    the DOM before the embed disappears — without that ordering, mw.web
-    becomes visible for one paint frame with the deck-browser content
-    still painted, which is the flash this module is built to avoid."""
-    global _css_active
+    """Inject the hide-content CSS, hide any open embed, then open the palette."""
+    global _css_active, _generation
     target = getattr(mw, "web", None)
     if target is None:
         return
+
+    _generation += 1
+    gen = _generation
 
     palette_js = (
         "if (window.__baCmdkOpen) window.__baCmdkOpen("
@@ -231,6 +176,8 @@ def open(initial: str = "") -> None:
     )
 
     def _continue() -> None:
+        if gen != _generation:
+            return
         _hide_embeds_with_fade()
         try:
             target.eval(palette_js)
@@ -239,6 +186,8 @@ def open(initial: str = "") -> None:
 
     def _on_inject(_r) -> None:
         global _css_active
+        if gen != _generation:
+            return
         _css_active = True
         _continue()
 
@@ -255,11 +204,10 @@ def open(initial: str = "") -> None:
 
 
 def close() -> None:
-    """Snapshot+fade the embed back in while the palette CSS-animates
-    closed; once the embed snapshot is fully opaque (covers mw.web), strip
-    the hide-content CSS. The defer keeps the deck-browser content from
-    becoming visible during the cross-fade."""
-    global _css_active
+    """Restore hidden embeds and strip the hide-content CSS cleanly."""
+    global _css_active, _generation
+    _generation += 1
+    gen = _generation
     _show_embeds_with_fade()
     if not _css_active:
         return
@@ -267,13 +215,13 @@ def close() -> None:
     if target is None:
         _css_active = False
         return
-    # Wait for the snapshot fade-in (+ a small buffer) so the body content
-    # in mw.web's DOM is always covered when the CSS hide rule drops.
-    QTimer.singleShot(_FADE_MS + 40, lambda: _strip_css(target))
+    QTimer.singleShot(60, lambda g=gen, t=target: _strip_css(t, g))
 
 
-def _strip_css(target) -> None:
+def _strip_css(target, gen: int = -1) -> None:
     global _css_active
+    if gen != -1 and gen != _generation:
+        return
     try:
         target.eval(_REMOVE_CSS_JS)
     except Exception:

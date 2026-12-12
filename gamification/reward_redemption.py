@@ -527,34 +527,49 @@ class RewardCodeDialog(QDialog):
 
 def open_reward_redeem_dialog(parent=None, context: str = "reward") -> bool:
     dialog = RewardCodeDialog(parent, context)
-    if not dialog.exec():
-        return False
-    code = dialog.code()
+    try:
+        if not dialog.exec():
+            return False
+        code = dialog.code()
+    finally:
+        dialog.deleteLater()
     if not code:
         return False
     return redeem_reward_code(code, parent=parent, context=context)
 
 
-def fetch_reward_code(code: str, context: str = "reward") -> Dict[str, Any]:
+def fetch_reward_code(
+    code: str,
+    context: str = "reward",
+    *,
+    profile: Optional[str] = None,
+    request_id: Optional[str] = None,
+    clear_request_id: bool = True,
+) -> Dict[str, Any]:
     """Validate a reward code without touching Qt UI or local game state.
 
     Keeping the network-only portion separate lets WebView surfaces run it via
     Anki's background-operation API and report the result in their own inline
-    UI.  The legacy native dialogs continue to use ``redeem_reward_code()``.
+    UI.  Pass ``profile``, ``request_id``, and ``clear_request_id=False`` when
+    calling from a background thread so ``mw.pm`` and ``safe_storage`` are only
+    touched on the main thread.
     """
     try:
         payload = {
             "code": code,
             "client": "onigiri",
-            "profile": _profile_name(),
+            "profile": profile if profile is not None else _profile_name(),
             "context": context,
             # Stable across retries of the same code, so a lost response can be
             # replayed by the server instead of burning the code.
-            "request_id": redeem_net.request_id_for_code(code),
+            "request_id": (
+                request_id if request_id is not None else redeem_net.request_id_for_code(code)
+            ),
         }
         response = redeem_net.post_redeem(REWARD_API_URL, payload)
         data = response.json()
-        redeem_net.clear_request_id(code)
+        if clear_request_id:
+            redeem_net.clear_request_id(code)
     except requests.exceptions.ReadTimeout:
         return {"ok": False, "message": tr("err_reward_timeout")}
     except requests.exceptions.Timeout:
@@ -569,32 +584,68 @@ def fetch_reward_code(code: str, context: str = "reward") -> Dict[str, Any]:
         return {
             "ok": False,
             "message": tr("err_redemption_failed").format(message),
+            "clear_request_id": True,
         }
-    return {"ok": True, "data": data}
+    return {"ok": True, "data": data, "clear_request_id": True}
 
 
 def redeem_reward_code(code: str, parent=None, context: str = "reward") -> bool:
+    clean_code = str(code or "").strip()
+    if not clean_code:
+        showInfo(tr("err_invalid_code"))
+        return False
+
+    profile = _profile_name()
+    request_id = redeem_net.request_id_for_code(clean_code)
     _start_redeem_progress()
+
+    def _work() -> Dict[str, Any]:
+        return fetch_reward_code(
+            clean_code,
+            context=context,
+            profile=profile,
+            request_id=request_id,
+            clear_request_id=False,
+        )
+
+    def _done(future) -> None:
+        try:
+            mw.progress.finish()
+        except Exception:
+            pass
+        try:
+            result = future.result()
+        except Exception as exc:
+            showInfo(tr("err_redeem_code").format(exc))
+            return
+
+        if result.get("clear_request_id") or result.get("ok"):
+            redeem_net.clear_request_id(clean_code)
+
+        if not result.get("ok"):
+            showInfo(str(result.get("message") or tr("err_invalid_code")))
+            return
+
+        data = result.get("data") or {}
+        try:
+            message = apply_reward(data)
+        except Exception as exc:
+            showInfo(tr("err_reward_not_applied").format(exc))
+            return
+
+        showInfo(message)
+        _refresh_visible_surfaces(parent)
+
     try:
-        result = fetch_reward_code(code, context=context)
-    finally:
-        mw.progress.finish()
-
-    if not result.get("ok"):
-        showInfo(str(result.get("message") or tr("err_invalid_code")))
-        return False
-
-    data = result.get("data") or {}
-
-    try:
-        message = apply_reward(data)
+        mw.taskman.run_in_background(_work, _done)
+        return True
     except Exception as exc:
-        showInfo(tr("err_reward_not_applied").format(exc))
+        try:
+            mw.progress.finish()
+        except Exception:
+            pass
+        showInfo(tr("err_redeem_code").format(exc))
         return False
-
-    showInfo(message)
-    _refresh_visible_surfaces(parent)
-    return True
 
 
 def apply_reward(data: Dict[str, Any]) -> str:

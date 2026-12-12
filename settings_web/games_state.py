@@ -408,7 +408,10 @@ def _confirm(parent, title, question):
     box.setInformativeText(question or "This action cannot be undone.")
     box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
     box.setDefaultButton(QMessageBox.StandardButton.No)
-    return box.exec() == QMessageBox.StandardButton.Yes
+    try:
+        return box.exec() == QMessageBox.StandardButton.Yes
+    finally:
+        box.deleteLater()
 
 
 def _info(message):
@@ -432,11 +435,14 @@ def run_action(name, parent=None, arg=""):
             ),
         ):
             return {"ok": True, "cancelled": True}
-        success, message = _nook().manager.force_resync_recipe_rush()
-        if success:
-            _info(tr("recipe_rush_sync_success", "Synced! New Rush: {name}").format(name=message))
-        else:
-            _info(message)
+
+        def _on_sync_done(success, message):
+            if success:
+                _info(tr("recipe_rush_sync_success", "Synced! New Rush: {name}").format(name=message))
+            else:
+                _info(message)
+
+        _nook().manager.force_resync_recipe_rush_async(_on_sync_done)
         return {"ok": True}
 
     if name == "nook_reset_progress":

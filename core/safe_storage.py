@@ -141,7 +141,11 @@ def backup_before_upgrade(shared_config=None):
 
 # Recovery notices collected during load, drained once by the startup check so
 # the user hears about a rescued file instead of quietly seeing defaults.
+import threading as _threading
+
+_STATE_LOCK = _threading.RLock()
 _pending_notices = []
+_CACHED_ANKI_BASE_DIR = None
 
 _MAX_SNAPSHOTS = 5
 _SNAPSHOT_INTERVAL = 60 * 60 * 12  # at most two dated snapshots per file/day
@@ -162,14 +166,20 @@ def user_files_dir():
 
 def anki_base_dir():
     """The Anki2 folder. Parent of addons21, so it survives add-on removal."""
-    try:
-        from aqt import mw
+    global _CACHED_ANKI_BASE_DIR
+    is_main = _threading.current_thread() is _threading.main_thread()
+    if not is_main and _CACHED_ANKI_BASE_DIR and os.path.isdir(_CACHED_ANKI_BASE_DIR):
+        return _CACHED_ANKI_BASE_DIR
+    if is_main:
+        try:
+            from aqt import mw
 
-        base = mw.pm.base
-        if base and os.path.isdir(base):
-            return base
-    except Exception:
-        pass
+            base = mw.pm.base
+            if base and os.path.isdir(base):
+                _CACHED_ANKI_BASE_DIR = base
+                return base
+        except Exception:
+            pass
     # addon_root is <base>/addons21/<package>
     return os.path.dirname(os.path.dirname(addon_root()))
 
@@ -187,9 +197,15 @@ def external_backup_dir():
 def take_notices():
     """Drain recovery messages queued while loading files."""
     global _pending_notices
-    notices, _pending_notices = _pending_notices, []
-    return [_notice_copy(*_notice_localization.pop(message))
-            if message in _notice_localization else message for message in notices]
+    with _STATE_LOCK:
+        notices, _pending_notices = _pending_notices, []
+        localizations = [
+            _notice_localization.pop(message, None) for message in notices
+        ]
+    return [
+        _notice_copy(*loc) if loc is not None else message
+        for message, loc in zip(notices, localizations)
+    ]
 
 
 _notice_localization = {}
@@ -211,10 +227,11 @@ def _notice_copy(key, fallback, values):
 
 def _note(message, *, key="", **values):
     print(f"Onigiri storage: {message}")
-    if key:
-        _notice_localization[message] = (key, message, values)
-    if message not in _pending_notices:
-        _pending_notices.append(message)
+    with _STATE_LOCK:
+        if key:
+            _notice_localization[message] = (key, message, values)
+        if message not in _pending_notices:
+            _pending_notices.append(message)
 
 
 # ─── Atomic writes ────────────────────────────────────────────────────────────
@@ -229,19 +246,29 @@ def _looks_usable(data):
     return True
 
 
+_KNOWN_GOOD_STAT = {}
+_LAST_SNAPSHOT_TIME = {}
+
+
 def _rotate_backup(path):
     """Copy the current file to ``.bak`` - but never over a better ``.bak``."""
-    if not os.path.exists(path):
-        return
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            current = json.load(handle)
-    except Exception:
-        # The file on disk is already corrupt; keeping the older .bak is the
-        # whole point, so leave it alone.
+        st = os.stat(path)
+    except OSError:
         return
-    if current is None:
-        return
+    key = _pending_key(path)
+    with _STATE_LOCK:
+        known = _KNOWN_GOOD_STAT.get(key)
+    if known != (st.st_mtime_ns, st.st_size):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                current = json.load(handle)
+        except Exception:
+            # The file on disk is already corrupt; keeping the older .bak is the
+            # whole point, so leave it alone.
+            return
+        if current is None:
+            return
     try:
         shutil.copy2(path, path + ".bak")
     except OSError as exc:
@@ -282,6 +309,15 @@ def atomic_write_json(path, data, mirror=True):
         _cleanup(tmp)
         return False
 
+    key = _pending_key(path)
+    try:
+        st = os.stat(path)
+        with _STATE_LOCK:
+            _KNOWN_GOOD_STAT[key] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        with _STATE_LOCK:
+            _KNOWN_GOOD_STAT.pop(key, None)
+
     # The very first save has no previous file to rotate, which would leave a
     # new user with no .bak at all until their second save. Seed it.
     if not os.path.exists(path + ".bak"):
@@ -294,7 +330,8 @@ def atomic_write_json(path, data, mirror=True):
         _snapshot(path)
         mirror_file(path)
     # A queued older save must never overwrite an explicit, immediate save.
-    _PENDING_WRITES.pop(_pending_key(path), None)
+    with _STATE_LOCK:
+        _PENDING_WRITES.pop(key, None)
     return True
 
 
@@ -321,14 +358,22 @@ def schedule_write_json(path, data, delay_ms=_DEFAULT_WRITE_DELAY_MS):
     to hand the file to another process) should call atomic_write_json().
     """
     key = _pending_key(path)
-    _PENDING_WRITES[key] = (path, copy.deepcopy(data))
+    # Round-tripping through json.dumps/loads or shallow-copying is far cheaper
+    # than copy.deepcopy on large nested dicts while guaranteeing isolation.
+    try:
+        snapshot = json.loads(json.dumps(data, ensure_ascii=False))
+    except Exception:
+        snapshot = copy.deepcopy(data)
 
-    if key in _SCHEDULED_PATHS:
-        return True
-    _SCHEDULED_PATHS.add(key)
+    with _STATE_LOCK:
+        _PENDING_WRITES[key] = (path, snapshot)
+        if key in _SCHEDULED_PATHS:
+            return True
+        _SCHEDULED_PATHS.add(key)
 
     def run():
-        _SCHEDULED_PATHS.discard(key)
+        with _STATE_LOCK:
+            _SCHEDULED_PATHS.discard(key)
         flush_pending(path)
 
     try:
@@ -337,23 +382,27 @@ def schedule_write_json(path, data, delay_ms=_DEFAULT_WRITE_DELAY_MS):
         mw.progress.single_shot(int(delay_ms), run, False)
     except Exception:
         # No Qt loop (tests, headless tools): fall back to writing right away.
-        _SCHEDULED_PATHS.discard(key)
+        with _STATE_LOCK:
+            _SCHEDULED_PATHS.discard(key)
         return flush_pending(path)
     return True
 
 
 def pending_payload(path):
     """The queued-but-unwritten payload for ``path``, or None."""
-    entry = _PENDING_WRITES.get(_pending_key(path))
-    return entry[1] if entry is not None else None
+    with _STATE_LOCK:
+        entry = _PENDING_WRITES.get(_pending_key(path))
+        return entry[1] if entry is not None else None
 
 
 def flush_pending(path=None):
     """Write queued payloads. Without ``path``, flushes every pending file."""
-    keys = [_pending_key(path)] if path is not None else list(_PENDING_WRITES.keys())
+    with _STATE_LOCK:
+        keys = [_pending_key(path)] if path is not None else list(_PENDING_WRITES.keys())
     success = True
     for key in keys:
-        entry = _PENDING_WRITES.get(key)
+        with _STATE_LOCK:
+            entry = _PENDING_WRITES.get(key)
         if entry is None:
             continue
         target, data = entry
@@ -409,6 +458,12 @@ def read_json(path, default=None, label=None, validator=None):
         except Exception:
             flush_pending(path)
 
+    # Fast path: try the primary file directly before scanning backups, dated
+    # snapshots, and external mirrors on disk.
+    primary_data, primary_ok = _try_load(path)
+    if primary_ok and valid(primary_data):
+        return primary_data
+
     recoveries = [(path + ".bak", "backup file")]
     recoveries.extend((snap, "dated snapshot") for snap in _snapshots_for(path))
     mirrored = _mirror_path_for(path)
@@ -421,7 +476,7 @@ def read_json(path, default=None, label=None, validator=None):
             return os.stat(candidate[0]).st_mtime_ns
         except OSError:
             return -1
-    candidates = [(path, None)] + sorted(recoveries, key=modified, reverse=True)
+    candidates = sorted(recoveries, key=modified, reverse=True)
 
     for candidate, source in candidates:
         data, ok = _try_load(candidate)
@@ -524,10 +579,19 @@ def _file_snapshot_dir(path):
 
 def _snapshot(path):
     """Keep a small dated history, throttled so saves stay cheap."""
+    key = _pending_key(path)
+    now = time.time()
+    with _STATE_LOCK:
+        last_snap = _LAST_SNAPSHOT_TIME.get(key)
+    if last_snap is not None and (now - last_snap) < _SNAPSHOT_INTERVAL:
+        return
     existing = _snapshots_for(path)
     if existing:
         try:
-            if time.time() - os.path.getmtime(existing[0]) < _SNAPSHOT_INTERVAL:
+            mtime = os.path.getmtime(existing[0])
+            if now - mtime < _SNAPSHOT_INTERVAL:
+                with _STATE_LOCK:
+                    _LAST_SNAPSHOT_TIME[key] = mtime
                 return
         except OSError:
             pass
@@ -537,6 +601,8 @@ def _snapshot(path):
     try:
         shutil.copy2(path, target)
         os.utime(target, None)
+        with _STATE_LOCK:
+            _LAST_SNAPSHOT_TIME[key] = now
     except OSError as exc:
         print(f"Onigiri storage: could not snapshot {path}: {exc}")
         return

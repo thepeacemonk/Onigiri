@@ -239,9 +239,22 @@
 
   function watch() {
     if (!window.MutationObserver) return;
-    var mo = new MutationObserver(function () { mount(); });
-    try { mo.observe(document.documentElement, { childList: true, subtree: true }); }
+    var moRaf = 0;
+    var mo = new MutationObserver(function () {
+      if (moRaf) return;
+      moRaf = requestAnimationFrame(function () {
+        moRaf = 0;
+        mount();
+        try { mo.takeRecords(); } catch (_) {}
+      });
+    });
+    var target = document.body || document.documentElement;
+    try { mo.observe(target, { childList: true }); }
     catch (_) {}
+    window.addEventListener('pagehide', function () {
+      if (moRaf) { cancelAnimationFrame(moRaf); moRaf = 0; }
+      try { mo.disconnect(); } catch (_) {}
+    }, { once: true });
   }
 
   if (document.readyState === 'loading') {

@@ -17,6 +17,8 @@
             this.buckets = new Map();
             this.raf = 0;
             this.pending = 0;
+            this.removalRaf = 0;
+            this.connectTimeout = 0;
             this.destroyed = false;
             this.connected = grid.isConnected;
             this.visible = true;
@@ -72,11 +74,36 @@
             this.intersection.observe(grid);
             // Settings mounts previews off-DOM and later replaces their host.
             // Release document listeners/observers when that mounted grid goes away.
+            const clearConnectTimeout = () => {
+                if (this.connectTimeout && typeof clearTimeout === 'function') {
+                    clearTimeout(this.connectTimeout);
+                    this.connectTimeout = 0;
+                }
+            };
             this.removal = new MutationObserver(() => {
-                if (grid.isConnected) this.connected = true;
-                else if (this.connected) this.destroy();
+                if (this.destroyed || this.removalRaf) return;
+                this.removalRaf = requestAnimationFrame(() => {
+                    this.removalRaf = 0;
+                    if (this.destroyed) return;
+                    if (grid.isConnected) {
+                        this.connected = true;
+                        clearConnectTimeout();
+                    } else if (this.connected) {
+                        this.destroy();
+                    }
+                });
             });
-            this.removal.observe(document.documentElement, { childList: true, subtree: true });
+            const removalRoot = (grid.parentElement && grid.parentElement.parentElement) || grid.parentElement || document.body || document.documentElement;
+            this.removal.observe(removalRoot, { childList: true, subtree: true });
+            if (!this.connected && typeof setTimeout === 'function') {
+                this.connectTimeout = setTimeout(() => {
+                    this.connectTimeout = 0;
+                    if (!this.destroyed && !grid.isConnected) this.destroy();
+                }, 5000);
+            }
+            if (typeof window.addEventListener === 'function') {
+                listen(window, 'pagehide', () => this.destroy());
+            }
             this.refresh();
         }
 
@@ -214,13 +241,24 @@
         }
 
         destroy() {
+            if (this.destroyed) return;
             this.destroyed = true;
             this.reset();
             cancelAnimationFrame(this.pending);
+            this.pending = 0;
+            if (this.removalRaf) {
+                cancelAnimationFrame(this.removalRaf);
+                this.removalRaf = 0;
+            }
+            if (this.connectTimeout && typeof clearTimeout === 'function') {
+                clearTimeout(this.connectTimeout);
+                this.connectTimeout = 0;
+            }
             this.resize.disconnect();
             this.intersection.disconnect();
             this.removal.disconnect();
             this.events.forEach(remove => remove());
+            this.events = [];
             this.grid.classList.remove('ptc');
         }
     }

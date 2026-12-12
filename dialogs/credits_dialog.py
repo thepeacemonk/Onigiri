@@ -1,6 +1,6 @@
 import os
 from aqt import mw, utils
-from aqt.qt import QVBoxLayout
+from aqt.qt import QVBoxLayout, QTimer
 from aqt.webview import AnkiWebView
 
 from ..core.translations import tr, render_html_strings
@@ -38,16 +38,40 @@ class CreditsDialog(CenteredInfoDialog):
         html_content = html_content.replace("%%ADDON_PACKAGE%%", addon_package)
         html_content = render_html_strings(html_content)
 
+        self._cleaned_up = False
         self.web.stdHtml(html_content)
         self.web.set_bridge_command(self._on_bridge_cmd, self)
-    
+        self.finished.connect(self._cleanup)
+
+    def _cleanup(self, *_args):
+        global _credits_dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _credits_dialog is self:
+            _credits_dialog = None
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self._cleanup()
+        super().closeEvent(event)
+
     def _on_bridge_cmd(self, cmd: str):
         """Handles commands sent from the webview's JavaScript."""
         if cmd.startswith("open_link:"):
             url = cmd.split(":", 1)[1]
             utils.openLink(url)
         elif cmd == "close":
-            self.accept()
+            QTimer.singleShot(0, self.accept)
 
 _credits_dialog: CreditsDialog = None
 
@@ -55,7 +79,10 @@ def show_credits_dialog():
     """Creates and shows the credits dialog."""
     global _credits_dialog
     if _credits_dialog:
-        _credits_dialog.close()
+        try:
+            _credits_dialog.close()
+        except RuntimeError:
+            _credits_dialog = None
 
     _credits_dialog = CreditsDialog(mw)
     _credits_dialog.show()

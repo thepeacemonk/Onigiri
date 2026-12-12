@@ -1898,7 +1898,7 @@ def _prep_station_page():
         "title": tr("prep_station_title", "Prep Station"),
         "icon": "stats.svg",
         "group": "tools",
-        "description": tr("prep_station_intro", "Plan your exam preparation and tune the Study Plans widget."),
+        "description": tr("prep_station_intro", "Plan your exam preparation and tune the Prep Station widget."),
         "post_save": ["study_tool_visibility"],
         "sections": [
             _tool_visibility_section("prep_station", tr("prep_station_title", "Prep Station")),
@@ -1926,7 +1926,7 @@ def _prep_station_page():
             _designer_preview_section(
                 "prep_widget",
                 "prep_widget",
-                title=tr("prep_widget_section_title", "Study Plans Widget"),
+                title=tr("prep_station_title", "Prep Station"),
                 icon="square.svg",
                 preview_dynamic_field="prep_widget_dynamic",
                 sync_toggle_id="prep_widget_sync",
@@ -2468,7 +2468,34 @@ def _overview_style_section():
              "default": "separate"},
         ]
 
-    fields = [
+    compact_only = {"any": [{"field": "overview_compact_actions", "values": [True]},
+                            {"field": "ovstyle_design", "values": ["micro"]}]}
+    action_fields = [{
+        "id": "overview_compact_actions", "type": "toggle", "advanced": False,
+        "label": tr("overview_compact_actions", "Compact action menu"),
+        "show_when": {"field": "ovstyle_design", "values": ["pro", "mini"]},
+        "bind": {"kind": "col", "key": "onigiri_overview_compact_actions"}, "default": False,
+    }]
+    for key, label, glyph in (
+        ("study", tr("study_now", "Study Now"), "play"),
+        ("options", tr("options", "Options"), "settings-2"),
+        ("custom", tr("custom_study", "Custom Study"), "book-open"),
+        ("description", tr("description", "Description"), "file-text"),
+        ("reveal", tr("click_to_reveal", "Click to reveal"), "eye"),
+        ("rebuild", tr("rebuild", "Rebuild"), "rotate-cw"),
+        ("empty", tr("empty", "Empty"), "trash-2"),
+    ):
+        action_fields.extend([
+            {"id": "overview_icon_" + key, "type": "icon", "label": label,
+             "advanced": False, "show_when": compact_only,
+             "bind": {"kind": "col", "key": "onigiri_overview_icon_" + key},
+             "default": "system:lucide-overview-" + glyph + ".svg"},
+            {"id": "overview_icon_color_" + key, "type": "color", "label": tr("color", "Color"),
+             "advanced": False, "show_when": compact_only,
+             "bind": {"kind": "col", "key": "onigiri_overview_icon_color_" + key}, "default": ""},
+        ])
+
+    fields = action_fields + [
         {
             "id": "ovstyle_design", "type": "choice", "label": tr("design", "Design"),
             # Rendered in the settings deck; the preview header is reserved
@@ -2478,6 +2505,7 @@ def _overview_style_section():
             "options": [
                 {"value": "pro", "label": tr("overview_style_pro", "Pro")},
                 {"value": "mini", "label": tr("overview_style_mini", "Mini")},
+                {"value": "micro", "label": "Micro"},
             ],
         },
         {
@@ -2629,7 +2657,12 @@ def _overview_style_section():
             {
                 "id": "overview_layout",
                 "title": tr("overview_layout", "Overview Layout"),
-                "fields": ["ovstyle_design", "ovstyle_sync_box_effect"],
+                "fields": ["ovstyle_design", "ovstyle_sync_box_effect", "overview_compact_actions"],
+            },
+            {
+                "id": "overview_action_icons",
+                "title": tr("icons", "Icons"),
+                "fields": [field["id"] for field in action_fields if field["id"] != "overview_compact_actions"],
             },
             {
                 "id": "box_appearance",
@@ -3030,7 +3063,7 @@ def _reviewer_bottom_bar_section():
     section = _designer_preview_section(
         "reviewer_bottom_bar",
         "reviewer_bottom_bar",
-        title=tr("bottom_bar_background_and_buttons", "Bottom Bar Background and Buttons"),
+        title=tr("bottom_bar_background_and_buttons", "Bottom Bar"),
         icon="lucide-file-pen-line.svg",
         dynamic_keys=[
             "bbar_bg_color_theme_mode", "bbar_border_theme_mode", "bbar_timer_bg_theme_mode", "bbar_timer_text_theme_mode",
@@ -3440,6 +3473,19 @@ def _reviewer_dock_section():
                 {"value": "island", "label": tr("reviewer_dock_island", "Island")},
             ],
         },
+        {
+            "id": "island_notification_style",
+            "type": "choice",
+            "label": tr("island_notification_style", "Notification Style"),
+            "bind": {"kind": "config", "key": "onigiri_island_notification_style"},
+            "default": "expanding",
+            "advanced": False,
+            "show_when": IS_ISLAND,
+            "options": [
+                {"value": "expanding", "label": tr("island_notification_expanding", "Island Expanding")},
+                {"value": "minimal", "label": tr("island_notification_minimal", "Island Minimal")},
+            ],
+        },
         _color_pair_field(
             "rdock_goo_color",
             tr("dock_goo_color", "Animated Goo Color"),
@@ -3504,7 +3550,7 @@ def _reviewer_dock_section():
                 "badge_tone": "shared",
                 "band": "top",
                 "column": "right",
-                "fields": ["rdock_goo_color"],
+                "fields": ["island_notification_style", "rdock_goo_color"],
             },
             {
                 "id": "dock_icons",
@@ -5975,12 +6021,17 @@ def _gallery_page(source_pages):
         "title": tr("gallery", "Gallery"),
         "icon": "folder.svg",
         "group": "general",
-        "description": tr(
-            "colors_gallery_desc",
-            "Every colour and picture in use, in one place.",
-        ),
         "tabbed": True,
-        "sections": _gallery_color_sections(source_pages) + [_gallery_images_section()],
+        "sections": _gallery_color_sections(source_pages) + [
+            _gallery_images_section(),
+            {
+                "id": "gallery_fonts",
+                "title": tr("fonts", "Fonts"),
+                "icon": "font.svg",
+                "layout": "font_gallery",
+                "fields": [],
+            },
+        ],
     }
 
 

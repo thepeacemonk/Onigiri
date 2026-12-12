@@ -183,6 +183,8 @@ class GamificationData:
             self.last_updated = data['last_updated']
     def reload(self) -> None:
         """Reload data from disk."""
+        self._last_saved_path = None
+        self._last_saved_data = None
         self._load()
     def save(self, immediate: bool = False) -> bool:
         """Save data to JSON file.
@@ -210,14 +212,15 @@ class GamificationData:
 
         data_path = self._get_data_path()
         final_data = {}
-        
-        # Try to read existing data to preserve other keys. A queued write is
-        # newer than the file, so start from it when there is one; otherwise
-        # going through read_json means a corrupt file falls back to its backup
-        # instead of silently dropping every key we do not manage here.
+
+        # Try to read existing data to preserve other keys. Reuse our cached
+        # in-memory baseline or queued payload so answering cards does not
+        # synchronously re-read and JSON-parse gamification.json after every flush.
         pending = safe_storage.pending_payload(data_path)
         if isinstance(pending, dict):
             final_data = dict(pending)
+        elif getattr(self, "_last_saved_path", None) == data_path and isinstance(getattr(self, "_last_saved_data", None), dict):
+            final_data = dict(self._last_saved_data)
         elif os.path.exists(data_path):
             final_data = safe_storage.read_json(
                 data_path, default={}, label="Your Onigiri progress"
@@ -239,6 +242,8 @@ class GamificationData:
 
         # Update with our managed data
         final_data.update(new_data)
+        self._last_saved_path = data_path
+        self._last_saved_data = final_data
 
         if immediate:
             if safe_storage.atomic_write_json(data_path, final_data):
@@ -313,16 +318,18 @@ class GamificationData:
                 cards_completed=cards_completed,
                 xp_earned=xp_earned
             ))
-            
+            if len(self.daily_specials) > 60:
+                self.daily_specials = self.daily_specials[-60:]
 
-                
         self.save()
 
-    def update_restaurant_data(self, updates: Dict[str, Any], immediate: bool = False) -> None:
+    def update_restaurant_data(self, updates: Dict[str, Any], immediate: bool = False, save: bool = True) -> None:
         """Update fields in restaurant data.
 
         ``immediate`` forces the write through instead of queueing it - use it
         for anything the user just paid for or explicitly changed.
+        ``save=False`` updates the in-memory dataclass only when a follow-up
+        update in the same review tick is about to call save().
         """
         for key, value in updates.items():
             if hasattr(self.restaurant_data, key):
@@ -331,8 +338,9 @@ class GamificationData:
                 # Special handling for nested daily_special updates to avoid overwriting the whole dict
                 # Usage: updates={"daily_special_update": {"current_progress": 10}}
                 self.restaurant_data.daily_special.update(value)
-                
-        self.save(immediate=immediate)
+
+        if save:
+            self.save(immediate=immediate)
         
     def get_restaurant_data(self) -> Dict[str, Any]:
         """Return restaurant data as a dictionary."""

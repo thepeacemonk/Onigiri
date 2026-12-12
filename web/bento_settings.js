@@ -422,6 +422,8 @@
       slider.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+      window.removeEventListener("blur", finishDrag);
       flush();
     }
     track.onpointerdown = function (event) {
@@ -430,6 +432,8 @@
       fromPointer(event);
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", finishDrag);
+      window.addEventListener("pointercancel", finishDrag);
+      window.addEventListener("blur", finishDrag);
     };
     slider.onkeydown = function (event) {
       var change = 0;

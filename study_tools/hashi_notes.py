@@ -170,7 +170,7 @@ def _mirror_dir():
 def _write_json_mirror(note):
     try:
         path = os.path.join(_mirror_dir(), f"{note['id']}.json")
-        safe_storage.atomic_write_json(path, note)
+        safe_storage.schedule_write_json(path, note)
     except Exception as e:
         print(f"Hashi Notes: mirror write error: {e}")
 
@@ -723,9 +723,7 @@ def _build_context_json(dark):
         "customCss": str(prefs.get("custom_css", "") or ""),
         "noteFontSize": note_font_size(),
         "defaultSort": str(prefs.get("default_sort", "age") or "age"),
-        "avatar": _avatar_data_uri(),
         "profileName": _profile_name(),
-        "profileBg": _profile_bar_context(),
         "addonBase": _addon_uri(""),
         "emojiSprites": _emoji_sprite_map(),
         "systemIcons": system_icons,
@@ -823,24 +821,39 @@ def _start_window_drag(dialog):
 
     existing = getattr(dialog, "_drag_timer", None)
     if existing is not None:
-        existing.stop()
+        try:
+            existing.stop()
+            existing.deleteLater()
+        except Exception:
+            pass
+        dialog._drag_timer = None
 
     origin_cursor = QCursor.pos()
     origin_window = dialog.pos()
     timer = QTimer(dialog)
     timer.setInterval(8)
 
+    def _stop_timer():
+        try:
+            timer.stop()
+            timer.deleteLater()
+        except Exception:
+            pass
+        try:
+            if getattr(dialog, "_drag_timer", None) is timer:
+                dialog._drag_timer = None
+        except RuntimeError:
+            pass
+
     def _tick():
         if not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
-            timer.stop()
-            dialog._drag_timer = None
+            _stop_timer()
             return
         try:
             delta = QCursor.pos() - origin_cursor
             dialog.move(origin_window + delta)
         except RuntimeError:  # dialog closed mid-drag
-            timer.stop()
-            dialog._drag_timer = None
+            _stop_timer()
 
     timer.timeout.connect(_tick)
     dialog._drag_timer = timer
@@ -922,11 +935,14 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         # See present(): the window is shown fully transparent and only revealed
         # once the page reports its first painted frame (hashi:ready).
         self._revealed = False
+        self._closing_started = False
+        self._cleaned_up = False
 
         web_ctx = _build_context_json(self.dark)
         web_ctx["hostMode"] = "popup"
         self.web.stdHtml(_render_html("hashi_notes.html", self.note, self.dark, web_ctx))
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._begin_cleanup)
 
     def moveEvent(self, event):
         # Re-anchor on a *pure* move (our window drag) so the next resize is
@@ -1005,16 +1021,62 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         # window permanently invisible.
         QTimer.singleShot(900, self._reveal)
 
+    def _finish_cleanup(self, *_args):
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def _begin_cleanup(self, *_args):
+        global _popup
+        if self._closing_started:
+            return
+        self._closing_started = True
+        self._revealed = True
+        if _popup is self:
+            _popup = None
+        drag_timer = getattr(self, "_drag_timer", None)
+        if drag_timer is not None:
+            try:
+                drag_timer.stop()
+                drag_timer.deleteLater()
+            except Exception:
+                pass
+            self._drag_timer = None
+        # Flush any pending edit before tearing down the WebView.
+        flushed_async = False
+        try:
+            if hasattr(self.web, "evalWithCallback"):
+                self.web.evalWithCallback(
+                    "window.hashiFlush && window.hashiFlush();",
+                    lambda *_: QTimer.singleShot(0, self._finish_cleanup),
+                )
+                QTimer.singleShot(250, self._finish_cleanup)
+                flushed_async = True
+            else:
+                self.web.eval("window.hashiFlush && window.hashiFlush();")
+                QTimer.singleShot(150, self._finish_cleanup)
+                flushed_async = True
+        except Exception:
+            pass
+        if not flushed_async:
+            self._finish_cleanup()
+
     def closeEvent(self, event):
         # A close that lands while present() is still waiting for hashi:ready
         # must not be re-revealed by the pending timer.
         self._revealed = True
-        # Flush any pending edit before closing, then return focus to the opener.
-        try:
-            self.web.eval("window.hashiFlush && window.hashiFlush();")
-        except Exception:
-            pass
         anchor = self.parent()
+        self._begin_cleanup()
         super().closeEvent(event)
         if anchor is not None and not self._skip_close_refocus:
             try:
@@ -1035,7 +1097,7 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         # Closing normally re-focuses the anchor window (mw), which would pop
         # it in front of the Gallery we just opened - skip that here.
         self._skip_close_refocus = True
-        self.close()
+        QTimer.singleShot(0, self.close)
 
     # --- bridge from the editor JS ---
     def _on_bridge(self, cmd):
@@ -1051,7 +1113,7 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
                 self._open_gallery()
                 return
             if cmd == "hashi:close":
-                self.close()
+                QTimer.singleShot(0, self.close)
                 return
         except Exception as e:
             print(f"Hashi Notes: bridge error ({cmd[:40]}): {e}")
@@ -1069,6 +1131,8 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
         self.dark = _is_dark_mode()
         self.note = None
         self.current_view = "active"  # track Notes vs Trash view
+        self._closing_started = False
+        self._cleaned_up = False
         self.setWindowTitle(tr("hashi_notes_title", "Hashi Notes"))
         # The gallery is a conventional application window/page. Only the
         # compact quick-note editor uses custom floating web chrome.
@@ -1093,8 +1157,11 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
 
         self._reload()
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._begin_cleanup)
 
     def _reload(self):
+        if getattr(self, "_closing_started", False) or getattr(self, "_cleaned_up", False):
+            return
         purge_expired()
         self.note = None
         data = {
@@ -1131,7 +1198,7 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
             if _handle_web_window_command(self, cmd):
                 return
             if cmd == "hashi:close":
-                self.close()
+                QTimer.singleShot(0, self.close)
                 return
             if self.note is not None and self._handle_note_bridge(cmd):
                 return
@@ -1189,12 +1256,59 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
         except Exception as e:
             print(f"Hashi Notes: gallery bridge error ({cmd[:40]}): {e}")
 
-    def closeEvent(self, event):
-        if self.note is not None:
+    def _finish_cleanup(self, *_args):
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        web = getattr(self, "web", None)
+        if web is not None:
             try:
-                self.web.eval("window.hashiFlush && window.hashiFlush();")
+                web.cleanup()
             except Exception:
                 pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def _begin_cleanup(self, *_args):
+        global _gallery
+        if self._closing_started:
+            return
+        self._closing_started = True
+        if _gallery is self:
+            _gallery = None
+        drag_timer = getattr(self, "_drag_timer", None)
+        if drag_timer is not None:
+            try:
+                drag_timer.stop()
+                drag_timer.deleteLater()
+            except Exception:
+                pass
+            self._drag_timer = None
+        if self.note is not None:
+            flushed_async = False
+            try:
+                if hasattr(self.web, "evalWithCallback"):
+                    self.web.evalWithCallback(
+                        "window.hashiFlush && window.hashiFlush();",
+                        lambda *_: QTimer.singleShot(0, self._finish_cleanup),
+                    )
+                    QTimer.singleShot(250, self._finish_cleanup)
+                    flushed_async = True
+                else:
+                    self.web.eval("window.hashiFlush && window.hashiFlush();")
+                    QTimer.singleShot(150, self._finish_cleanup)
+                    flushed_async = True
+            except Exception:
+                pass
+            if not flushed_async:
+                self._finish_cleanup()
+        else:
+            self._finish_cleanup()
+
+    def closeEvent(self, event):
+        self._begin_cleanup()
         super().closeEvent(event)
 
     def _save_sort(self, key):
@@ -1481,7 +1595,18 @@ def render_widget_html(row_span: int = 1, col_span: int = 1) -> str:
     field.addEventListener("blur", save);
     field.addEventListener("click", (event) => event.stopPropagation());
   }});
-  window.addEventListener("beforeunload", save);
+  const prevUnload = window.__onigiriHashiDirectUnload && window.__onigiriHashiDirectUnload[note.id];
+  if (typeof prevUnload === "function") window.removeEventListener("beforeunload", prevUnload);
+  window.__onigiriHashiDirectUnload = window.__onigiriHashiDirectUnload || {{}};
+  const onBeforeUnload = () => {{
+    if (!root.isConnected) {{
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      return;
+    }}
+    save();
+  }};
+  window.__onigiriHashiDirectUnload[note.id] = onBeforeUnload;
+  window.addEventListener("beforeunload", onBeforeUnload);
 }})();
 </script>"""
         click_attr = ""

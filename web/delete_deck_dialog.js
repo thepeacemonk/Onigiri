@@ -382,19 +382,20 @@
             });
         });
 
-        // Countdown bar drives the auto-dismiss; hover pauses both.
+        // Countdown bar drives the auto-dismiss; hover pauses both without
+        // spinning a 60fps rAF loop while hovered.
         var duration = toastDuration();
         var remaining = duration;
         var lastTick = null;
         var paused = false;
         var done = false;
+        var rafId = 0;
 
         function tick(now) {
-            if (done || !card.isConnected) return;
+            rafId = 0;
+            if (done || paused || !card.isConnected) return;
             if (lastTick === null) lastTick = now;
-            if (!paused) {
-                remaining -= (now - lastTick);
-            }
+            remaining -= (now - lastTick);
             lastTick = now;
             var ratio = Math.max(0, remaining / duration);
             fill.style.transform = 'scaleX(' + ratio + ')';
@@ -403,12 +404,24 @@
                 removeToastCard(card);
                 return;
             }
-            requestAnimationFrame(tick);
+            rafId = requestAnimationFrame(tick);
         }
-        requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(tick);
 
-        card.addEventListener('mouseenter', function () { paused = true; });
-        card.addEventListener('mouseleave', function () { paused = false; });
+        card.addEventListener('mouseenter', function () {
+            paused = true;
+            if (rafId) {
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+            }
+            lastTick = null;
+        });
+        card.addEventListener('mouseleave', function () {
+            if (done || !card.isConnected) return;
+            paused = false;
+            lastTick = null;
+            if (!rafId) rafId = requestAnimationFrame(tick);
+        });
     }
 
     window.OnigiriDeleteDeckDialog = {

@@ -90,6 +90,8 @@ window.OnigiriEngine = {
     _multiSelectedDecks: new Set(),
     _lastSelectedDid: null,
     _profileResizeTimer: null,
+    _responsiveGridCleanups: new Map(),
+    _responsivePageCleanup: null,
 
     init: function () {
         this.initResponsiveWidgets();
@@ -110,16 +112,47 @@ window.OnigiriEngine = {
     },
 
     initResponsiveWidgets: function () {
+        const cleanups = this._responsiveGridCleanups;
+        // Same-document redraws replace grids without unloading the page.
+        // Disconnect observers and remove fallback listeners for those nodes.
+        cleanups.forEach((cleanup, grid) => {
+            if (!grid.isConnected) cleanup();
+        });
+        if (!this._responsivePageCleanup) {
+            this._responsivePageCleanup = () => {
+                cleanups.forEach(cleanup => cleanup());
+                window.removeEventListener('pagehide', this._responsivePageCleanup);
+                this._responsivePageCleanup = null;
+            };
+            window.addEventListener('pagehide', this._responsivePageCleanup, { once: true });
+        }
         document.querySelectorAll('.unified-grid[data-grid-columns]').forEach(grid => {
-            if (grid._onigiriResizeObserver) return;
-            const reflow = () => this.reflowWidgetGrid(grid);
-            reflow();
+            if (cleanups.has(grid)) return;
+            let observer = null, frame = 0, disposed = false;
+            const reflow = () => {
+                if (disposed || frame) return;
+                frame = window.requestAnimationFrame(() => {
+                    frame = 0;
+                    if (!disposed && grid.isConnected) this.reflowWidgetGrid(grid);
+                });
+            };
+            this.reflowWidgetGrid(grid);
             if (window.ResizeObserver) {
-                grid._onigiriResizeObserver = new ResizeObserver(reflow);
-                grid._onigiriResizeObserver.observe(grid);
+                observer = new ResizeObserver(reflow);
+                grid._onigiriResizeObserver = observer;
+                observer.observe(grid);
             } else {
                 window.addEventListener('resize', reflow, { passive: true });
             }
+            cleanups.set(grid, () => {
+                disposed = true;
+                if (frame) window.cancelAnimationFrame(frame);
+                if (observer) observer.disconnect();
+                window.removeEventListener('resize', reflow);
+                delete grid._onigiriResizeObserver;
+                delete grid._onigiriSavedTiles;
+                cleanups.delete(grid);
+            });
         });
     },
 
@@ -315,6 +348,9 @@ window.OnigiriEngine = {
         const previousIds = new Set(
             Array.from(tableBody.querySelectorAll('tr.deck[data-did]')).map(row => row.dataset.did)
         );
+        // Release strong references to rows about to be detached by innerHTML.
+        this.currentHoveredRow = null;
+        this.controllerFocusedRow = null;
         tableBody.innerHTML = newHtml;
 
         tableBody.querySelectorAll('tr.deck[data-did]').forEach((row) => {
@@ -330,6 +366,11 @@ window.OnigiriEngine = {
 
         if (typeof window.updateDeckLayouts === 'function') {
             window.updateDeckLayouts();
+        }
+        // Drain mutations caused by our own innerHTML replacement so
+        // observeMutations() does not re-run processNewNodes + updateDeckLayouts.
+        if (this._deckObserver) {
+            this._deckObserver.takeRecords();
         }
 
         setTimeout(() => {
@@ -355,25 +396,33 @@ window.OnigiriEngine = {
 
     initSidebarProfileMetrics: function () {
         this.updateSidebarProfileMetrics();
-        window.addEventListener('resize', () => {
+        const onResize = () => {
             window.clearTimeout(this._profileResizeTimer);
             this._profileResizeTimer = window.setTimeout(() => this.updateSidebarProfileMetrics(), 80);
-        });
+        };
+        window.addEventListener('resize', onResize, { passive: true });
 
+        let observer = null;
         if (typeof ResizeObserver !== 'undefined') {
-            const observer = new ResizeObserver(() => {
+            observer = new ResizeObserver(() => {
                 window.clearTimeout(this._profileResizeTimer);
                 this._profileResizeTimer = window.setTimeout(() => this.updateSidebarProfileMetrics(), 16);
             });
             
             window.setTimeout(() => {
                 const sidebar = document.querySelector('.sidebar-left');
-                if (sidebar) observer.observe(sidebar);
+                if (sidebar && observer) observer.observe(sidebar);
                 
                 const header = document.getElementById('deck-list-header');
-                if (header) observer.observe(header);
+                if (header && observer) observer.observe(header);
             }, 0);
         }
+
+        window.addEventListener('pagehide', () => {
+            window.clearTimeout(this._profileResizeTimer);
+            window.removeEventListener('resize', onResize);
+            if (observer) { observer.disconnect(); observer = null; }
+        }, { once: true });
 
         window.setTimeout(() => this.updateSidebarProfileMetrics(), 120);
     },
@@ -467,6 +516,7 @@ window.OnigiriEngine = {
         document.body.dataset.onigiriMultiSelectKeysBound = 'true';
         document.addEventListener('keydown', (event) => {
             const target = event.target;
+            if (target?.closest?.('dialog.onigiri-merge-backdrop[open]')) return;
             const isTyping = target && (
                 target.tagName === 'INPUT' ||
                 target.tagName === 'TEXTAREA' ||
@@ -574,26 +624,15 @@ window.OnigiriEngine = {
 
     toggleMultiSelection: function (row, event) {
         if (!row || !row.dataset.did) return;
-        const rows = this.visibleDeckRows();
         const did = row.dataset.did;
 
-        if (event.shiftKey && this._lastSelectedDid) {
-            const start = rows.findIndex(item => item.dataset.did === this._lastSelectedDid);
-            const end = rows.indexOf(row);
-            if (start !== -1 && end !== -1) {
-                const lo = Math.min(start, end);
-                const hi = Math.max(start, end);
-                for (let index = lo; index <= hi; index += 1) {
-                    this._multiSelectedDecks.add(rows[index].dataset.did);
-                }
-            }
-        } else if (this._multiSelectedDecks.has(did)) {
+        if (this._multiSelectedDecks.has(did)) {
             this._multiSelectedDecks.delete(did);
         } else {
             this._multiSelectedDecks.add(did);
         }
 
-        this._lastSelectedDid = did;
+        this._lastSelectedDid = this._multiSelectedDecks.has(did) ? did : null;
         this.updateMultiSelectionVisuals();
     },
 
@@ -616,13 +655,18 @@ window.OnigiriEngine = {
             badge = document.createElement('span');
             badge.id = 'onigiri-multiselect-badge';
             badge.setAttribute('role', 'button');
-        badge.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+            badge.tabIndex = 0;
             badge.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
                 this.clearMultiSelection();
+            });
+            badge.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.clearMultiSelection();
+                }
             });
         }
         const actions = document.querySelector('#deck-list-header .deck-header-actions');
@@ -635,21 +679,39 @@ window.OnigiriEngine = {
         badge.textContent = `${this._multiSelectedDecks.size} selected`;
     },
 
-    handleOrganizingDeckClick: function (event) {
-        if (!event || !(event.ctrlKey || event.metaKey || event.shiftKey)) return false;
+    getOrganizingDeckRow: function (event) {
+        if (!event || !(event.ctrlKey || event.metaKey || event.shiftKey)) return null;
+        if (event.button !== undefined && event.button !== 0) return null;
         const target = event.target;
-        if (!target || !target.closest) return false;
-        if (target.closest('a.collapse, .opts, .drag-handle, button, input, textarea')) return false;
+        if (!target || !target.closest) return null;
+        if (target.closest('a.collapse, .opts, .drag-handle, button, input, textarea')) return null;
 
         const deckRow = target.closest('tr.deck[data-did]');
         if (!deckRow || !this.deckListContainer || !this.deckListContainer.contains(deckRow)) {
-            return false;
+            return null;
         }
+        return deckRow;
+    },
+
+    handleOrganizingDeckMouseDown: function (event) {
+        const deckRow = this.getOrganizingDeckRow(event);
+        if (!deckRow) return false;
+        event.preventDefault();
+        return true;
+    },
+
+    handleOrganizingDeckClick: function (event) {
+        const deckRow = this.getOrganizingDeckRow(event);
+        if (!deckRow) return false;
 
         event.preventDefault();
         event.stopPropagation();
         if (typeof event.stopImmediatePropagation === 'function') {
             event.stopImmediatePropagation();
+        }
+        const selection = window.getSelection ? window.getSelection() : null;
+        if (selection && typeof selection.removeAllRanges === 'function') {
+            selection.removeAllRanges();
         }
         this.toggleMultiSelection(deckRow, event);
         return true;
@@ -660,6 +722,11 @@ window.OnigiriEngine = {
         if (this.deckListContainer.dataset.engineBound) return;
         this.deckListContainer.dataset.engineBound = 'true';
         this.applyFilterButtonStates();
+
+        // Prevent native browser range text selection on Shift/Ctrl/Cmd+Click.
+        this.deckListContainer.addEventListener('mousedown', (event) => {
+            this.handleOrganizingDeckMouseDown(event);
+        }, true);
 
         // Modifier-key deck selection must run in capture phase so inline deck
         // link handlers never open a deck while the user is organizing rows.
@@ -766,7 +833,7 @@ window.OnigiriEngine = {
 
         document.addEventListener('click', (event) => {
             if (this._multiSelectedDecks.size === 0) return;
-            if (event.target.closest('#deck-list-container, .onigiri-quick-menu, #onigiri-multiselect-badge')) return;
+            if (event.target.closest('#deck-list-container, .onigiri-quick-menu, #onigiri-multiselect-badge, .onigiri-merge-backdrop')) return;
             this.clearMultiSelection();
         });
 
@@ -922,10 +989,9 @@ window.OnigiriEngine = {
             pointerId: event.pointerId,
         };
 
+        this._dndMoveRaf = 0;
+        this._dndPendingPoint = null;
         this._autoScrollRaf = requestAnimationFrame(() => this._dndAutoScroll());
-        document.addEventListener('pointermove', this._boundDndMove, { passive: false });
-        document.addEventListener('pointerup', this._boundDndEnd);
-        document.addEventListener('pointercancel', this._boundDndEnd);
         window.addEventListener('pointermove', this._boundDndMove, { passive: false });
         window.addEventListener('pointerup', this._boundDndEnd);
         window.addEventListener('pointercancel', this._boundDndEnd);
@@ -948,37 +1014,59 @@ window.OnigiriEngine = {
     _dndMove: function (event) {
         if (!this._dnd) return;
         event.preventDefault();
+        this._dndPendingPoint = { x: event.clientX, y: event.clientY };
+        if (this._dndMoveRaf) return;
+        this._dndMoveRaf = requestAnimationFrame(() => {
+            this._dndMoveRaf = 0;
+            const pt = this._dndPendingPoint;
+            this._dndPendingPoint = null;
+            if (!this._dnd || !pt) return;
+            this._dndApplyMove(pt.x, pt.y);
+        });
+    },
 
+    _dndApplyMove: function (clientX, clientY) {
         const state = this._dnd;
-        state.lastClientY = event.clientY;
-        state.ghostEl.style.top = `${event.clientY - state.offsetY}px`;
-        state.ghostEl.style.left = `${event.clientX - state.offsetX}px`;
+        if (!state) return;
+        state.lastClientY = clientY;
 
-        const sourceSet = new Set(state.sourceIds || [state.sourceRow.dataset.did]);
+        // Read all row rects before any DOM/style writes to avoid layout thrashing.
+        const sourceSet = state._sourceSet || (state._sourceSet = new Set(state.sourceIds || [state.sourceRow.dataset.did]));
         const rows = Array.from(this.deckListContainer.querySelectorAll('tr.deck[data-did]'))
             .filter(row => !sourceSet.has(row.dataset.did));
         let targetRow = null;
-        for (const row of rows) {
-            const rect = row.getBoundingClientRect();
-            if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
-                targetRow = row;
+        let targetRect = null;
+        let firstRect = null;
+        let lastRect = null;
+        for (let i = 0; i < rows.length; i++) {
+            const rect = rows[i].getBoundingClientRect();
+            if (i === 0) firstRect = rect;
+            if (i === rows.length - 1) lastRect = rect;
+            if (clientY >= rect.top && clientY <= rect.bottom) {
+                targetRow = rows[i];
+                targetRect = rect;
                 break;
             }
         }
         if (!targetRow && rows.length) {
-            if (event.clientY < rows[0].getBoundingClientRect().top) {
+            if (firstRect && clientY < firstRect.top) {
                 targetRow = rows[0];
-            } else if (event.clientY > rows[rows.length - 1].getBoundingClientRect().bottom) {
+                targetRect = firstRect;
+            } else if (lastRect && clientY > lastRect.bottom) {
                 targetRow = rows[rows.length - 1];
+                targetRect = lastRect;
             }
         }
 
         let insertType = null;
-        if (targetRow) {
-            const rect = targetRow.getBoundingClientRect();
-            const pct = (event.clientY - rect.top) / Math.max(1, rect.height);
+        if (targetRow && targetRect) {
+            const pct = (clientY - targetRect.top) / Math.max(1, targetRect.height);
             insertType = pct < 0.22 ? 'before' : (pct > 0.78 ? 'after' : 'nest');
         }
+
+        // Write ghost position after reads.
+        state.ghostEl.style.top = `${clientY - state.offsetY}px`;
+        state.ghostEl.style.left = `${clientX - state.offsetX}px`;
 
         if (targetRow === state.lastTargetRow && insertType === state.lastInsertType) return;
 
@@ -991,7 +1079,7 @@ window.OnigiriEngine = {
         }
         state.lastTargetRow = targetRow;
         state.lastInsertType = insertType;
-        if (!targetRow) return;
+        if (!targetRow || !targetRect) return;
 
         if (insertType === 'nest') {
             targetRow.classList.add('drag-over-target');
@@ -999,7 +1087,6 @@ window.OnigiriEngine = {
         }
 
         targetRow.classList.add(insertType === 'before' ? 'drop-before' : 'drop-after');
-        const targetRect = targetRow.getBoundingClientRect();
         const top = insertType === 'before' ? targetRect.top - 2 : targetRect.bottom - 2;
         state.placeholder = this._dndMakePlaceholder(top);
     },
@@ -1030,6 +1117,11 @@ window.OnigiriEngine = {
             cancelAnimationFrame(this._autoScrollRaf);
             this._autoScrollRaf = null;
         }
+        if (this._dndMoveRaf) {
+            cancelAnimationFrame(this._dndMoveRaf);
+            this._dndMoveRaf = 0;
+        }
+        this._dndPendingPoint = null;
 
         state.ghostEl.remove();
         document.body.classList.remove('onigiri-is-dragging');
@@ -1037,9 +1129,6 @@ window.OnigiriEngine = {
         if (state.placeholder) state.placeholder.remove();
         this.deckListContainer.querySelectorAll('.drag-over-target, .drop-before, .drop-after')
             .forEach(row => row.classList.remove('drag-over-target', 'drop-before', 'drop-after'));
-        document.removeEventListener('pointermove', this._boundDndMove);
-        document.removeEventListener('pointerup', this._boundDndEnd);
-        document.removeEventListener('pointercancel', this._boundDndEnd);
         window.removeEventListener('pointermove', this._boundDndMove);
         window.removeEventListener('pointerup', this._boundDndEnd);
         window.removeEventListener('pointercancel', this._boundDndEnd);
@@ -1110,10 +1199,16 @@ window.OnigiriEngine = {
             }
         });
 
+        this._deckObserver = observer;
         observer.observe(this.deckListContainer, {
             childList: true,
             subtree: true,
         });
+        window.addEventListener('pagehide', () => {
+            if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
+            observer.disconnect();
+            if (this._deckObserver === observer) this._deckObserver = null;
+        }, { once: true });
     },
 
     /** Processes a list of new nodes, classifying icons and adding styles. */
@@ -1164,6 +1259,15 @@ window.OnigiriEngine = {
     },
 
     closeQuickMenus: function () {
+        if (this._quickMenuDismissTimer) {
+            clearTimeout(this._quickMenuDismissTimer);
+            this._quickMenuDismissTimer = null;
+        }
+        if (typeof this._quickMenuDismissCleanup === 'function') {
+            const cleanup = this._quickMenuDismissCleanup;
+            this._quickMenuDismissCleanup = null;
+            cleanup();
+        }
         document.querySelectorAll('.onigiri-quick-menu').forEach(menu => menu.remove());
         document.querySelectorAll('tr.deck.ctx-row-active').forEach(row => row.classList.remove('ctx-row-active'));
         document.body.classList.remove('ctx-menu-open');
@@ -1216,6 +1320,9 @@ window.OnigiriEngine = {
         }
         row.addEventListener('click', () => {
             this.closeQuickMenus();
+            if (item.preserveScroll) {
+                this.saveScrollPosition();
+            }
             if (item.sortMode) {
                 window.ONIGIRI_CONFIG = window.ONIGIRI_CONFIG || {};
                 window.ONIGIRI_CONFIG.deckSortMode = item.sortMode;
@@ -1259,10 +1366,22 @@ window.OnigiriEngine = {
                 menu.style.top = `${Math.max(6, y - rect.height)}px`;
             }
         });
-        setTimeout(() => {
+        if (this._quickMenuDismissTimer) {
+            clearTimeout(this._quickMenuDismissTimer);
+            this._quickMenuDismissTimer = null;
+        }
+        if (typeof this._quickMenuDismissCleanup === 'function') {
+            const prevCleanup = this._quickMenuDismissCleanup;
+            this._quickMenuDismissCleanup = null;
+            prevCleanup();
+        }
+        this._quickMenuDismissTimer = setTimeout(() => {
+            this._quickMenuDismissTimer = null;
             const dismiss = (event) => {
                 if (event.type === 'keydown' && event.key !== 'Escape') return;
                 this.closeQuickMenus();
+            };
+            this._quickMenuDismissCleanup = () => {
                 document.removeEventListener('click', dismiss);
                 document.removeEventListener('keydown', dismiss);
                 window.removeEventListener('blur', dismiss);
@@ -1280,14 +1399,25 @@ window.OnigiriEngine = {
         document.body.classList.add('ctx-menu-open');
         const isFavorite = !!(row && row.dataset.isFav === '1');
         const isFiltered = !!(row && row.classList.contains('is-filtered'));
+        const hasSubfolders = !!(row && row.dataset.hasSubfolders === '1');
         const currentMark = row ? row.dataset.mark : '';
 
         const menu = document.createElement('div');
         menu.className = 'onigiri-quick-menu';
 
-        [
+        const topActions = [
             { label: ONIGIRI_T('ctx_rename', 'Rename'), icon: 'rename', command: `onigiri_ctx_rename:${did}` },
             { label: ONIGIRI_T('add_subdeck_title', 'Add Subdeck'), icon: 'add-subdeck', command: `onigiri_ctx_subdeck:${did}` },
+        ];
+        if (hasSubfolders) {
+            topActions.push({
+                label: ONIGIRI_T('ctx_collapse_subfolders', 'Collapse All Subfolders'),
+                icon: 'collapse-subfolders',
+                command: `onigiri_ctx_collapse_subfolders:${did}`,
+                preserveScroll: true,
+            });
+        }
+        topActions.push(
             { label: ONIGIRI_T('ctx_move_to', 'Move To'), icon: 'move_deck', command: `onigiri_ctx_move_to:${did}` },
             { label: ONIGIRI_T('ctx_change_icon', 'Change Icon'), icon: 'edit_icon', command: `onigiri_ctx_change_icon:${did}` },
             {
@@ -1295,7 +1425,8 @@ window.OnigiriEngine = {
                 icon: isFavorite ? 'star_cancel' : 'star_outline',
                 command: `onigiri_toggle_favorite:${did}`,
             },
-        ].forEach(item => this.appendMenuItem(menu, item));
+        );
+        topActions.forEach(item => this.appendMenuItem(menu, item));
 
         menu.appendChild(document.createElement('hr'));
 
@@ -1452,11 +1583,28 @@ window.OnigiriEngine = {
         const menu = document.createElement('div');
         menu.className = 'onigiri-quick-menu';
 
-        [
+        const hasAnySubfolders = dids.some((id) => {
+            const row = this.findDeckRow(id);
+            return !!(row && row.dataset.hasSubfolders === '1');
+        });
+
+        const bulkActions = [
             { label: `Move ${dids.length} Decks`, icon: 'move_deck', command: `onigiri_ctx_move_to:${encodedDids}` },
+            { label: ONIGIRI_T('ctx_merge_decks', 'Merge Decks') + '…', icon: 'merge', command: `onigiri_ctx_bulk_merge:${bulkPayload}` },
+        ];
+        if (hasAnySubfolders) {
+            bulkActions.push({
+                label: ONIGIRI_T('ctx_collapse_subfolders', 'Collapse All Subfolders'),
+                icon: 'collapse-subfolders',
+                command: `onigiri_ctx_bulk_collapse_subfolders:${bulkPayload}`,
+                preserveScroll: true,
+            });
+        }
+        bulkActions.push(
             { label: ONIGIRI_T('ctx_favorite_selected', 'Favorite Selected'), icon: 'star_filled', command: `onigiri_ctx_bulk_favorite:${bulkPayload}` },
             { label: ONIGIRI_T('ctx_remove_favorites', 'Remove Favorites'), icon: 'star_cancel', command: `onigiri_ctx_bulk_unfavorite:${bulkPayload}` },
-        ].forEach(item => this.appendMenuItem(menu, item));
+        );
+        bulkActions.forEach(item => this.appendMenuItem(menu, item));
 
         menu.appendChild(document.createElement('hr'));
         const markerColors = (window.ONIGIRI_CONFIG && window.ONIGIRI_CONFIG.markerColors) || {};

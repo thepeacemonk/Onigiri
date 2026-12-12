@@ -381,9 +381,17 @@
       container.insertBefore(zone, container.firstChild);
       return zone;
     }
+    var activeDropRow = null;
+    var zoneOver = false;
     function clearTargets() {
-      rowsOf(container).forEach(function (r) { r.classList.remove('ad-list-row--drop'); });
-      if (zone) zone.classList.remove('ad-list-dropzone--over');
+      if (activeDropRow) {
+        activeDropRow.classList.remove('ad-list-row--drop');
+        activeDropRow = null;
+      }
+      if (zoneOver && zone) {
+        zone.classList.remove('ad-list-dropzone--over');
+        zoneOver = false;
+      }
     }
     function cleanup() {
       clearTargets();
@@ -442,21 +450,37 @@
 
     container.addEventListener('dragover', function (e) {
       if (drag.did == null) return;
-      clearTargets();
       var z = e.target.closest && e.target.closest('.ad-list-dropzone');
       if (z) {
-        if (drag.depth === 0) return;
+        if (drag.depth === 0) { clearTargets(); return; }
         e.preventDefault();
         try { e.dataTransfer.dropEffect = 'move'; } catch (_) {}
-        z.classList.add('ad-list-dropzone--over');
+        if (activeDropRow) {
+          activeDropRow.classList.remove('ad-list-row--drop');
+          activeDropRow = null;
+        }
+        if (!zoneOver) {
+          z.classList.add('ad-list-dropzone--over');
+          zoneOver = true;
+        }
         return;
       }
       var row = e.target.closest && e.target.closest('.ad-list-row');
-      if (!row) return;
-      if (drag.blocked[rowDid(row)]) return;
+      if (!row || drag.blocked[rowDid(row)]) {
+        clearTargets();
+        return;
+      }
       e.preventDefault();
       try { e.dataTransfer.dropEffect = 'move'; } catch (_) {}
-      row.classList.add('ad-list-row--drop');
+      if (zoneOver && zone) {
+        zone.classList.remove('ad-list-dropzone--over');
+        zoneOver = false;
+      }
+      if (activeDropRow !== row) {
+        if (activeDropRow) activeDropRow.classList.remove('ad-list-row--drop');
+        row.classList.add('ad-list-row--drop');
+        activeDropRow = row;
+      }
     });
 
     container.addEventListener('drop', function (e) {

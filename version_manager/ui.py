@@ -22,17 +22,28 @@ def _blend_colors(start, end, amount):
                         (end.red(), end.green(), end.blue()))))
 
 
+_REDUCE_MOTION_CACHE = {"ts": 0.0, "reduce": None}
+
+
 def _allows_motion(widget):
     if sys.platform == "darwin":
-        try:
-            preference = subprocess.run(
-                ["defaults", "read", "com.apple.universalaccess", "reduceMotion"],
-                capture_output=True, text=True, timeout=0.4,
-            )
-            if preference.stdout.strip().lower() in {"1", "true", "yes"}:
-                return False
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        import plistlib
+        import time as _time
+
+        now = _time.monotonic()
+        if _REDUCE_MOTION_CACHE["reduce"] is None or (now - _REDUCE_MOTION_CACHE["ts"]) > 30.0:
+            reduce_motion = False
+            plist_path = Path.home() / "Library" / "Preferences" / "com.apple.universalaccess.plist"
+            try:
+                with open(plist_path, "rb") as fh:
+                    prefs = plistlib.load(fh)
+                reduce_motion = bool(prefs.get("reduceMotion", False))
+            except Exception:
+                reduce_motion = False
+            _REDUCE_MOTION_CACHE["reduce"] = reduce_motion
+            _REDUCE_MOTION_CACHE["ts"] = now
+        if _REDUCE_MOTION_CACHE["reduce"]:
+            return False
     return bool(widget.style().styleHint(QStyle.StyleHint.SH_Widget_Animate))
 
 
@@ -522,7 +533,11 @@ class VersionDialog(QDialog):
         box.setInformativeText(self.copy("confirm_body"))
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        if box.exec() != QMessageBox.StandardButton.Yes:
+        try:
+            confirmed = box.exec() == QMessageBox.StandardButton.Yes
+        finally:
+            box.deleteLater()
+        if not confirmed:
             return
         self.busy = True
         self._set_status(self.copy("preparing"))

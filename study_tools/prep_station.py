@@ -19,7 +19,7 @@ import time
 import uuid
 from datetime import date, datetime, timedelta
 
-from aqt import mw
+from aqt import gui_hooks, mw
 from aqt.qt import (
     QColor, QDialog, QFileDialog, QVBoxLayout,
 )
@@ -93,6 +93,7 @@ def _save_plans(plans: list) -> None:
         mw.col.setMod()
     except Exception as e:
         print(f"Prep Station: save error: {e}")
+    _invalidate_plan_pace_cache()
     _write_json_mirror(plans)
 
 
@@ -520,6 +521,57 @@ def _enrich_plan(plan: dict) -> dict:
     return p
 
 
+_PLAN_PACE_CACHE: dict = {}
+_PLAN_PACE_CACHE_MAX = 16
+_PLAN_PACE_CACHE_SECONDS = 300
+
+
+def _invalidate_plan_pace_cache(*_args) -> None:
+    _PLAN_PACE_CACHE.clear()
+
+
+def _on_plan_collection_change(changes, _initiator) -> None:
+    # Selecting a deck changes the collection timestamp and config but leaves
+    # the forecast inputs alone. Forecast-specific config is part of the key.
+    if changes.card or changes.deck or changes.deck_config:
+        _invalidate_plan_pace_cache()
+
+
+gui_hooks.operation_did_execute.append(_on_plan_collection_change)
+gui_hooks.reviewer_did_answer_card.append(_invalidate_plan_pace_cache)
+gui_hooks.sync_did_finish.append(_invalidate_plan_pace_cache)
+gui_hooks.profile_will_close.append(_invalidate_plan_pace_cache)
+
+
+def _cached_enriched_plan(plan: dict, today_iso: str) -> dict:
+    col = getattr(mw, "col", None)
+    if col is None or not plan.get("exam_date"):
+        return _enrich_plan(plan)
+    try:
+        key = (
+            id(col), today_iso, col.sched.today,
+            plan.get("id"), plan["exam_date"], tuple(plan.get("decks") or ()),
+            plan.get("target_mature_percent"), plan.get("future_new_cards"),
+            _include_suspended(), bool(col.conf.get("fsrs", False)),
+        )
+        cached = _PLAN_PACE_CACHE.get(key)
+    except Exception:
+        return _enrich_plan(plan)
+
+    now = time.monotonic()
+    # Learning due dates and FSRS review ages can change with the wall clock.
+    if cached is not None and now - cached[0] < _PLAN_PACE_CACHE_SECONDS:
+        return {**plan, "_pace": cached[1]}
+
+    enriched = _enrich_plan(plan)
+    pace = enriched.get("_pace")
+    if pace is not None:
+        if len(_PLAN_PACE_CACHE) >= _PLAN_PACE_CACHE_MAX and key not in _PLAN_PACE_CACHE:
+            _PLAN_PACE_CACHE.pop(next(iter(_PLAN_PACE_CACHE)))
+        _PLAN_PACE_CACHE[key] = (now, pace)
+    return enriched
+
+
 def _attach_week_progress(plan: dict) -> dict:
     """Attach presentation-ready current-week pace data to an enriched plan.
 
@@ -594,33 +646,35 @@ def _weekly_review_data(deck_names: list | None = None) -> dict:
         except Exception:
             dids = []
 
-    series = {name: [] for name, _ in REVIEW_KINDS}
+    days = _week_days()
+    series = {name: [0] * 7 for name, _ in REVIEW_KINDS}
     values = {kind: name for name, kind in REVIEW_KINDS}
-    for day in _week_days():
-        start_dt = datetime(day.year, day.month, day.day)
-        start_ms = int(start_dt.timestamp() * 1000)
-        end_ms = start_ms + 86400000
-        day_counts = {name: 0 for name, _ in REVIEW_KINDS}
-        if deck_names is None or dids:
-            try:
-                deck_clause = ""
-                if deck_names is not None:
-                    dids_str = ",".join(str(d) for d in dids)
-                    deck_clause = f" AND cid IN (SELECT id FROM cards WHERE did IN ({dids_str}))"
-                rows = mw.col.db.all(
-                    "SELECT type, count(*) FROM revlog "
-                    "WHERE id >= ? AND id < ? AND type IN (0, 1, 2, 3)"
-                    + deck_clause + " GROUP BY type",
-                    start_ms, end_ms,
-                )
-                for kind, count in rows:
-                    name = values.get(int(kind))
-                    if name:
-                        day_counts[name] = int(count or 0)
-            except Exception:
-                pass
-        for name, _ in REVIEW_KINDS:
-            series[name].append(day_counts[name])
+    if days and (deck_names is None or dids):
+        starts = [int(datetime(day.year, day.month, day.day).timestamp() * 1000) for day in days]
+        week_start_ms = starts[0]
+        week_end_ms = starts[-1] + 86400000
+        try:
+            deck_clause = ""
+            if deck_names is not None:
+                dids_str = ",".join(str(d) for d in dids)
+                deck_clause = f" AND cid IN (SELECT id FROM cards WHERE did IN ({dids_str}))"
+            case_parts = " ".join(
+                f"WHEN id < {starts[i + 1]} THEN {i}" for i in range(6)
+            )
+            rows = mw.col.db.all(
+                f"SELECT CASE {case_parts} ELSE 6 END AS day_idx, type, count(*) "
+                "FROM revlog "
+                "WHERE id >= ? AND id < ? AND type IN (0, 1, 2, 3)"
+                + deck_clause + " GROUP BY day_idx, type",
+                week_start_ms, week_end_ms,
+            )
+            for day_idx, kind, count in rows:
+                idx = int(day_idx)
+                name = values.get(int(kind))
+                if name and 0 <= idx < 7:
+                    series[name][idx] = int(count or 0)
+        except Exception:
+            pass
 
     counts = [sum(series[name][i] for name, _ in REVIEW_KINDS) for i in range(7)]
     return {"counts": counts, "labels": labels, "series": series}
@@ -664,8 +718,27 @@ def _handle_save_plan(payload: dict) -> None:
     _save_plans(plans)
 
 
+def _remove_thumbnail_if_unused(filename: str, plans: List[Dict[str, Any]]) -> None:
+    base = os.path.basename(str(filename or ""))
+    if not base:
+        return
+    if any(os.path.basename(str(p.get("thumbnail") or "")) == base for p in plans):
+        return
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "user_files", PREP_THUMBNAIL_DIR, base)
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def _handle_delete_plan(plan_id: str) -> None:
-    _save_plans([p for p in _get_plans() if p.get("id") != plan_id])
+    all_plans = _get_plans()
+    removed = [p for p in all_plans if p.get("id") == plan_id]
+    remaining = [p for p in all_plans if p.get("id") != plan_id]
+    _save_plans(remaining)
+    for plan in removed:
+        _remove_thumbnail_if_unused(plan.get("thumbnail", ""), remaining)
 
 
 # ─── Theming helpers ──────────────────────────────────────────────────────────
@@ -814,8 +887,9 @@ def _web_palette() -> dict:
 def _web_context() -> dict:
     system_icons, custom_icons, icon_paths = _web_icon_catalog()
     plans = []
+    today_iso = date.today().isoformat()
     for raw in _get_plans():
-        plan = _attach_week_progress(_enrich_plan(raw))
+        plan = _attach_week_progress(_cached_enriched_plan(raw, today_iso))
         plan["displayColor"] = _resolve_plan_color(plan)
         plan["thumbnailUrl"] = _thumbnail_url(plan.get("thumbnail", ""))
         plans.append(plan)
@@ -871,6 +945,8 @@ class PrepStationDialog(QDialog):
         self.setWindowTitle(tr("prep_station_title", "Prep Station"))
         self.setMinimumSize(720, 540)
         self.resize(1060, 720)
+        self._cleaned_up = False
+        self._staged_thumbnails: set[str] = set()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.web = AnkiWebView(self)
@@ -880,6 +956,7 @@ class PrepStationDialog(QDialog):
             pass
         layout.addWidget(self.web)
         self.web.set_bridge_command(self._on_bridge, self)
+        self.finished.connect(self._cleanup)
         self._reload()
 
     def _reload(self) -> None:
@@ -898,6 +975,7 @@ class PrepStationDialog(QDialog):
             os.makedirs(folder, exist_ok=True)
             import shutil
             shutil.copyfile(source, os.path.join(folder, filename))
+            self._staged_thumbnails.add(filename)
             self.web.eval("window.prepReceivePhoto && window.prepReceivePhoto(%s);" % _safe_json({"name": filename, "url": _thumbnail_url(filename)}))
         except Exception as exc:
             print(f"Prep Station: thumbnail copy error: {exc}")
@@ -949,6 +1027,7 @@ class PrepStationDialog(QDialog):
             color = str(payload.get(key) or existing.get(key) or "")
             plan[key] = color if color.startswith("#") and len(color) in (4, 7) else ("#1E3A8A" if key == "color_dark" else "#60A5FA")
         _handle_save_plan(plan)
+        self._staged_thumbnails.discard(plan["thumbnail"])
         old_thumbnail = str(existing.get("thumbnail") or "")
         if old_thumbnail and old_thumbnail != plan["thumbnail"]:
             old_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "user_files", PREP_THUMBNAIL_DIR, os.path.basename(old_thumbnail))
@@ -970,12 +1049,39 @@ class PrepStationDialog(QDialog):
         except Exception as exc:
             print(f"Prep Station: bridge error ({cmd[:40]}): {exc}")
 
-    def closeEvent(self, event) -> None:
+    def _cleanup(self, *_args) -> None:
+        global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if self._staged_thumbnails:
+            try:
+                plans = _get_plans()
+                for thumb in list(self._staged_thumbnails):
+                    _remove_thumbnail_if_unused(thumb, plans)
+            except Exception:
+                pass
+            self._staged_thumbnails.clear()
+        if _dialog is self:
+            _dialog = None
         try:
             if mw and getattr(mw, "deckBrowser", None):
                 mw.deckBrowser.refresh()
         except Exception:
             pass
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._cleanup()
         super().closeEvent(event)
 
 
@@ -1079,10 +1185,11 @@ def render_widget_html(slot_count: int = 4) -> str:
 </div>"""
 
     cards_html = ""
+    today_iso = today.isoformat()
     for days_left, p in active_plans[:slot_count]:
         name = html.escape(p.get("name", tr("prep_default_exam_name")))
         color = _resolve_plan_color(p)
-        enriched = _attach_week_progress(_enrich_plan(p))
+        enriched = _cached_enriched_plan(p, today_iso)
         pace = enriched.get("_pace") or {}
         req = pace.get("required_per_day")
         status = pace.get("status", "")
@@ -1111,6 +1218,21 @@ def render_widget_html(slot_count: int = 4) -> str:
         icon_color = str(p.get("icon_color") or fg_on_band)
         icon_html = _prep_card_icon_html(addon_path, addon_package, p.get("icon", "emoji:📚"), icon_color)
 
+        photo_html = ""
+        photo_url = _thumbnail_url(p.get("thumbnail", "")) if not p.get("color_only", False) else ""
+        if photo_url:
+            def bounded_photo_value(key, default, maximum):
+                try:
+                    value = p.get(key, default)
+                    return max(0, min(maximum, int(default if value is None else value)))
+                except (TypeError, ValueError):
+                    return default
+
+            opacity = bounded_photo_value("thumbnail_opacity", 100, 100) / 100
+            blur = bounded_photo_value("thumbnail_blur", 0, 100)
+            photo_style = f'background-image:url("{photo_url}");opacity:{opacity:g};filter:blur({blur}px)'
+            photo_html = f'<span class="prep-card-photo" aria-hidden="true" style="{html.escape(photo_style, quote=True)}"></span>'
+
         mature_now = int(pace.get("current_mature") or 0)
         mature_target = int(pace.get("target_mature") or 0)
         percentage = min(
@@ -1126,6 +1248,7 @@ def render_widget_html(slot_count: int = 4) -> str:
         cards_html += f"""
 <div class="prep-plan-card" onclick="event.stopPropagation(); pycmd('openPrepStation')">
   <div class="prep-card-band" style="background-color:{color}">
+    {photo_html}
     <div class="prep-card-band-top">
       <span class="prep-card-badge">{html.escape(badge_text)}</span>
     </div>

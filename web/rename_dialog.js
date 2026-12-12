@@ -63,12 +63,7 @@
         if (window.OnigiriEngine && typeof OnigiriEngine.preloadMaskIcons === 'function') {
             OnigiriEngine.preloadMaskIcons(urls);
         }
-        return urls.map(function (url) {
-            var img = new Image();
-            img.decoding = 'async';
-            img.src = url;
-            return img;
-        });
+        return [];
     }
 
     // Shared light/dark tokens for Onigiri dialogs. They read the Onigiri palette
@@ -151,37 +146,8 @@
         document.head.appendChild(style);
     }
 
-    function warmDialogSurface() {
-        if (document.getElementById('onigiri-rename-warmup')) return;
-        var warmup = document.createElement('div');
-        warmup.id = 'onigiri-rename-warmup';
-        warmup.setAttribute('aria-hidden', 'true');
-        warmup.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:460px;height:240px;visibility:hidden;pointer-events:none;contain:layout paint style;overflow:hidden;';
-
-        var modal = document.createElement('div');
-        modal.className = 'onigiri-rename-modal';
-        var input = document.createElement('input');
-        input.className = 'onigiri-rename-input';
-        var footer = document.createElement('div');
-        footer.className = 'onigiri-rename-footer';
-        var secondary = document.createElement('span');
-        secondary.className = 'onigiri-rename-btn onigiri-rename-btn-secondary';
-        secondary.textContent = T('cancel', 'Cancel');
-        var primary = document.createElement('span');
-        primary.className = 'onigiri-rename-btn onigiri-rename-btn-primary';
-        primary.textContent = T('save', 'Save');
-        footer.appendChild(secondary);
-        footer.appendChild(primary);
-        modal.appendChild(input);
-        modal.appendChild(footer);
-        warmup.appendChild(modal);
-        (document.body || document.documentElement).appendChild(warmup);
-        warmup.getBoundingClientRect();
-    }
-
     ensureStyles();
-    state.preloadedIcons = preloadCommonIcons();
-    warmDialogSurface();
+    preloadCommonIcons();
 
     function close(skipUiClose) {
         var backdrop = document.getElementById('onigiri-rename-backdrop');

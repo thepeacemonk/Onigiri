@@ -14,6 +14,146 @@ from datetime import datetime, timedelta
 # Core scores
 # ---------------------------------------------------------------------------
 
+def compute_retention_from_summary(summary: dict) -> dict:
+    """Retention rate from pre-aggregated review summary."""
+    total = int(summary.get("mature_total", 0) or 0)
+    correct = int(summary.get("mature_correct", 0) or 0)
+    value = round((correct / total) * 100, 1) if total > 0 else 0.0
+    return {"value": value, "total": total, "correct": correct}
+
+
+def compute_efficiency_from_summary(summary: dict) -> dict:
+    """Efficiency score from pre-aggregated review summary."""
+    total = int(summary.get("total", 0) or 0)
+    if total <= 0:
+        return {"value": 0.0, "avgTimePerCard": 0.0, "accuracy": 0.0}
+    correct = int(summary.get("correct", 0) or 0)
+    total_time_ms = int(summary.get("capped_time", 0) or 0)
+    accuracy = correct / total
+    avg_time_sec = total_time_ms / total / 1000
+    speed_factor = min(15.0 / max(avg_time_sec, 1), 1.0)
+    value = round((accuracy * 0.6 + speed_factor * 0.4) * 100, 1)
+    return {
+        "value": value,
+        "avgTimePerCard": round(avg_time_sec, 1),
+        "accuracy": round(accuracy * 100, 1),
+    }
+
+
+def compute_sessions_from_durations(sessions: list[float], distinct_days: int) -> dict:
+    """Build session stats from precomputed SQL session durations (in minutes)."""
+    if not sessions:
+        return {
+            "avgSessionLength": 0,
+            "medianSessionLength": 0,
+            "sessionsPerDay": 0,
+            "optimalSessionLength": "N/A",
+            "distribution": [
+                {"range": "0-15 min", "pct": 0},
+                {"range": "15-30 min", "pct": 0},
+                {"range": "30-45 min", "pct": 0},
+                {"range": "45-60 min", "pct": 0},
+                {"range": "60+ min", "pct": 0},
+            ],
+        }
+
+    avg_len = round(sum(sessions) / len(sessions))
+    sorted_sessions = sorted(sessions)
+    median_len = round(sorted_sessions[len(sorted_sessions) // 2])
+    sessions_per_day = round(len(sessions) / max(int(distinct_days or 0), 1), 1)
+
+    dist_buckets = [0, 0, 0, 0, 0]
+    for s in sessions:
+        if s < 15:
+            dist_buckets[0] += 1
+        elif s < 30:
+            dist_buckets[1] += 1
+        elif s < 45:
+            dist_buckets[2] += 1
+        elif s < 60:
+            dist_buckets[3] += 1
+        else:
+            dist_buckets[4] += 1
+    total = len(sessions)
+    distribution = [
+        {"range": "0-15 min", "pct": round(dist_buckets[0] / total * 100)},
+        {"range": "15-30 min", "pct": round(dist_buckets[1] / total * 100)},
+        {"range": "30-45 min", "pct": round(dist_buckets[2] / total * 100)},
+        {"range": "45-60 min", "pct": round(dist_buckets[3] / total * 100)},
+        {"range": "60+ min", "pct": round(dist_buckets[4] / total * 100)},
+    ]
+    mode_idx = dist_buckets.index(max(dist_buckets))
+    ranges = ["0-15 min", "15-30 min", "25-35 min", "35-50 min", "45-60 min"]
+    optimal = ranges[min(mode_idx, len(ranges) - 1)]
+
+    return {
+        "avgSessionLength": avg_len,
+        "medianSessionLength": median_len,
+        "sessionsPerDay": sessions_per_day,
+        "optimalSessionLength": optimal,
+        "distribution": distribution,
+    }
+
+
+def compute_lapse_analysis_from_total(total_reviews: int, lapses_by_deck: list[tuple],
+                                      deck_names: dict) -> dict:
+    """Total lapses, lapse rate, and top 5 lapse topics without raw review rows."""
+    total_lapses = sum(cnt for _, cnt in lapses_by_deck)
+    lapse_rate = round(total_lapses / total_reviews * 100, 1) if total_reviews > 0 else 0
+
+    topics = []
+    for did, cnt in lapses_by_deck[:5]:
+        name = deck_names.get(did, f"Deck {did}")
+        short_name = name.split("::")[-1] if "::" in name else name
+        pct = round(cnt / max(total_lapses, 1) * 100, 1)
+        topics.append({"topic": short_name, "lapses": cnt, "pct": pct})
+
+    return {
+        "totalLapses": total_lapses,
+        "lapseRate": lapse_rate,
+        "commonLapseTopics": topics,
+    }
+
+
+def compute_learning_velocity_from_summary(velocity_data: list[tuple], summary: dict,
+                                           start_ms: int, end_ms: int) -> dict:
+    """New cards/day, graduation rate, avg time to graduate from pre-aggregated summary."""
+    total_days = max((end_ms - start_ms) / 86_400_000, 1)
+    total_new = sum(cnt for _, cnt in velocity_data)
+    new_per_day = round(total_new / total_days, 1)
+
+    learn_count = int(summary.get("learn_count", 0) or 0)
+    graduated_count = int(summary.get("graduated_count", 0) or 0)
+    grad_rate = round(graduated_count / max(learn_count, 1) * 100) if learn_count else 0
+
+    avg_time_to_grad = 0
+    if velocity_data and total_new > 0:
+        learn_time = int(summary.get("learn_time", 0) or 0)
+        avg_time_to_grad = round(learn_time / max(total_new, 1) / 1000 / 60, 1)
+
+    labels = []
+    velocity = []
+    for week, cnt in velocity_data:
+        try:
+            d = datetime.fromtimestamp(week * 7 * 86400)
+            labels.append(d.strftime("W%U"))
+        except (OSError, ValueError):
+            labels.append(f"W{week}")
+        velocity.append(cnt)
+
+    if len(labels) > 12:
+        labels = labels[-12:]
+        velocity = velocity[-12:]
+
+    return {
+        "newCardsPerDay": new_per_day,
+        "graduationRate": min(grad_rate, 100),
+        "avgTimeToGraduate": avg_time_to_grad,
+        "labels": labels,
+        "velocity": velocity,
+    }
+
+
 def compute_retention(reviews: list[tuple]) -> dict:
     """Retention rate from mature reviews.
 
@@ -467,31 +607,36 @@ def compute_learning_velocity(velocity_data: list[tuple], reviews: list[tuple],
 # Topic performance
 # ---------------------------------------------------------------------------
 
-def compute_tag_performance(tag_rows: list[tuple]) -> list[dict]:
+def compute_tag_performance(tag_rows: list[tuple], *, include_children: bool = True) -> list[dict]:
     """Per-tag retention and efficiency, organized hierarchically.
 
-    Each row is (tags_string, ease, time_ms).
-    Tags are space-separated on the notes table.  We aggregate per
-    full tag path, then group leaf tags under their parent category.
-
-    Returns a list of group dicts:
-      { "category": "Biology", "fullCategory": "..::Biology",
-        "retention": .., "efficiency": .., "reviews": ..,
-        "children": [ { "name": "Cells", ... }, ... ] }
+    Accepts either pre-aggregated 4-tuples ``(tags_string, total, correct,
+    capped_time_ms)`` from SQL GROUP BY or legacy 3-tuples
+    ``(tags_string, ease, time_ms)``.
     """
     # Aggregate stats per full tag path
     tag_stats: dict[str, dict] = {}
-    for tags_str, ease, answer_time in tag_rows:
-        if not tags_str or not tags_str.strip():
+    for row in tag_rows:
+        if len(row) == 4:
+            tags_str, row_total, row_correct, row_time = row
+            row_total = int(row_total or 0)
+            row_correct = int(row_correct or 0)
+            row_time = int(row_time or 0)
+        else:
+            tags_str, ease, answer_time = row
+            row_total = 1
+            row_correct = 1 if ease >= 2 else 0
+            row_time = min(int(answer_time or 0), 60000)
+        if not tags_str or not tags_str.strip() or row_total <= 0:
             continue
-        tags = tags_str.strip().split()
-        for tag in tags:
-            if tag not in tag_stats:
-                tag_stats[tag] = {"total": 0, "correct": 0, "time": 0}
-            tag_stats[tag]["total"] += 1
-            if ease >= 2:
-                tag_stats[tag]["correct"] += 1
-            tag_stats[tag]["time"] += min(answer_time, 60000)
+        for tag in tags_str.strip().split():
+            entry = tag_stats.get(tag)
+            if entry is None:
+                tag_stats[tag] = {"total": row_total, "correct": row_correct, "time": row_time}
+            else:
+                entry["total"] += row_total
+                entry["correct"] += row_correct
+                entry["time"] += row_time
 
     def _calc_metrics(s: dict) -> dict:
         retention = round(s["correct"] / s["total"] * 100, 1)
@@ -551,37 +696,41 @@ def compute_tag_performance(tag_rows: list[tuple]) -> list[dict]:
             groups[category]["correct"] += s["correct"]
             groups[category]["time"] += s["time"]
 
-            m = _calc_metrics(s)
-            groups[category]["children"].append({
-                "name": leaf_name,
-                "path": child_name,
-                "fullTag": tag,
-                **m,
-            })
+            if include_children:
+                m = _calc_metrics(s)
+                groups[category]["children"].append({
+                    "name": leaf_name,
+                    "path": child_name,
+                    "fullTag": tag,
+                    **m,
+                })
 
     # Build final result
     result = []
     for cat_name, g in sorted(groups.items(), key=lambda x: x[0]):
         cat_metrics = _calc_metrics({"total": g["total"], "correct": g["correct"], "time": g["time"]})
-        children = sorted(g["children"], key=lambda c: c["retention"])
-        result.append({
+        item = {
             "category": g["category"],
             "fullCategory": g["fullCategory"],
             **cat_metrics,
-            "children": children,
-        })
+        }
+        if include_children:
+            item["children"] = sorted(g["children"], key=lambda c: c["retention"])
+        result.append(item)
 
     # Sort categories by retention
     result.sort(key=lambda g: g["retention"])
 
     # Add ungrouped tags as single-item groups
     for item in sorted(ungrouped, key=lambda x: x["retention"]):
-        result.append({
+        entry = {
             "category": item["name"],
             "fullCategory": item["fullTag"],
             **{k: item[k] for k in ("retention", "efficiency", "reviews")},
-            "children": [],
-        })
+        }
+        if include_children:
+            entry["children"] = []
+        result.append(entry)
 
     return result
 

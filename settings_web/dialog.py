@@ -93,11 +93,14 @@ class SettingsWebDialog(QDialog):
         )
         self.pages = schema.build_pages()
         self._page_by_id = {page["id"]: page for page in self.pages}
+        self._field_to_hooks = self._build_field_hook_index()
         self._refresh_timer = None
         self._initial_page = self._resolve_initial_page(initial_page)
         self._page_ready = False
         self._startup_failed = False
         self._closed = False
+        self._cleaned_up = False
+        self._close_requested = False
 
         self.setWindowTitle(tr("settings_title"))
         self._apply_proportional_size()
@@ -146,6 +149,7 @@ class SettingsWebDialog(QDialog):
         # because it may become available only after the inline page boot ends.
         self.web.set_bridge_command(self._on_bridge, self)
         self.web.loadFinished.connect(self._on_load_finished)
+        self.finished.connect(self._cleanup_resources)
         page_html = render.render(
             self.store, self.pages, initial_page=self._initial_page
         )
@@ -336,6 +340,8 @@ class SettingsWebDialog(QDialog):
 
         touched, failures = self.store.apply_now(values)
         hooks = self._hooks_for(touched)
+        if "userBirthday" in touched and (self.store.config.get("oneko") or {}).get("enabled"):
+            hooks.append("oneko")
         hook_failures = side_effects.run(hooks, self.store)
         
         is_profile_patch = any(
@@ -346,7 +352,16 @@ class SettingsWebDialog(QDialog):
             )
             for k in touched
         )
-        if is_profile_patch:
+        if touched and all(key.startswith("g_oneko_") for key in touched):
+            # Preferences update the existing cat in place. A change to the
+            # master switch can also add/remove its native dashboard card.
+            if "g_oneko_enabled" in touched and mw.state == "deckBrowser":
+                from ..core.refresh import schedule_ui_refresh
+
+                grid = self.store.config.get("onigiriWidgetLayout", {}).get("grid", {})
+                if "oneko" in grid:
+                    schedule_ui_refresh(0)
+        elif is_profile_patch:
             try:
                 from ..core.refresh import schedule_ui_refresh
                 schedule_ui_refresh(0)
@@ -359,13 +374,18 @@ class SettingsWebDialog(QDialog):
         if errors:
             return {"ok": False, "error": "; ".join(errors), "applied": sorted(touched)}
         result = {"ok": True, "applied": sorted(touched)}
+        if "userBirthday" in touched:
+            from ..gamification.oneko.preferences import birthday_month_day
+
+            result["onekoBirthday"] = birthday_month_day(self.store.config.get("userBirthday"))
         if is_profile_patch:
             result["profilePreview"] = render.profile_preview_context()
         if "language" in touched:
             self.pages = schema.build_pages()
             self._page_by_id = {page["id"]: page for page in self.pages}
+            self._field_to_hooks = self._build_field_hook_index()
             self.setWindowTitle(tr("settings_title"))
-            result["localization"] = render.build_context(self.store, self.pages)
+            result["localization"] = render.build_localization_context(self.store, self.pages)
         if "onigiri_theme_mode" in touched:
             dark = render.is_dark()
             palette = render.palette(dark)
@@ -429,7 +449,9 @@ class SettingsWebDialog(QDialog):
         return {"ok": True}
 
     def _cmd_close(self, _arg):
-        self.close()
+        if not self._close_requested:
+            self._close_requested = True
+            QTimer.singleShot(0, self.close)
         return {"ok": True}
 
     def _cmd_rail(self, arg):
@@ -542,6 +564,49 @@ class SettingsWebDialog(QDialog):
         would otherwise pay for."""
         return {"ok": True, "games": render.games_live_context()}
 
+    def _cmd_oneko_sound(self, event):
+        from ..gamification.oneko.runtime import preferences
+
+        clip = preferences()["soundClips"].get(event, {})
+        return {"ok": True, "clip": clip}
+
+    def _cmd_oneko_export(self, _arg):
+        from ..gamification.oneko import preferences, runtime
+
+        current = runtime.preferences()
+        settings = {key: current[key] for key in preferences.PRESET_KEYS}
+        settings["showCat"] = not current["hidden"]
+        return {"ok": True, "preset": json.dumps({"version": 1, "settings": settings}, indent=2)}
+
+    def _cmd_oneko_import(self, arg):
+        from ..gamification.oneko import preferences, runtime
+
+        try:
+            payload = json.loads(arg) if len(arg) <= 500_000 else None
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict) or payload.get("version") != 1:
+            return {"ok": False, "error": tr("oneko_invalid_preset")}
+        settings = payload.get("settings")
+        if not isinstance(settings, dict):
+            return {"ok": False, "error": tr("oneko_invalid_preset")}
+        incoming = {key: settings[key] for key in preferences.PRESET_KEYS if key in settings}
+        if isinstance(settings.get("showCat"), bool):
+            incoming["hidden"] = not settings["showCat"]
+        self.store.reload()
+        current = self.store.config.get("oneko")
+        current = current if isinstance(current, dict) else {"enabled": False}
+        cleaned = preferences.sanitize({**current, **incoming})
+        self.store.config["oneko"] = {**current, **{key: cleaned[key] for key in incoming}}
+        self.store.write_config()
+        runtime.refresh(self.store.config)
+        return {"ok": True, "values": {f"g_oneko_{key}": cleaned[key] for key in incoming}}
+
+    def _cmd_things_preview(self, _arg):
+        """Full Kome preview assets and dashboard data, fetched lazily when a
+        Kome preview section is mounted."""
+        return {"ok": True, "thingsPreview": render.things_preview_context()}
+
     def _cmd_games_companions(self, arg):
         """Re-reads the Onigimon roster from Ankimon (the Refresh button)."""
         from . import games_state
@@ -594,10 +659,32 @@ class SettingsWebDialog(QDialog):
                 accent_color=picker_accent,
             )
             dlg.fontSelected.connect(lambda key: self._push_value(field_id, key))
-            dlg.exec()
+            try:
+                dlg.exec()
+            finally:
+                dlg.deleteLater()
         finally:
             self._release_picker_host(host)
         return "ok"
+
+    def _cmd_font_import(self, _arg):
+        from ..ui_kit.fonts import import_user_font
+
+        host = self._picker_host()
+        try:
+            source, _filter = QFileDialog.getOpenFileName(
+                host, tr("add_your_font", "Add Your Own Font"), "", "TrueType (*.ttf)"
+            )
+        finally:
+            self._release_picker_host(host)
+        if not source:
+            return {"ok": True, "cancelled": True}
+        try:
+            key = import_user_font(self.addon_path, source)
+            return {"ok": True, "added": key, "fonts": schema._font_options(),
+                    "css": render.font_face_css()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     # ─── icon popover ───────────────────────────────────────────────────────────
     #
@@ -646,7 +733,11 @@ class SettingsWebDialog(QDialog):
         try:
             from ..dialogs.donations_dialog import DonationsDialog
 
-            DonationsDialog(self).exec()
+            dlg = DonationsDialog(self)
+            try:
+                dlg.exec()
+            finally:
+                dlg.deleteLater()
         except Exception as exc:  # noqa: BLE001
             print(f"[Onigiri] settings_web: donations dialog failed: {exc}")
         return "ok"
@@ -714,6 +805,7 @@ class SettingsWebDialog(QDialog):
         return self._gallery_reply(folder, added=added)
 
     def _cmd_gallery_delete(self, arg):
+        self.store.reload()
         payload = self._gallery_arg(arg)
         folder = payload.get("folder", "")
         name = payload.get("name", "")
@@ -722,10 +814,8 @@ class SettingsWebDialog(QDialog):
             return {"ok": False, "error": error, "folder": folder}
 
         # A deleted file must stop being referenced, including by settings the
-        # WebUI has not ported yet — hence the sweep over both stores rather
-        # than only the fields this dialog knows about. store.config is the
-        # dialog's live copy, so it is mutated in place: writing the file from
-        # a fresh read would be undone by the next auto-save patch.
+        # WebUI has not ported yet, hence the sweep over both stores rather
+        # than only the fields this dialog knows about.
         stores = [self.store.config]
         try:
             if mw and mw.col:
@@ -817,6 +907,7 @@ class SettingsWebDialog(QDialog):
         theme_data = theme_store.get_theme(kind, name)
         if theme_data is None:
             return {"ok": False, "error": tr("settings_theme_missing").format(name=name)}
+        self.store.reload()
         touched = theme_store.apply_theme(self.store, theme_data)
         self._schedule_refresh()
         return {"ok": True, "name": name, "refresh": self._theme_refresh_payload(touched),
@@ -825,6 +916,7 @@ class SettingsWebDialog(QDialog):
                 "palettes": self.store.config.get("colors", {})}
 
     def _cmd_theme_reset(self, _arg):
+        self.store.reload()
         touched = theme_store.reset_theme_to_default(self.store)
         self._schedule_refresh()
         return {"ok": True, "refresh": self._theme_refresh_payload(touched),
@@ -848,6 +940,7 @@ class SettingsWebDialog(QDialog):
         name = str(payload.get("name", "")).strip()
         if not name:
             return {"ok": False, "error": tr("settings_theme_name_required")}
+        self.store.reload()
         path, error = theme_store.export_theme(self.store, name, parent=self)
         if error:
             return {"ok": False, "error": error}
@@ -928,17 +1021,31 @@ class SettingsWebDialog(QDialog):
 
     # ─── saving ────────────────────────────────────────────────────────────────
 
+    def _build_field_hook_index(self):
+        index = {}
+        for page in self.pages:
+            page_hooks = tuple(page.get("post_save", ()))
+            if not page_hooks:
+                continue
+            for section in page.get("sections", ()):
+                for field in section.get("fields", ()):
+                    fid = field.get("id")
+                    if fid:
+                        existing = index.get(fid)
+                        index[fid] = (existing + page_hooks) if existing else page_hooks
+        return index
+
     def _hooks_for(self, touched):
         """Post-save hooks of every page that owns one of the touched fields."""
+        index = getattr(self, "_field_to_hooks", None)
+        if index is None:
+            index = self._build_field_hook_index()
+            self._field_to_hooks = index
         hooks = []
-        for page in self.pages:
-            page_field_ids = {
-                field["id"]
-                for section in page.get("sections", [])
-                for field in section.get("fields", [])
-            }
-            if page_field_ids & set(touched):
-                hooks.extend(page.get("post_save", []))
+        for fid in touched:
+            page_hooks = index.get(fid)
+            if page_hooks:
+                hooks.extend(page_hooks)
         return list(dict.fromkeys(hooks))
 
     def _schedule_refresh(self):
@@ -952,8 +1059,11 @@ class SettingsWebDialog(QDialog):
             self._refresh_timer.timeout.connect(side_effects.refresh_anki)
         self._refresh_timer.start(600)
 
-    def closeEvent(self, event):
+    def _cleanup_resources(self, *_args):
         global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
         self._closed = True
         try:
             self._load_watchdog.stop()
@@ -965,6 +1075,23 @@ class SettingsWebDialog(QDialog):
             side_effects.refresh_anki()
         if _dialog is self:
             _dialog = None
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.loadFinished.disconnect(self._on_load_finished)
+            except Exception:
+                pass
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self._cleanup_resources()
         super().closeEvent(event)
 
 
@@ -977,6 +1104,7 @@ def open_settings(initial_page=0, parent=None, addon_path=None):
             stale = _dialog
             _dialog = None
             stale.close()
+            stale._cleanup_resources()
             stale.deleteLater()
     except Exception:
         _dialog = None
@@ -988,40 +1116,50 @@ def _trigger_mac_haptic_native(pattern=0):
     if not mac_titlebar.is_supported():
         return
     try:
-        import ctypes
-        import ctypes.util
-
         pattern = int(pattern)
         if pattern not in (0, 1, 2):
             return
-        appkit = ctypes.cdll.LoadLibrary(ctypes.util.find_library("AppKit"))
-        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
-        objc.objc_getClass.argtypes = [ctypes.c_char_p]
-        objc.objc_getClass.restype = ctypes.c_void_p
-        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        objc.sel_registerName.restype = ctypes.c_void_p
 
-        # ctypes defaults untyped integer arguments to C int, truncating
-        # Objective-C pointers on 64-bit macOS.  Each objc_msgSend call also
-        # needs the method's fixed signature for the Apple ARM64 ABI.
-        address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
-        send_object = ctypes.CFUNCTYPE(
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
-        )(address)
-        send_feedback = ctypes.CFUNCTYPE(
-            None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_ulong
-        )(address)
+        cache = getattr(_trigger_mac_haptic_native, "_ffi_cache", None)
+        if cache is None:
+            import ctypes
+            import ctypes.util
 
-        cls = objc.objc_getClass(b"NSHapticFeedbackManager")
-        if not cls:
-            return
-        performer = send_object(cls, objc.sel_registerName(b"defaultPerformer"))
-        if performer:
-            send_feedback(
-                performer,
-                objc.sel_registerName(b"performFeedbackPattern:performanceTime:"),
-                pattern,
-                0,
+            appkit_path = ctypes.util.find_library("AppKit")
+            objc_path = ctypes.util.find_library("objc")
+            if not appkit_path or not objc_path:
+                return
+            appkit = ctypes.cdll.LoadLibrary(appkit_path)
+            objc = ctypes.cdll.LoadLibrary(objc_path)
+            objc.objc_getClass.argtypes = [ctypes.c_char_p]
+            objc.objc_getClass.restype = ctypes.c_void_p
+            objc.sel_registerName.argtypes = [ctypes.c_char_p]
+            objc.sel_registerName.restype = ctypes.c_void_p
+
+            # ctypes defaults untyped integer arguments to C int, truncating
+            # Objective-C pointers on 64-bit macOS.  Each objc_msgSend call also
+            # needs the method's fixed signature for the Apple ARM64 ABI.
+            address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+            send_object = ctypes.CFUNCTYPE(
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+            )(address)
+            send_feedback = ctypes.CFUNCTYPE(
+                None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_ulong
+            )(address)
+
+            cls = objc.objc_getClass(b"NSHapticFeedbackManager")
+            if not cls:
+                return
+            sel_default = objc.sel_registerName(b"defaultPerformer")
+            sel_perform = objc.sel_registerName(
+                b"performFeedbackPattern:performanceTime:"
             )
+            cache = (appkit, objc, send_object, send_feedback, cls, sel_default, sel_perform)
+            _trigger_mac_haptic_native._ffi_cache = cache
+
+        _appkit, _objc, send_object, send_feedback, cls, sel_default, sel_perform = cache
+        performer = send_object(cls, sel_default)
+        if performer:
+            send_feedback(performer, sel_perform, pattern, 0)
     except Exception:
         pass

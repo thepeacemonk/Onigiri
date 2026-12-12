@@ -203,6 +203,13 @@
     }
 
     function removeCard(card) {
+        if (!card) return;
+        if (card.__onigiriHideTimer) {
+            window.clearTimeout(card.__onigiriHideTimer);
+            card.__onigiriHideTimer = 0;
+        }
+        if (card.__onigiriRemoving) return;
+        card.__onigiriRemoving = true;
         const root = card.getRootNode && card.getRootNode();
         const stackBeforeRemove = root && root.getElementById ? root.getElementById(STACK_ID) : findStack();
         card.classList.remove(CARD_VISIBLE_CLASS);
@@ -376,13 +383,23 @@
         requestAnimationFrame(() => requestAnimationFrame(showCard));
 
         const duration = displayDuration(data);
-        let hideTimer = window.setTimeout(() => removeCard(card), duration);
+        const scheduleHide = () => {
+            if (card.__onigiriHideTimer) window.clearTimeout(card.__onigiriHideTimer);
+            card.__onigiriHideTimer = window.setTimeout(() => {
+                card.__onigiriHideTimer = 0;
+                removeCard(card);
+            }, duration);
+        };
+        scheduleHide();
 
         card.addEventListener("mouseenter", () => {
-            window.clearTimeout(hideTimer);
+            if (card.__onigiriHideTimer) {
+                window.clearTimeout(card.__onigiriHideTimer);
+                card.__onigiriHideTimer = 0;
+            }
         });
         card.addEventListener("mouseleave", () => {
-            hideTimer = window.setTimeout(() => removeCard(card), duration);
+            if (!card.__onigiriRemoving) scheduleHide();
         });
         card.addEventListener("click", () => {
             removeCard(card);
@@ -410,6 +427,10 @@
             if (headerBtnContainer) {
                 const existing = headerBtnContainer.querySelector('.onigiri-mini-notification');
                 if (existing) {
+                    if (existing.__onigiriHideTimer) {
+                        window.clearTimeout(existing.__onigiriHideTimer);
+                        existing.__onigiriHideTimer = 0;
+                    }
                     existing.remove();
                 }
 

@@ -25,7 +25,7 @@ moved in as-is first.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from aqt import mw
 from aqt.qt import (
@@ -184,11 +184,13 @@ class _EmbedFilter(QObject):
         return False
 
 
-_state: dict = {"browser": None, "overlay": None, "filter": None}
+_state: dict = {"browser": None, "overlay": None, "filter": None, "curtain_gen": 0}
 
 
-def drop_curtain() -> None:
+def drop_curtain(gen: Optional[int] = None) -> None:
     """Tear down the anti-flash curtain. Safe to call multiple times."""
+    if gen is not None and gen != _state.get("curtain_gen"):
+        return
     c = _state.pop("curtain", None)
     if c is not None:
         try:
@@ -211,9 +213,19 @@ def close_inline() -> None:
 
     # Clear state FIRST so anything that re-enters via a close callback
     # returns immediately.
+    _state["curtain_gen"] = _state.get("curtain_gen", 0) + 1
     _state["browser"] = None
     _state["overlay"] = None
     _state["filter"] = None
+    for wrapped_w in _state.pop("wrapped_visible_widgets", ()):
+        try:
+            orig = getattr(wrapped_w, "_ba_orig_setVisible", None)
+            if orig is not None:
+                wrapped_w.setVisible = orig
+                delattr(wrapped_w, "_ba_orig_setVisible")
+                delattr(wrapped_w, "_ba_keep_visible_wrapped")
+        except Exception:
+            pass
     _state.pop("splitter", None)
     _state.pop("central", None)
     cw_palette = _state.pop("cw_palette", None)
@@ -252,6 +264,16 @@ def close_inline() -> None:
                 br.close()
             except Exception:
                 pass
+            try:
+                import aqt as _aqt
+                if _aqt.dialogs._dialogs.get("Browser", [None, None])[1] is br:
+                    _aqt.dialogs.markClosed("Browser")
+            except Exception:
+                pass
+        try:
+            br.deleteLater()
+        except Exception:
+            pass
 
     # Restore the sidebar's active tab.
     try:
@@ -260,6 +282,26 @@ def close_inline() -> None:
             w.eval("window.__baSetActive && window.__baSetActive('decks');")
     except Exception:
         pass
+
+
+_EMBEDDED_BROWSER_CLS: Any = None
+
+
+def _get_embedded_browser_cls() -> Any:
+    """Cache the Browser subclass once so PyQt does not leak a C++ QMetaObject per open."""
+    global _EMBEDDED_BROWSER_CLS
+    if _EMBEDDED_BROWSER_CLS is None:
+        from aqt.browser import Browser
+
+        class _EmbeddedBrowser(Browser):  # type: ignore[misc, valid-type]
+            _ba_suppress_show = True
+
+            def show(self) -> None:  # noqa: D401 — Qt override
+                if not self._ba_suppress_show:
+                    super().show()
+
+        _EMBEDDED_BROWSER_CLS = _EmbeddedBrowser
+    return _EMBEDDED_BROWSER_CLS
 
 
 def open_inline(parent_mw: Any = None) -> None:
@@ -305,14 +347,7 @@ def open_inline(parent_mw: Any = None) -> None:
         pass
 
     try:
-        from aqt.browser import Browser
-        # Anki's Browser.__init__ ends with `self.show()`, which would
-        # flash the standalone QMainWindow on screen for one paint.
-        # Subclassing to no-op `show()` keeps it invisible.
-        class _EmbeddedBrowser(Browser):  # type: ignore[misc, valid-type]
-            def show(self) -> None:  # noqa: D401 — Qt override
-                pass
-        br = _EmbeddedBrowser(parent_mw)
+        br = _get_embedded_browser_cls()(parent_mw)
     except Exception:
         try:
             curtain.deleteLater()
@@ -325,7 +360,10 @@ def open_inline(parent_mw: Any = None) -> None:
             pass
         return
 
+    overlay = None
+    flt = None
     try:
+        _state["browser"] = br
         # Register with the dialog manager so future
         # `aqt.dialogs.open("Browser", ...)` calls reopen() our instance
         # instead of creating a second Browser. _closeWindow() (called
@@ -373,16 +411,22 @@ def open_inline(parent_mw: Any = None) -> None:
                 # — which in Browser mode is self.form.fieldsArea — so even
                 # with the splitter pane forced visible, fieldsArea would
                 # collapse to invisible whenever the selection cleared).
+                wrapped_widgets = []
                 for w in (editor_side, getattr(br.form, "fieldsArea", None)):
                     if w is None:
                         continue
-                    _orig = w.setVisible
+                    if not getattr(w, "_ba_keep_visible_wrapped", False):
+                        _orig = w.setVisible
 
-                    def _keep_visible(_v: bool, _f=_orig) -> None:
-                        _f(True)
+                        def _keep_visible(_v: bool, _f=_orig) -> None:
+                            _f(True)
 
-                    w.setVisible = _keep_visible  # type: ignore[assignment]
+                        w._ba_orig_setVisible = _orig
+                        w.setVisible = _keep_visible  # type: ignore[assignment]
+                        w._ba_keep_visible_wrapped = True
+                        wrapped_widgets.append(w)
                     w.setVisible(True)
+                _state["wrapped_visible_widgets"] = wrapped_widgets
                 _apply_inner_split(inner)
         except Exception:
             pass
@@ -491,17 +535,19 @@ def open_inline(parent_mw: Any = None) -> None:
             pass
 
         # Curtain drop: backstop on editor webview load + grace, hard cap.
+        curtain_gen = _state.get("curtain_gen", 0) + 1
+        _state["curtain_gen"] = curtain_gen
         try:
             web = getattr(br.editor, "web", None) if br.editor else None
             if web is not None:
                 page = web.page()
                 if page is not None:
-                    def _on_loaded(_ok: bool) -> None:
-                        QTimer.singleShot(280, drop_curtain)
+                    def _on_loaded(_ok: bool, _g: int = curtain_gen) -> None:
+                        QTimer.singleShot(280, lambda: drop_curtain(_g))
                     page.loadFinished.connect(_on_loaded)
         except Exception:
             pass
-        QTimer.singleShot(900, drop_curtain)
+        QTimer.singleShot(900, lambda _g=curtain_gen: drop_curtain(_g))
 
         flt = _EmbedFilter(overlay)
         cw.installEventFilter(flt)
@@ -537,11 +583,15 @@ def open_inline(parent_mw: Any = None) -> None:
             f"{traceback.format_exc()}",
             flush=True,
         )
+        if overlay is not None and _state.get("overlay") is None:
+            _state["overlay"] = overlay
+        if flt is not None and _state.get("filter") is None:
+            _state["filter"] = flt
         try:
             close_inline()
         except Exception:
             pass
         try:
-            br.show()
+            parent_mw.onBrowse()
         except Exception:
             pass

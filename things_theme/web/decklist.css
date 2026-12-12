@@ -98,8 +98,8 @@
   );
   padding: 10px;
   border-radius: 14px;
-  -webkit-backdrop-filter: blur(var(--rf-decks-blur, 0px));
-  backdrop-filter: blur(var(--rf-decks-blur, 0px));
+  -webkit-backdrop-filter: var(--rf-decks-backdrop, none);
+  backdrop-filter: var(--rf-decks-backdrop, none);
 }
 
 /* Hidden (collapsed under a parent). */

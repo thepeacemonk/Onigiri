@@ -60,12 +60,7 @@
         if (window.OnigiriEngine && typeof OnigiriEngine.preloadMaskIcons === 'function') {
             OnigiriEngine.preloadMaskIcons(urls);
         }
-        return urls.map(function (url) {
-            var img = new Image();
-            img.decoding = 'async';
-            img.src = url;
-            return img;
-        });
+        return [];
     }
 
     // Shared light/dark tokens for Onigiri dialogs. They read the Onigiri palette
@@ -147,37 +142,8 @@
         document.head.appendChild(style);
     }
 
-    function warmDialogSurface() {
-        if (document.getElementById('onigiri-add-subdeck-warmup')) return;
-        var warmup = document.createElement('div');
-        warmup.id = 'onigiri-add-subdeck-warmup';
-        warmup.setAttribute('aria-hidden', 'true');
-        warmup.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:460px;height:240px;visibility:hidden;pointer-events:none;contain:layout paint style;overflow:hidden;';
-
-        var modal = document.createElement('div');
-        modal.className = 'onigiri-add-subdeck-modal';
-        var input = document.createElement('input');
-        input.className = 'onigiri-add-subdeck-input';
-        var footer = document.createElement('div');
-        footer.className = 'onigiri-add-subdeck-footer';
-        var secondary = document.createElement('span');
-        secondary.className = 'onigiri-add-subdeck-btn onigiri-add-subdeck-btn-secondary';
-        secondary.textContent = T('cancel', 'Cancel');
-        var primary = document.createElement('span');
-        primary.className = 'onigiri-add-subdeck-btn onigiri-add-subdeck-btn-primary';
-        primary.textContent = T('create_action', 'Create');
-        footer.appendChild(secondary);
-        footer.appendChild(primary);
-        modal.appendChild(input);
-        modal.appendChild(footer);
-        warmup.appendChild(modal);
-        (document.body || document.documentElement).appendChild(warmup);
-        warmup.getBoundingClientRect();
-    }
-
     ensureStyles();
-    state.preloadedIcons = preloadCommonIcons();
-    warmDialogSurface();
+    preloadCommonIcons();
 
     function close(skipUiClose) {
         var backdrop = document.getElementById('onigiri-add-subdeck-backdrop');

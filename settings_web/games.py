@@ -20,6 +20,7 @@ import os
 
 from ..core import config
 from ..core.translations import tr
+from ..gamification.oneko import preferences as oneko_preferences
 
 # Per-game accent, mirroring the classic dialog's sidebar tint so a page still
 # reads as "the Nook one" / "the Onigimon one" at a glance.
@@ -27,6 +28,7 @@ ACCENTS = {
     "nook": "#B94632",
     "onigimon": "#F2B705",
     "hexagon": "#1F6FE0",
+    "oneko": "#76538F",
     "bento": "#6A40E0",
     "dango": "#9D3D64",
     "mochi": "#00935C",
@@ -220,13 +222,17 @@ def _chip_hidden(field_id, key):
 
 
 GAME_CARDS = (
-    # Launcher tiles, in the order the 2×3 grid draws them: the Nook opens the
-    # grid full width, then the four others pair off.
     {
         "id": "nook", "page": "nook_level", "toggle": "g_nook_enabled",
-        "image": "nook.webp", "accent": "nook", "wide": True,
+        "image": "nook.webp", "accent": "nook",
         "title_key": ("restaurant_level", "Nook Level"),
         "desc_key": ("game_card_nook_desc", "Grow your Nook restaurant as you study."),
+    },
+    {
+        "id": "hexagon", "page": "hexagon_land", "toggle": "g_hexagon_enabled",
+        "image": "Hexagon_world.webp", "accent": "hexagon",
+        "title_key": ("hexagon_land_title", "Hexagon Land"),
+        "desc_key": ("game_card_hexagon_desc", "Build an island, tile by tile, as you study."),
     },
     {
         "id": "onigimon", "page": "onigimon", "toggle": "g_onigimon_enabled",
@@ -235,10 +241,10 @@ GAME_CARDS = (
         "desc_key": ("game_card_onigimon_desc", "Raise an Ankimon companion while you review."),
     },
     {
-        "id": "hexagon", "page": "hexagon_land", "toggle": "g_hexagon_enabled",
-        "image": "Hexagon_world.webp", "accent": "hexagon",
-        "title_key": ("hexagon_land_title", "Hexagon Land"),
-        "desc_key": ("game_card_hexagon_desc", "Build an island, tile by tile, as you study."),
+        "id": "oneko", "page": "oneko", "toggle": "g_oneko_enabled",
+        "asset": f"{oneko_preferences.ASSET_DIR}/oneko.svg", "accent": "oneko",
+        "title_key": ("oneko_title", "Oneko"),
+        "desc_key": ("oneko_desc", "A pixel cat to keep you company while you study."),
     },
     {
         "id": "mochi", "page": "mochi_messages", "toggle": "g_mochi_enabled",
@@ -266,9 +272,8 @@ def _game_cards():
             "toggle": card["toggle"],
             "title": tr(*card["title_key"]),
             "desc": tr(*card["desc_key"]),
-            "image": _image(card["image"]),
+            "image": _asset(card["asset"]) if "asset" in card else _image(card["image"]),
             "accent": ACCENTS[card["accent"]],
-            "wide": bool(card.get("wide")),
         }
         for card in GAME_CARDS
     ]
@@ -531,6 +536,8 @@ def _nook_page():
                 "id": "nook_difficulty",
                 "title": tr("difficulty_level", "Difficulty"),
                 "fields": [
+                    {"id": "g_nook_mythical_multiplier", "type": "hidden", "label": "",
+                     "bind": _conf_path("restaurant_level", "custom_difficulty_multiplier"), "default": 5},
                     _note(
                         "g_nook_difficulty_note",
                         "",
@@ -558,6 +565,13 @@ def _nook_page():
                                 "desc": tr("chef_desc", ""),
                                 "icon": "crown.svg", "accent": "#E8562F",
                             },
+                            {
+                                "value": "Mythical", "label": "Mythical Chef",
+                                "desc": tr("nook_mythical_desc", "Choose your own difficulty: 5× or more."),
+                                "icon": "nook-mythical-unicorn.svg", "accent": "#E74B8C",
+                                "multiplier_field": "g_nook_mythical_multiplier",
+                                "multiplier_label": tr("nook_mythical_multiplier", "Difficulty multiplier"),
+                            },
                         ],
                     },
                 ],
@@ -566,6 +580,11 @@ def _nook_page():
                 "id": "nook_rush_sync",
                 "title": tr("recipe_rush_sync_title", "Nook Rush Sync"),
                 "fields": [
+                    _toggle(
+                        "g_nook_multiple_orders", "Multiple Orders per day",
+                        ("restaurant_level", "multiple_orders_per_day"), False,
+                        desc=tr("nook_multiple_orders_desc", "Start a new Nook Rush automatically after each delivery."),
+                    ),
                     _action(
                         "g_nook_rush_sync",
                         tr("recipe_rush_sync_title", "Nook Rush Sync"),
@@ -812,6 +831,13 @@ def _onigimon_page():
                             "Ankimon's default HUD.",
                         ),
                     ),
+                    _toggle(
+                        "g_onigimon_hud_ankimon_notifications",
+                        tr("onigimon_hud_ankimon_notifications", "Ankimon notifications"),
+                        ("onigimon", "reviewer_hud_ankimon_notifications_enabled"),
+                        True,
+                        show_when={"field": "g_onigimon_reviewer_hud", "values": [True]},
+                    ),
                     {
                         "id": "g_onigimon_hud_mode",
                         "type": "choice",
@@ -838,6 +864,18 @@ def _onigimon_page():
                         "options": [
                             {"value": "animated", "label": tr("onigimon_sprite_animated", "Animated")},
                             {"value": "static", "label": tr("onigimon_sprite_static", "Static")},
+                        ],
+                        "show_when": {"field": "g_onigimon_reviewer_hud", "values": [True]},
+                    },
+                    {
+                        "id": "g_onigimon_hud_main_sprite_view",
+                        "type": "choice",
+                        "label": tr("onigimon_hud_main_sprite_view_label", "Your Pokémon view"),
+                        "bind": _conf_path("onigimon", "reviewer_hud_main_sprite_view"),
+                        "default": "back",
+                        "options": [
+                            {"value": "back", "label": tr("onigimon_hud_sprite_back", "Back")},
+                            {"value": "front", "label": tr("onigimon_hud_sprite_front", "Front")},
                         ],
                         "show_when": {"field": "g_onigimon_reviewer_hud", "values": [True]},
                     },
@@ -946,15 +984,14 @@ def _onigimon_page():
                         "g_onigimon_reviewer_notifications",
                         tr(
                             "onigimon_reviewer_notifications_enabled",
-                            "Show Onigimon notifications",
+                            "Show Onigimon & Ankimon notifications",
                         ),
                         ("onigimon", "reviewer_notifications_enabled"),
                         True,
                         desc=tr(
                             "onigimon_reviewer_notifications_desc",
-                            "Turn this off to hide every Onigimon notification "
-                            "during reviews. Onigimon still tracks rewards, "
-                            "streaks, and companion care.",
+                            "Turn this off to silence Onigimon and Ankimon notifications "
+                            "during reviews. Progress, rewards, and battles still run normally.",
                         ),
                     ),
                 ],
@@ -1100,6 +1137,192 @@ def _bento_page():
                 "title": "",
                 "layout": "bento_games",
                 "fields": [],
+            },
+        ],
+    }
+
+
+def _oneko_page():
+    from .. import versioned_web_asset
+    from ..gamification.oneko.widget import _pixel_bed_svg
+
+    defaults = oneko_preferences.DEFAULTS
+    conf = config.get_config_readonly()
+    screen_only = {"field": "g_oneko_roam_mode", "values": ["screen"]}
+    coats = oneko_preferences.SKINS
+    base = oneko_preferences.ASSET_DIR
+    assets = _asset(base) + "/"
+    engine = versioned_web_asset(f"{base.removeprefix('web/')}/oneko-engine.js")
+
+    def toggle(key, label, **extra):
+        return _toggle(f"g_oneko_{key}", tr(label), ("oneko", key), defaults[key], **extra)
+
+    def choice(key, label, options, kind="select"):
+        return {
+            "id": f"g_oneko_{key}", "type": kind, "label": tr(label),
+            "bind": _conf_path("oneko", key), "default": defaults[key],
+            "options": [{"value": value, "label": tr(name)} for value, name in options],
+            "control_style": "modern" if kind == "select" else "",
+        }
+
+    def slider(key, label, step=1, suffix=""):
+        lo, hi = oneko_preferences.NUMERIC_RANGES[key]
+        return {
+            "id": f"g_oneko_{key}", "type": "slider", "label": tr(label),
+            "bind": _conf_path("oneko", key), "default": defaults[key],
+            "min": lo, "max": hi, "step": step, "suffix": suffix, "advanced": False,
+        }
+
+    preset_labels = {
+        "export": tr("oneko_export"),
+        "import": tr("oneko_import"),
+        "placeholder": tr("oneko_preset_paste"),
+        "applied": tr("oneko_preset_applied"),
+    }
+    logo = _asset(f"{base}/oneko.svg")
+    return {
+        "id": "oneko",
+        "legacy_name": "Oneko",
+        "title": "Oneko",
+        "icon": "oneko.svg",
+        "group": "games",
+        "post_save": ["oneko"],
+        "tabbed": True,
+        "sections": [
+            {
+                "id": "oneko_companion",
+                "title": tr("appearance", "Appearance"),
+                "icon": "oneko.svg",
+                "fields": [
+                    _game_hero_toggle(
+                        "g_oneko_enabled", "Oneko", tr("oneko_desc"),
+                        ("oneko", "enabled"), logo, ACCENTS["oneko"],
+                    ),
+                    {
+                        "id": "oneko_preview", "type": "oneko_preview", "label": tr("preview"),
+                        "oneko_assets": {
+                            "assets": assets, "engine": engine,
+                            "birthday": oneko_preferences.birthday_month_day(conf.get("userBirthday")),
+                        },
+                    },
+                    {
+                        "id": "g_oneko_skin", "type": "oneko_coats", "label": tr("oneko_coat"),
+                        "bind": _conf_path("oneko", "skin"), "default": defaults["skin"],
+                        "options": [
+                            {"value": skin["id"], "label": skin["name"], "image": assets + f"skins/{skin['id']}.png"}
+                            for skin in coats
+                        ],
+                    },
+                    _hidden("g_oneko_spriteSrc", ("oneko", "spriteSrc")),
+                    slider("scale", "oneko_size", .1, "×"),
+                    slider("opacity", "opacity", .05),
+                    slider("hueRotate", "oneko_tint", 5, "°"),
+                    slider("rotationAmount", "oneko_tilt", 1, "°"),
+                    toggle("seasonal", "oneko_seasonal"),
+                ],
+            },
+            {
+                "id": "oneko_bed",
+                "title": tr("oneko_bed"),
+                "icon": "home.svg",
+                "fields": [
+                    {
+                        "id": "oneko_bed_preview", "type": "oneko_bed_preview", "label": tr("preview"),
+                        "oneko_assets": {"assets": assets, "bed": _pixel_bed_svg(defaults)},
+                    },
+                    *[
+                        {
+                            "id": f"g_oneko_{key}", "type": "color", "label": tr(label),
+                            "bind": _conf_path("oneko", key), "default": defaults[key],
+                        }
+                        for key, label in (
+                            ("bed_cushion_color", "oneko_bed_cushion"),
+                            ("bed_frame_color", "oneko_bed_frame"),
+                            ("bed_pillow_color", "oneko_bed_pillow_color"),
+                        )
+                    ],
+                    choice("bed_pillow", "oneko_bed_pillow", [
+                        ("left", "oneko_pillow_left"), ("right", "oneko_pillow_right"),
+                        ("both", "oneko_pillow_both"), ("none", "oneko_pillow_none"),
+                    ]),
+                ],
+            },
+            {
+                "id": "oneko_sounds",
+                "title": tr("oneko_sounds"),
+                "icon": "settings.svg",
+                "fields": [
+                    toggle("meow", "oneko_sounds"),
+                    slider("volume", "oneko_volume", .05),
+                    {
+                        "id": "oneko_sound_samples", "type": "oneko_sound_samples",
+                        "label": tr("oneko_sound_preview"),
+                        "oneko_assets": {"assets": assets, "engine": engine},
+                        "options": [
+                            {"value": key, "label": tr(f"oneko_sound_{key}")}
+                            for key in ("idle", "moving", "sleeping", "pet", "eat", "alert",
+                                        "tired", "freerun", "scratchSelf", "scratchWall", "hiss")
+                        ],
+                    },
+                ],
+            },
+            {
+                "id": "oneko_behavior",
+                "title": tr("oneko_behavior"),
+                "icon": "settings.svg",
+                "fields": [
+                    choice("roam_mode", "oneko_location", [
+                        ("screen", "oneko_screen"), ("widget_only", "oneko_bed"),
+                    ], kind="choice"),
+                    _note("g_oneko_bed_hint", desc=tr("oneko_bed_hint"), show_when={
+                        "field": "g_oneko_roam_mode", "values": ["widget_only"],
+                    }),
+                    toggle("paused", "oneko_pause"),
+                    toggle("hidden", "oneko_hide"),
+                    toggle("show_in_deck_browser", "oneko_decks", show_when=screen_only),
+                    toggle("show_in_overview", "oneko_overview", show_when=screen_only),
+                    toggle("show_in_reviewer", "oneko_reviews", show_when=screen_only),
+                    toggle("show_in_other_screens", "oneko_other_screens", show_when=screen_only),
+                    toggle("followCursor", "oneko_follow"),
+                    toggle("perchOnHover", "oneko_perch"),
+                    toggle("napWhileTyping", "oneko_typing_nap"),
+                    toggle("friend", "oneko_friend"),
+                    toggle("sleepEnabled", "oneko_naps"),
+                    toggle("treats", "oneko_treats"),
+                    toggle("grabbable", "oneko_grab"),
+                    slider("speed", "oneko_speed"),
+                    slider("followDistance", "oneko_distance", 5, " px"),
+                    slider("animationSpeed", "oneko_animation", .1, "×"),
+                    choice("reducedMotion", "oneko_reduced_motion", [
+                        ("hide", "oneko_hide"), ("rest", "oneko_naps"),
+                    ]),
+                ],
+            },
+            {
+                "id": "oneko_thoughts",
+                "title": tr("oneko_thoughts"),
+                "icon": "ellipsis_circle.svg",
+                "fields": [
+                    toggle("bubbleEnabled", "oneko_thoughts"),
+                    toggle("anki_dialogs", "oneko_review_reactions"),
+                    choice("bubblePlacement", "oneko_bubble_position", [
+                        ("auto", "oneko_auto"), ("above", "oneko_above"), ("below", "oneko_below"),
+                    ]),
+                    {
+                        "id": "g_oneko_bubbleText", "type": "text", "label": tr("oneko_custom_thoughts"),
+                        "desc": tr("oneko_thought_hint"), "multiline": True, "max_length": 6200,
+                        "bind": _conf_path("oneko", "bubbleText"), "default": "",
+                    },
+                ],
+            },
+            {
+                "id": "oneko_presets",
+                "title": tr("oneko_presets"),
+                "icon": "export-deck.svg",
+                "fields": [{
+                    "id": "oneko_presets_editor", "type": "oneko_presets",
+                    "label": tr("oneko_presets"), "oneko_assets": preset_labels,
+                }],
             },
         ],
     }
@@ -1342,6 +1565,7 @@ def build_pages():
         _nook_page(),
         _onigimon_page(),
         _hexagon_page(),
+        _oneko_page(),
         _bento_page(),
         _focus_dango_page(),
         _mochi_page(),

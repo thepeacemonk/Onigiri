@@ -406,7 +406,10 @@ def _wire_inline_notetype_picker(
                 lambda _: addcards.notetype_chooser.onEdit()
             )
             pos = btn.mapToGlobal(QPoint(0, btn.height()))
-            m.exec(pos)
+            try:
+                m.exec(pos)
+            finally:
+                m.deleteLater()
         except Exception:
             pass
     btn.clicked.connect(_open_menu)
@@ -456,7 +459,10 @@ def _wire_inline_deck_picker(addcards: AddCards, btn: QPushButton) -> None:
                     pass
             new.triggered.connect(lambda _: _new_deck())
             pos = btn.mapToGlobal(QPoint(0, btn.height()))
-            m.exec(pos)
+            try:
+                m.exec(pos)
+            finally:
+                m.deleteLater()
         except Exception:
             pass
     btn.clicked.connect(_open_menu)
@@ -524,16 +530,18 @@ def _redress(addcards: AddCards) -> None:
     def _stylize(host: QWidget, kind: str) -> None:
         try:
             for b in host.findChildren(QPushButton):
-                b.setObjectName("ba-chooser")
-                b.setFlat(True)
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                if not b.property("_ba_chooser_wired"):
+                    b.setProperty("_ba_chooser_wired", True)
+                    b.setObjectName("ba-chooser")
+                    b.setFlat(True)
+                    b.setCursor(Qt.CursorShape.PointingHandCursor)
+                    if kind == "notetype":
+                        _wire_inline_notetype_picker(addcards, b)
+                    elif kind == "deck":
+                        _wire_inline_deck_picker(addcards, b)
                 txt = b.text()
                 if not txt.endswith(" ▾"):
                     b.setText(f"{txt} ▾")
-                if kind == "notetype":
-                    _wire_inline_notetype_picker(addcards, b)
-                elif kind == "deck":
-                    _wire_inline_deck_picker(addcards, b)
         except Exception:
             pass
     _stylize(nt_area, "notetype")
@@ -770,14 +778,22 @@ def _redress(addcards: AddCards) -> None:
         pass
 
     # Re-apply chevron labels in case Anki updates the chooser button text
-    # (happens when the user switches notetype or deck). Cheap 800ms tick.
+    # (happens when the user switches notetype or deck). Parented to `root`
+    # so tearing down the central widget (inline embed or standalone close)
+    # stops and destroys the timer automatically.
     try:
         from aqt.qt import QTimer
-        t = QTimer(addcards)
+        t = QTimer(root)
         t.setInterval(800)
         def _tick() -> None:
-            _stylize(nt_area, "notetype")
-            _stylize(dk_area, "deck")
+            try:
+                if not nt_area.isVisible() and not dk_area.isVisible():
+                    return
+                _stylize(nt_area, "notetype")
+                _stylize(dk_area, "deck")
+            except RuntimeError:
+                t.stop()
+                t.deleteLater()
         t.timeout.connect(_tick)
         t.start()
         addcards._ba_history_timer = t  # keep ref

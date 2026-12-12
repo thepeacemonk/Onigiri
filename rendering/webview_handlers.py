@@ -7,10 +7,12 @@ from typing import Tuple, Any, List
 from aqt.deckbrowser import DeckBrowser
 from ..decks import tree_updater as deck_tree_updater
 from ..decks import drag_drop as deck_drag_drop
+from ..decks import merge as deck_merge
 from ..decks import move as move_deck
 from ..ui_kit.onigiri_notifications import notify as tooltip
 from ..ui_kit.system_icons import pickable_system_icons
 from aqt import mw
+from aqt.operations import CollectionOp
 from aqt.qt import QApplication, QFileDialog, QInputDialog, QWidget, Qt
 from aqt.utils import askUser
 from anki.decks import DeckId
@@ -33,10 +35,11 @@ _WEBVIEW_STRING_KEYS = (
     "rename_leaf_name", "rename_full_path", "rename_editing_full_path",
     "deck_name_empty", "edit_icon", "type_your_own", "icon_label",
     "reset_to_default_tooltip", "search_icons_placeholder",
-    "ctx_rename", "ctx_move_to", "ctx_change_icon", "markers",
+    "ctx_rename", "ctx_collapse_subfolders", "ctx_move_to", "ctx_change_icon", "markers",
     "ctx_remove_marker", "ctx_deadline", "ctx_deck_options", "ctx_export_deck",
     "ctx_copy_deck_id", "ctx_delete_deck", "ctx_favorite_selected",
-    "ctx_remove_favorite", "ctx_remove_favorites", "delete_selected", "marker_red", "marker_blue",
+    "ctx_remove_favorite", "ctx_remove_favorites", "ctx_merge_decks", "delete_selected", "marker_red", "marker_blue",
+    "deck_merge_destination", "deck_merge_description", "deck_merge_action", "deck_merge_failed",
     "marker_green", "marker_yellow", "get_shared", "create_deck", "import_file",
     "rebuild", "ctx_addon_actions",
     "hashi_notes_title", "sort_default_order", "sort_a_to_z", "sort_z_to_a",
@@ -68,6 +71,68 @@ def _refresh_deck_browser(context) -> None:
     if isinstance(context, DeckBrowser):
         context._render_data = None
         deck_tree_updater.refresh_deck_tree_state(context)
+
+
+def _merge_error_message(error: Exception) -> str:
+    if isinstance(error, deck_merge.MergeError):
+        return tr(str(error))
+    print(f"Onigiri: Deck merge failed: {error}")
+    return tr("deck_merge_failed")
+
+
+def _open_deck_merge(context: DeckBrowser, deck_ids: List[DeckId]) -> None:
+    col = context.mw.col
+    destinations = deck_merge.merge_destinations(col, deck_ids)
+    payload = {
+        "mode": "merge",
+        "source": {"ids": [str(did) for did in deck_ids]},
+        "destinations": [
+            {"id": str(did), "name": name.rsplit("::", 1)[-1], "path": name}
+            for did, name in destinations
+        ],
+    }
+    context._onigiri_merge_request = (col, deck_ids)
+    context.web.eval(
+        "if(window.OnigiriMoveToDialog)OnigiriMoveToDialog.open(%s);"
+        % json.dumps(payload, ensure_ascii=True)
+    )
+
+
+def _show_deck_merge_error(context: DeckBrowser, error: Exception) -> None:
+    context.web.eval(
+        "if(window.OnigiriMoveToDialog)OnigiriMoveToDialog.showError(%s);"
+        % json.dumps(_merge_error_message(error), ensure_ascii=True)
+    )
+
+
+def _confirm_deck_merge(context: DeckBrowser, target: DeckId) -> None:
+    request = getattr(context, "_onigiri_merge_request", None)
+    if request is None or request[0] is not context.mw.col:
+        raise deck_merge.MergeError("deck_merge_selection_changed")
+
+    col, deck_ids = request
+    context._onigiri_merge_request = None
+    undo_label = tr("ctx_merge_decks")
+    success_message = tr("deck_merge_done")
+
+    def merge(active_col):
+        if active_col is not col:
+            raise deck_merge.MergeError("deck_merge_selection_changed")
+        return deck_merge.merge_decks(active_col, deck_ids, target, undo_label)
+
+    def on_success(_changes):
+        context.web.eval(
+            "if(window.OnigiriMoveToDialog)OnigiriMoveToDialog.close(true);"
+            "if(window.OnigiriEngine)OnigiriEngine.clearMultiSelection();"
+        )
+        tooltip(success_message)
+
+    def on_failure(error):
+        context._onigiri_merge_request = request if context.mw.col is col else None
+        context.mw.update_undo_actions()
+        _show_deck_merge_error(context, error)
+
+    CollectionOp(context.mw, merge).success(on_success).failure(on_failure).run_in_background()
 
 
 # Pending deck deletion that can still be reverted from the undo toast.
@@ -710,6 +775,10 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
                     onigimon_hud.set_position(float(coords[0]), float(coords[1]))
             elif payload == "reset_position":
                 onigimon_hud.reset_position()
+            elif payload == "toggle_notifications":
+                onigimon_hud.toggle_notifications()
+            elif payload == "toggle_ankimon_notifications":
+                onigimon_hud.toggle_ankimon_hud_notifications()
             elif payload.startswith("use_item:"):
                 item_key = unquote(payload.split(":", 1)[1]).strip()
                 onigimon_hud.use_hud_item(item_key)
@@ -924,6 +993,16 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
                 return (True, None)
         except Exception as e:
             print(f"Onigiri: Error handling deck collapse: {e}")
+        return (True, None)
+
+    if cmd.startswith("onigiri_ctx_collapse_subfolders:"):
+        try:
+            deck_id = cmd.split(":", 1)[1]
+            if isinstance(context, DeckBrowser):
+                deck_tree_updater.on_collapse_subfolders(context, deck_id)
+                return (True, None)
+        except Exception as e:
+            print(f"Onigiri: Error collapsing subfolders: {e}")
         return (True, None)
 
     if cmd.startswith("onigiri_toggle_favorite:"):
@@ -1416,7 +1495,36 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
 
     if cmd == "onigiri_ui_close":
         if isinstance(context, DeckBrowser):
+            context._onigiri_merge_request = None
             context.web.eval("if(window.OnigiriEngine)OnigiriEngine.clearDialogFocus();")
+        return (True, None)
+
+    if cmd.startswith("onigiri_ctx_bulk_merge:"):
+        if isinstance(context, DeckBrowser):
+            try:
+                payload = json.loads(unquote(cmd.split(":", 1)[1]))
+                deck_ids = [DeckId(int(did)) for did in payload["dids"]]
+                _open_deck_merge(context, deck_ids)
+            except Exception as e:
+                tooltip(_merge_error_message(e))
+        return (True, None)
+
+    if cmd.startswith("onigiri_ctx_bulk_collapse_subfolders:"):
+        try:
+            payload = json.loads(unquote(cmd.split(":", 1)[1]))
+            dids = payload.get("dids", [])
+            if isinstance(context, DeckBrowser) and dids:
+                deck_tree_updater.on_collapse_subfolders(context, dids)
+        except Exception as e:
+            print(f"Onigiri: Error bulk collapsing subfolders: {e}")
+        return (True, None)
+
+    if cmd.startswith("onigiri_confirm_deck_merge:"):
+        if isinstance(context, DeckBrowser):
+            try:
+                _confirm_deck_merge(context, DeckId(int(cmd.split(":", 1)[1])))
+            except Exception as e:
+                _show_deck_merge_error(context, e)
         return (True, None)
 
     if cmd.startswith("onigiri_ctx_bulk_delete:"):

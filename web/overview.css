@@ -23,6 +23,8 @@ body {
     align-items: center;
     text-align: center;
     width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     /* MODIFIED: Increased top padding to make space for the absolutely positioned header */
     padding: 0px 20px 20px 20px;
 }
@@ -381,6 +383,45 @@ body {
     text-align: center;
 }
 
+/* Keep the secondary row and reveal action on the stats panel's edges.
+   Equal tracks let translated labels wrap without shifting adjacent buttons. */
+.overview-container .overview-bottom-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    gap: var(--overview-action-gap, 10px);
+}
+
+.overview-container .overview-reveal-action {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.overview-container .overview-bottom-actions > .overview-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    box-sizing: border-box;
+    border-radius: var(--overview-study-button-radius, 999px) !important;
+    padding: var(--overview-action-padding-block, 12px) var(--overview-action-padding-inline, 8px);
+    font-size: var(--font-size-main, 14px);
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+
+@media (max-width: 320px) {
+    .overview-container .overview-bottom-actions {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 .overview-button:hover {
     background-color: var(--overview-action-button-bg, var(--button-hover-bg, #e6e6e6)) !important;
     border-color: var(--overview-action-button-border, var(--button-hover-border, #bfbfbf));
@@ -415,6 +456,8 @@ body {
 .overview-container {
     width: 100%;
     max-width: 350px;
+    min-width: 0;
+    box-sizing: border-box;
     /* Set max width here instead of on the parent */
     margin-bottom: 25px;
     /* Add some space below the study button */
@@ -496,6 +539,7 @@ body {
 
 /* Stats box styling */
 .stats-container {
+    box-sizing: border-box;
     background-color: var(--overview-box-bg, var(--canvas-inset));
     border: var(--overview-box-stroke, 1px) solid var(--overview-box-border, var(--border));
     border-radius: var(--overview-box-radius, 12px);
@@ -518,6 +562,20 @@ body {
     font-size: var(--font-size-main, 16px);
     color: var(--fg);
     padding: 9px 0;
+}
+
+.overview-container .stats-row {
+    gap: 12px;
+}
+
+.overview-container .stats-row > span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+
+.overview-container .stats-row > span:last-child {
+    flex-shrink: 0;
 }
 
 /* Add separators between rows, but not after the last one */
@@ -562,6 +620,7 @@ body {
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
+    min-height: 52px;
     padding: 16px 22px !important;
     /* Pill shape */
     border-radius: var(--overview-study-button-radius, 999px) !important;

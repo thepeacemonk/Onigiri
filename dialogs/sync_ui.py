@@ -174,6 +174,9 @@ class SyncConflictDialog(QDialog):
 
 def show_sync_conflict_dialog(parent=None):
     dialog = SyncConflictDialog(parent)
-    if dialog.exec():
-        return dialog.result_choice
-    return None
+    try:
+        if dialog.exec():
+            return dialog.result_choice
+        return None
+    finally:
+        dialog.deleteLater()

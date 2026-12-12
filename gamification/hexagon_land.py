@@ -1204,7 +1204,18 @@ def _decor_offset(filename: str) -> Dict[str, int]:
     return centered(32)
 
 
+_TERRAIN_CATALOG_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_DECOR_CATALOG_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_INHABITANT_CATALOG_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_BUILDING_PART_CATALOG_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_ASSETS_PAYLOAD_CACHE: Optional[Dict[str, Any]] = None
+_LOCALIZED_CATALOG_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
 def terrain_catalog() -> Dict[str, Dict[str, Any]]:
+    global _TERRAIN_CATALOG_CACHE
+    if _TERRAIN_CATALOG_CACHE is not None:
+        return _TERRAIN_CATALOG_CACHE
     catalog = copy.deepcopy(TERRAIN_ITEMS)
     for key, item in catalog.items():
         item["group"] = TERRAIN_GROUPS_BY_KEY.get(key, "Others")
@@ -1239,10 +1250,14 @@ def terrain_catalog() -> Dict[str, Dict[str, Any]]:
             "cost": {"coins": 8},
             "group": TERRAIN_GROUPS_BY_KEY.get(key, "Others"),
         }
-    return catalog
+    _TERRAIN_CATALOG_CACHE = catalog
+    return _TERRAIN_CATALOG_CACHE
 
 
 def decor_catalog() -> Dict[str, Dict[str, Any]]:
+    global _DECOR_CATALOG_CACHE
+    if _DECOR_CATALOG_CACHE is not None:
+        return _DECOR_CATALOG_CACHE
     catalog = copy.deepcopy(DECOR_ITEMS)
     for item in catalog.values():
         kind = str(item.get("kind") or "decor")
@@ -1278,10 +1293,14 @@ def decor_catalog() -> Dict[str, Dict[str, Any]]:
             "cost": {"coins": 15},
             "offset": _auto_land_offset(sprite),
         }
-    return _fit_surface_catalog(catalog, "decor")
+    _DECOR_CATALOG_CACHE = _fit_surface_catalog(catalog, "decor")
+    return _DECOR_CATALOG_CACHE
 
 
 def inhabitant_catalog() -> Dict[str, Dict[str, Any]]:
+    global _INHABITANT_CATALOG_CACHE
+    if _INHABITANT_CATALOG_CACHE is not None:
+        return _INHABITANT_CATALOG_CACHE
     catalog = copy.deepcopy(INHABITANT_ITEMS)
     existing_sprites = {item["sprite"] for item in catalog.values()}
     for filename in _asset_file_names("Land"):
@@ -1308,10 +1327,14 @@ def inhabitant_catalog() -> Dict[str, Dict[str, Any]]:
             "offset": _auto_land_offset(sprite),
             "group": "Aliens",
         }
-    return _fit_surface_catalog(catalog, "inhabitant")
+    _INHABITANT_CATALOG_CACHE = _fit_surface_catalog(catalog, "inhabitant")
+    return _INHABITANT_CATALOG_CACHE
 
 
 def building_part_catalog() -> Dict[str, Dict[str, Any]]:
+    global _BUILDING_PART_CATALOG_CACHE
+    if _BUILDING_PART_CATALOG_CACHE is not None:
+        return _BUILDING_PART_CATALOG_CACHE
     catalog = copy.deepcopy(BUILDING_PART_ITEMS)
     existing_sprites = {item["sprite"] for item in catalog.values()}
     for key, item in catalog.items():
@@ -1369,7 +1392,8 @@ def building_part_catalog() -> Dict[str, Dict[str, Any]]:
                 item["order"] = override["order"]
         elif item.get("group") != "DELETE":
             item["group"] = "DELETE"
-    return {k: v for k, v in catalog.items() if v.get("group") != "DELETE"}
+    _BUILDING_PART_CATALOG_CACHE = {k: v for k, v in catalog.items() if v.get("group") != "DELETE"}
+    return _BUILDING_PART_CATALOG_CACHE
 
 
 def _building_part_display(sprite: str) -> Dict[str, int]:
@@ -1464,6 +1488,8 @@ class HexagonLandManager:
     def __init__(self) -> None:
         self._state_cache: Optional[HexagonLandState] = None
         self._data_path_cache = ""
+        self._user_files_dir_ready = False
+        self._tile_stats_cache: Optional[Tuple[int, int, int, int]] = None
         self._last_session_notification_signature: Optional[Tuple[Any, ...]] = None
 
     def config(self) -> Dict[str, Any]:
@@ -1534,8 +1560,36 @@ class HexagonLandManager:
         state.last_study_day = today_iso
         return True
 
+    def _cached_tile_metrics(self, state: HexagonLandState) -> Tuple[int, int, int]:
+        """Return (trees, flowers, water_adjacent_inhabitants), cached until tiles change."""
+        tile_id = id(state.tiles)
+        tile_len = len(state.tiles)
+        cached = self._tile_stats_cache
+        if cached is not None and cached[0] == tile_id and cached[1] == tile_len:
+            return cached[2], cached[3], cached[4]
+        trees, flowers = self.nature_counts(state)
+        water_coords = {k for k, v in state.tiles.items() if v.get("terrain") == "water"}
+        water_inhabitants = 0
+        if water_coords:
+            for coord_str, tile in state.tiles.items():
+                for _spot_key, entry in _spot_entries(tile):
+                    if entry.get("category") != "inhabitant":
+                        continue
+                    is_near_water = coord_str in water_coords
+                    if not is_near_water:
+                        q, r = _parse_coord(coord_str)
+                        for dq, dr in DIRECTIONS:
+                            if _coord_key(q + dq, r + dr) in water_coords:
+                                is_near_water = True
+                                break
+                    if is_near_water:
+                        water_inhabitants += 1
+        self._tile_stats_cache = (tile_id, tile_len, trees, flowers, water_inhabitants)
+        return trees, flowers, water_inhabitants
+
     def _award_review_rewards(self, state: HexagonLandState, ease: int = 0) -> Tuple[int, int, Dict[str, int]]:
-        coin_rate = self.coin_rate(state)
+        trees, flowers, water_inhabitants = self._cached_tile_metrics(state)
+        coin_rate = round(1.0 + trees * 0.25 + flowers * 0.5, 2)
         coin_gain_total = float(coin_rate)
         if int(ease or 0) >= 4:
             coin_gain_total += 1
@@ -1545,20 +1599,10 @@ class HexagonLandManager:
         state.pending_hex_coins = getattr(state, "pending_hex_coins", 0) + coin_gain
 
         import random
-        water_coords = {k for k, v in state.tiles.items() if v.get("terrain") == "water"}
         fish_coins = 0
-        for coord_str, tile in state.tiles.items():
-            for _spot_key, entry in _spot_entries(tile):
-                if entry.get("category") == "inhabitant":
-                    q, r = _parse_coord(coord_str)
-                    is_near_water = coord_str in water_coords
-                    if not is_near_water:
-                        for dq, dr in DIRECTIONS:
-                            if _coord_key(q + dq, r + dr) in water_coords:
-                                is_near_water = True
-                                break
-                    if is_near_water and random.random() < 0.1:
-                        fish_coins += random.randint(1, 3)
+        for _ in range(water_inhabitants):
+            if random.random() < 0.1:
+                fish_coins += random.randint(1, 3)
         if fish_coins > 0:
             state.pending_hex_coins = getattr(state, "pending_hex_coins", 0) + fish_coins
 
@@ -1611,19 +1655,26 @@ class HexagonLandManager:
     def data_path(self) -> str:
         addon_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         user_files = os.path.join(addon_path, "user_files")
-        os.makedirs(user_files, exist_ok=True)
+        if not getattr(self, "_user_files_dir_ready", False):
+            os.makedirs(user_files, exist_ok=True)
+            self._user_files_dir_ready = True
         path = os.path.join(user_files, f"hexagon_land_{_profile_name()}.json")
         return path
 
     def _load_live(self) -> HexagonLandState:
-        """Return the cached in-memory state without deep-copying.
+        """Return the cached in-memory state without deep-copying."""
+        return self.load(copy_state=False)
 
-        Only internal hot paths (like ``on_answer``) should mutate this object
-        directly and immediately persist it via ``save(..., immediate=False)``.
+    def load(self, copy_state: bool = True) -> HexagonLandState:
+        """Load the Hexagon Land state.
+
+        Pass ``copy_state=False`` only from internal hot paths (like
+        ``on_answer``) that either read-only inspect the state or mutate and
+        immediately persist it via ``save()``.
         """
         path = self.data_path()
         if self._state_cache is not None and self._data_path_cache == path:
-            return self._state_cache
+            return copy.deepcopy(self._state_cache) if copy_state else self._state_cache
         try:
             safe_storage.backup_before_upgrade()
             raw = safe_storage.read_json(path, default={}, label="Your Hexagon Land island")
@@ -1663,10 +1714,7 @@ class HexagonLandManager:
             state = HexagonLandState()
         self._state_cache = state
         self._data_path_cache = path
-        return state
-
-    def load(self) -> HexagonLandState:
-        return copy.deepcopy(self._load_live())
+        return copy.deepcopy(state) if copy_state else state
 
     def save(self, state: HexagonLandState, immediate: bool = False) -> None:
         state.updated_at = datetime.now().isoformat()
@@ -1681,6 +1729,7 @@ class HexagonLandManager:
             safe_storage.schedule_write_json(path, payload)
         if state is not self._state_cache:
             self._state_cache = copy.deepcopy(state)
+            self._tile_stats_cache = None
         self._data_path_cache = path
 
     def reset(self) -> None:
@@ -2215,15 +2264,54 @@ class HexagonLandManager:
             parts.append(f"{cost['coins']} {tr('hexland_hex_coins', 'Hex Coins')}")
         return tr("hexland_cost_message").format(name=tr_literal(label), cost=", ".join(parts))
 
-    def payload(self) -> Dict[str, Any]:
+    @staticmethod
+    def _localized_catalog() -> Dict[str, Any]:
+        from ..core.translations import current_language, tr
+
+        lang = current_language()
+        cached = _LOCALIZED_CATALOG_CACHE.get(lang)
+        if cached is not None:
+            return cached
+        catalog = {
+            "terrains": copy.deepcopy(terrain_catalog()),
+            "terrainActions": {
+                "raise": {"label": "Stack land", "hint": "Hover a tile to preview, then click to pile land higher."}
+            },
+            "decors": copy.deepcopy(decor_catalog()),
+            "buildings": copy.deepcopy(BUILDING_ITEMS),
+            "buildingParts": copy.deepcopy(building_part_catalog()),
+            "inhabitants": copy.deepcopy(inhabitant_catalog()),
+            "erase": copy.deepcopy(ERASE_ITEMS),
+        }
+        for cat in catalog.values():
+            if isinstance(cat, dict):
+                for item in cat.values():
+                    if isinstance(item, dict):
+                        if "cost" in item and isinstance(item["cost"], dict):
+                            item["cost"] = {"coins": item["cost"].get("coins", 0)} if "coins" in item["cost"] else {}
+                        if "label" in item:
+                            orig_label = str(item["label"])
+                            key = "hexland_" + orig_label.lower().replace(" ", "_").replace("(", "").replace(")", "").replace("-", "_")
+                            item["label"] = tr(key, orig_label)
+                        if "hint" in item:
+                            orig_hint = str(item["hint"])
+                            slug = re.sub(r"[^a-z0-9]+", "_", orig_hint.lower()).strip("_")
+                            item["hint"] = tr("hexland_hint_" + slug[:60], orig_hint)
+                        if "group" in item:
+                            orig_group = str(item["group"])
+                            key = "hexland_group_" + orig_group.lower().replace(" ", "_")
+                            item["groupKey"] = orig_group
+                            item["groupLabel"] = tr(key, orig_group)
+        if len(_LOCALIZED_CATALOG_CACHE) >= 4:
+            _LOCALIZED_CATALOG_CACHE.clear()
+        _LOCALIZED_CATALOG_CACHE[lang] = catalog
+        return catalog
+
+    def payload(self, include_static: bool = True) -> Dict[str, Any]:
         self.sync_today_reviews()
         state = self.load()
         trees, flowers = self.nature_counts(state)
-        terrains = terrain_catalog()
-        decors = decor_catalog()
-        inhabitants = inhabitant_catalog()
-        building_parts = building_part_catalog()
-        
+
         # Read the count straight from revlog so the UI never shows a stale
         # cached total; fall back to the stored counter if the DB is unavailable.
         live_reviews = self._anki_today_review_count()
@@ -2240,46 +2328,8 @@ class HexagonLandManager:
                 if risk_tile == "0,0": risk_tile = None
             except Exception: pass
 
-        import copy
-        from ..core.translations import tr
-        
-        catalog = {
-            "terrains": terrains,
-            "terrainActions": {
-                "raise": {"label": "Stack land", "hint": "Hover a tile to preview, then click to pile land higher."}
-            },
-            "decors": decors,
-            "buildings": copy.deepcopy(BUILDING_ITEMS),
-            "buildingParts": building_parts,
-            "inhabitants": inhabitants,
-            "erase": copy.deepcopy(ERASE_ITEMS),
-        }
-        
-        for cat in catalog.values():
-            if isinstance(cat, dict):
-                for item in cat.values():
-                    if isinstance(item, dict):
-                        if "cost" in item and isinstance(item["cost"], dict):
-                            item["cost"] = {"coins": item["cost"].get("coins", 0)} if "coins" in item["cost"] else {}
-                        if "label" in item:
-                            orig_label = str(item["label"])
-                            key = "hexland_" + orig_label.lower().replace(" ", "_").replace("(", "").replace(")", "").replace("-", "_")
-                            item["label"] = tr(key, orig_label)
-                        if "hint" in item:
-                            orig_hint = str(item["hint"])
-                            # Key off the whole hint, not its first word -- every
-                            # erase hint starts with "Click", so a first-word key
-                            # collapsed all three onto one translation and made
-                            # the buttons describe each other.
-                            slug = re.sub(r"[^a-z0-9]+", "_", orig_hint.lower()).strip("_")
-                            item["hint"] = tr("hexland_hint_" + slug[:60], orig_hint)
-                        if "group" in item:
-                            orig_group = str(item["group"])
-                            key = "hexland_group_" + orig_group.lower().replace(" ", "_")
-                            item["groupKey"] = orig_group
-                            item["groupLabel"] = tr(key, orig_group)
         info = self.level_info(state)
-        return {
+        out: Dict[str, Any] = {
             "enabled": self.is_enabled(),
             "state": asdict(state),
             "pendingCoins": getattr(state, "pending_hex_coins", 0),
@@ -2298,14 +2348,19 @@ class HexagonLandManager:
             "unlockedTerrains": self.unlocked_terrains(state),
             "adjacent": [{"q": q, "r": r} for q, r in self.adjacent_empty_coords(state)],
             "expandCost": self._expand_cost(state),
-            "assets": self.assets_payload(),
-            "catalog": catalog,
             "buyUrl": BUY_HEX_COINS_URL,
             "sandbox": SANDBOX_MODE,
             "riskTile": risk_tile,
         }
+        if include_static:
+            out["assets"] = self.assets_payload()
+            out["catalog"] = self._localized_catalog()
+        return out
 
     def assets_payload(self) -> Dict[str, Any]:
+        global _ASSETS_PAYLOAD_CACHE
+        if _ASSETS_PAYLOAD_CACHE is not None:
+            return _ASSETS_PAYLOAD_CACHE
         assets = {"terrain": {}, "decor": {}, "building": {}, "buildingPart": {}, "inhabitant": {}}
         for key, item in terrain_catalog().items():
             assets["terrain"][key] = _asset_ref(item["sprite"])
@@ -2320,6 +2375,7 @@ class HexagonLandManager:
             assets["buildingPart"][key] = _asset_ref(item["sprite"])
         for key, item in inhabitant_catalog().items():
             assets["inhabitant"][key] = _asset_ref(item["sprite"])
+        _ASSETS_PAYLOAD_CACHE = assets
         return assets
 
     def preview_layers(self, limit: int = 99999) -> Tuple[List[str], int, int]:
@@ -2558,6 +2614,26 @@ def render_widget_html(grid_style: str = "") -> str:
                     setTimeout(() => {{ btn.style.display = 'none'; btn.textContent = "{tr('hexland_pin_position', 'Pin Position')}"; }}, 1500);
                 }};
                 
+                function onDocMouseMove(e) {{
+                    if (!isDragging || !preview.isConnected) {{
+                        stopDragging();
+                        return;
+                    }}
+                    const dx = (e.clientX - startX) / currentScale;
+                    const dy = (e.clientY - startY) / currentScale;
+                    currentPanX = startPanX + dx;
+                    currentPanY = startPanY + dy;
+                    stage.style.transform = `translate(calc(-50% + ${{currentPanX}}px), calc(-50% + ${{currentPanY}}px)) scale(${{currentScale}})`;
+                    showPinBtn();
+                }}
+                function stopDragging() {{
+                    if (!isDragging) return;
+                    isDragging = false;
+                    document.removeEventListener('mousemove', onDocMouseMove);
+                    document.removeEventListener('mouseup', stopDragging);
+                    window.removeEventListener('blur', stopDragging);
+                    window.removeEventListener('pagehide', stopDragging);
+                }}
                 widget.addEventListener('mousedown', e => {{
                     if (e.shiftKey) {{
                         isDragging = true;
@@ -2565,23 +2641,12 @@ def render_widget_html(grid_style: str = "") -> str:
                         startY = e.clientY;
                         startPanX = currentPanX;
                         startPanY = currentPanY;
+                        document.addEventListener('mousemove', onDocMouseMove);
+                        document.addEventListener('mouseup', stopDragging);
+                        window.addEventListener('blur', stopDragging);
+                        window.addEventListener('pagehide', stopDragging);
                         e.preventDefault();
                         e.stopPropagation();
-                    }}
-                }});
-                document.addEventListener('mousemove', e => {{
-                    if (isDragging) {{
-                        const dx = (e.clientX - startX) / currentScale;
-                        const dy = (e.clientY - startY) / currentScale;
-                        currentPanX = startPanX + dx;
-                        currentPanY = startPanY + dy;
-                        stage.style.transform = `translate(calc(-50% + ${{currentPanX}}px), calc(-50% + ${{currentPanY}}px)) scale(${{currentScale}})`;
-                        showPinBtn();
-                    }}
-                }});
-                document.addEventListener('mouseup', e => {{
-                    if (isDragging) {{
-                        isDragging = false;
                     }}
                 }});
                 widget.addEventListener('wheel', e => {{
@@ -2619,8 +2684,10 @@ class HexagonLandDialog(QDialog):
         self._redeem_busy = False
         self._redeem_op = None
         self._open_redeem = bool(open_redeem)
+        self._cleaned_up = False
         self.web = AnkiWebView(self)
         self.web.set_bridge_command(self._on_bridge_cmd, self)
+        self.finished.connect(self._cleanup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.web)
@@ -2634,18 +2701,31 @@ class HexagonLandDialog(QDialog):
         self._open_redeem = False
 
     def push_payload(self) -> None:
-        payload = json.dumps(manager.payload(), ensure_ascii=False)
-        self.web.eval(f"window.HEX_LAND_DATA = {payload}; if (typeof render === 'function') render();")
+        if self._cleaned_up:
+            return
+        payload = json.dumps(manager.payload(include_static=False), ensure_ascii=False)
+        try:
+            self.web.eval(
+                f"window.HEX_LAND_DATA = Object.assign(window.HEX_LAND_DATA || {{}}, {payload}); "
+                "if (typeof render === 'function') render();"
+            )
+        except RuntimeError:
+            pass
 
     def finish_redeem(self, ok: bool, message: str) -> None:
         """Refresh the wallet and finish the in-WebView redemption overlay."""
-        payload = json.dumps(manager.payload(), ensure_ascii=False)
+        if self._cleaned_up:
+            return
+        payload = json.dumps(manager.payload(include_static=False), ensure_ascii=False)
         ok_json = json.dumps(bool(ok))
         message_json = json.dumps(str(message or ""), ensure_ascii=False)
-        self.web.eval(
-            f"window.HEX_LAND_DATA = {payload}; "
-            f"if (typeof finishRedeem === 'function') finishRedeem({ok_json}, {message_json});"
-        )
+        try:
+            self.web.eval(
+                f"window.HEX_LAND_DATA = Object.assign(window.HEX_LAND_DATA || {{}}, {payload}); "
+                f"if (typeof finishRedeem === 'function') finishRedeem({ok_json}, {message_json});"
+            )
+        except RuntimeError:
+            pass
 
     def redeem_code(self, code: str) -> None:
         """Validate a code off the UI thread and report inside Hexagon Land."""
@@ -2657,15 +2737,26 @@ class HexagonLandDialog(QDialog):
             return
 
         from aqt.operations import QueryOp
-        from .reward_redemption import apply_reward, fetch_reward_code
+        from . import redeem_net
+        from .reward_redemption import _profile_name, apply_reward, fetch_reward_code
 
         self._redeem_busy = True
+        profile = _profile_name()
+        request_id = redeem_net.request_id_for_code(clean_code)
 
         def fetch(_col):
-            return fetch_reward_code(clean_code, context="hex")
+            return fetch_reward_code(
+                clean_code,
+                context="hex",
+                profile=profile,
+                request_id=request_id,
+                clear_request_id=False,
+            )
 
         def finish(result) -> None:
             self._redeem_busy = False
+            if result.get("clear_request_id") or result.get("ok"):
+                redeem_net.clear_request_id(clean_code)
             if not result.get("ok"):
                 self.finish_redeem(False, result.get("message") or tr("err_invalid_code"))
                 return
@@ -2684,13 +2775,33 @@ class HexagonLandDialog(QDialog):
         ).without_collection()
         self._redeem_op.run_in_background()
 
-    def closeEvent(self, event) -> None:
+    def _cleanup(self, *_args) -> None:
+        global _dialog
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        if _dialog is self:
+            _dialog = None
         if self._dirty:
+            self._dirty = False
             try:
                 if mw and getattr(mw, "deckBrowser", None):
                     mw.deckBrowser.refresh()
             except Exception:
                 pass
+        web = getattr(self, "web", None)
+        if web is not None:
+            try:
+                web.cleanup()
+            except Exception:
+                pass
+        try:
+            self.deleteLater()
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._cleanup()
         super().closeEvent(event)
 
     def _on_bridge_cmd(self, cmd: str) -> bool:
@@ -2752,7 +2863,10 @@ _dialog: Optional[HexagonLandDialog] = None
 def open_hexagon_land_dialog(open_redeem: bool = False) -> None:
     global _dialog
     if _dialog is not None:
-        _dialog.close()
+        try:
+            _dialog.close()
+        except RuntimeError:
+            _dialog = None
     _dialog = HexagonLandDialog(mw, open_redeem=open_redeem)
     _dialog.show()
 
@@ -4295,11 +4409,28 @@ function z(q, r, extra = 0) {
     return 1000000 + (q + r) * 100000 + Math.floor(extra * 100) + q * 10;
 }
 
-function setZoom(nextZoom) {
+let _hexZoomSaveTimer = null;
+let _hexPanSaveTimer = null;
+
+function setZoom(nextZoom, fromWheel = false) {
     zoom = Math.max(0.55, Math.min(10.0, nextZoom));
-    localStorage.setItem('hexLandZoom', String(zoom));
+    if (fromWheel) {
+        const content = document.querySelector('.stage-content');
+        if (content) {
+            content.style.transform = `scale(${zoom})`;
+            const pct = document.querySelector('.zoom-level');
+            if (pct) pct.textContent = `${Math.round(zoom * 100)}%`;
+            if (_hexZoomSaveTimer) clearTimeout(_hexZoomSaveTimer);
+            _hexZoomSaveTimer = setTimeout(() => {
+                _hexZoomSaveTimer = null;
+                try { localStorage.setItem('hexLandZoom', String(zoom)); } catch (_e) {}
+            }, 250);
+            return;
+        }
+    }
+    try { localStorage.setItem('hexLandZoom', String(zoom)); } catch (_e) {}
     render();
-    softSound(330, 0.04, 0.01);
+    if (!fromWheel) softSound(330, 0.04, 0.01);
 }
 
 function islandBounds() {
@@ -4616,12 +4747,21 @@ function buildingPartTop(parts, partKey, index, topY) {
     return topY - BUILDING_BASE_OFFSET - (wallLevels * BUILDING_LEVEL_STEP) + BUILDING_WALL_NUDGE;
 }
 
+let _lastPreviewKey = '';
+let _lastPreviewSpot = '';
+
 function togglePlacementPreview(key, visible, spot = '') {
-    const previews = document.querySelectorAll(`[data-preview-key="${key}"]`);
     if (!visible) {
+        _lastPreviewKey = '';
+        _lastPreviewSpot = '';
+        const previews = document.querySelectorAll(`[data-preview-key="${key}"]`);
         previews.forEach(el => el.classList.remove('visible'));
         return;
     }
+    if (key === _lastPreviewKey && spot === _lastPreviewSpot) return;
+    _lastPreviewKey = key;
+    _lastPreviewSpot = spot;
+    const previews = document.querySelectorAll(`[data-preview-key="${key}"]`);
     document.querySelectorAll('.placement-preview.visible').forEach(el => {
         if (el.dataset.previewKey !== key || spot && el.dataset.previewSpot !== spot) {
             el.classList.remove('visible');
@@ -5274,14 +5414,20 @@ document.addEventListener('wheel', e => {
     if (e.ctrlKey) {
         e.preventDefault();
         const zoomDelta = -e.deltaY * 0.005;
-        setZoom(zoom + zoomDelta);
+        setZoom(zoom + zoomDelta, true);
     } else {
         panX -= e.deltaX;
         panY -= e.deltaY;
         const stage = document.querySelector('.stage');
         if (stage) stage.style.transform = `translate(${panX}px, ${panY}px)`;
-        localStorage.setItem('hexLandPanX', String(panX));
-        localStorage.setItem('hexLandPanY', String(panY));
+        if (_hexPanSaveTimer) clearTimeout(_hexPanSaveTimer);
+        _hexPanSaveTimer = setTimeout(() => {
+            _hexPanSaveTimer = null;
+            try {
+                localStorage.setItem('hexLandPanX', String(panX));
+                localStorage.setItem('hexLandPanY', String(panY));
+            } catch (_e) {}
+        }, 250);
         e.preventDefault();
     }
 }, {passive: false});
@@ -5310,10 +5456,21 @@ if (!hasSavedView) {
 }
 
 let resizeFitTimer = null;
+let _pendingCoinInterval = null;
 window.addEventListener('resize', () => {
     clearTimeout(resizeFitTimer);
     resizeFitTimer = setTimeout(() => render(), 120);
 });
+window.addEventListener('pagehide', () => {
+    clearTimeout(resizeFitTimer);
+    if (typeof _hexPanSaveTimer !== 'undefined' && _hexPanSaveTimer) clearTimeout(_hexPanSaveTimer);
+    if (typeof _hexZoomSaveTimer !== 'undefined' && _hexZoomSaveTimer) clearTimeout(_hexZoomSaveTimer);
+    if (_pendingCoinInterval) { clearInterval(_pendingCoinInterval); _pendingCoinInterval = null; }
+    if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state !== 'closed') {
+        try { audioCtx.close(); } catch (_e) {}
+        audioCtx = null;
+    }
+}, { once: true });
 
 if (window.HEX_LAND_DATA.pendingCoins > 0 || Object.keys(window.HEX_LAND_DATA.pendingMaterials || {}).length > 0) {
     const data = window.HEX_LAND_DATA;
@@ -5340,11 +5497,12 @@ if (window.HEX_LAND_DATA.pendingCoins > 0 || Object.keys(window.HEX_LAND_DATA.pe
         let current = data.state.hex_coins;
         let target = current + data.pendingCoins;
         let step = Math.max(1, Math.floor(data.pendingCoins / 20));
-        let intv = setInterval(() => {
+        _pendingCoinInterval = setInterval(() => {
             current += step;
             if (current >= target) {
                 current = target;
-                clearInterval(intv);
+                clearInterval(_pendingCoinInterval);
+                _pendingCoinInterval = null;
                 pycmd('claim_pending');
             }
             walletSpan.textContent = formatCoins(current);

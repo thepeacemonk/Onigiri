@@ -4,6 +4,7 @@
 # rounded, theme-aware container with a light/dark preview toggle, a scrollable
 # gallery, and a Save / Cancel / Reset footer.
 from .common import *
+from .fonts import register_application_font
 from .onigiri_notifications import notify_warning, brand_message_box
 from .common import _font_popup_svg_icon, _font_popup_svg_pixmap
 
@@ -54,6 +55,7 @@ class FontPickerDialog(QDialog):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(560, 660)
+        self.finished.connect(self._on_finished)
 
         self._apply_palette()
 
@@ -131,6 +133,11 @@ class FontPickerDialog(QDialog):
         self._render_gallery()
 
     # ── Theme handling ──────────────────────────────────────────────────────
+    def _on_finished(self, *_args):
+        self._cell_widgets.clear()
+        self._family_cache.clear()
+        self.deleteLater()
+
     def _apply_palette(self):
         if self._dark:
             self._bg = "#161616"
@@ -353,8 +360,7 @@ class FontPickerDialog(QDialog):
             family = info.get("family", "")
             self._family_cache[key] = family
             return family
-        font_id = QFontDatabase.addApplicationFont(path)
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id != -1 else []
+        families = register_application_font(path)
         family = families[0] if families else info.get("family", "")
         self._family_cache[key] = family
         return family
@@ -413,7 +419,10 @@ class FontPickerDialog(QDialog):
         box.setInformativeText(tr("delete_font_confirm", "Delete the font '{name}'? This cannot be undone.").format(name=display))
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)
-        reply = box.exec()
+        try:
+            reply = box.exec()
+        finally:
+            box.deleteLater()
         if reply != QMessageBox.StandardButton.Yes:
             return
         font_path = os.path.join(self.addon_path, "user_files", "fonts", key)

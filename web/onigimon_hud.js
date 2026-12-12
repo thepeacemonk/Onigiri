@@ -45,6 +45,48 @@
     '<path d="M6 12h12"/>' +
     "</svg>";
 
+  const BELL_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>' +
+    '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>' +
+    "</svg>";
+
+  const BELL_OFF_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/>' +
+    '<path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/>' +
+    '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>' +
+    '<path d="m2 2 20 20"/>' +
+    "</svg>";
+
+  const DEFEAT_SWORD_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>' +
+    '<path d="M13 19l6-6"/>' +
+    '<path d="M16 16l4 4"/>' +
+    '<path d="M19 21l2-2"/>' +
+    "</svg>";
+
+  const VICTORY_CROWN_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3 18h18l-2-11-5 4-2-6-2 6-5-4-2 11Z"/>' +
+    "</svg>";
+
+  const FAINT_SWIRL_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M12 22a10 10 0 1 1 8.5-4.7"/>' +
+    '<path d="m9 9 6 6"/>' +
+    '<path d="m15 9-6 6"/>' +
+    "</svg>";
+
+  const LONG_PRESS_MS = 380;
+  const LONG_PRESS_MOVE_PX = 6;
+
   const STATUS_STYLES = {
     burn: { label: "BRN", bg: "rgba(232, 106, 51, 0.16)", fg: "#c84f1d", darkFg: "#ff9b70" },
     burned: { label: "BRN", bg: "rgba(232, 106, 51, 0.16)", fg: "#c84f1d", darkFg: "#ff9b70" },
@@ -96,6 +138,12 @@
   let suppressExpandClick = false;
   let els = null;
   let themeObserver = null;
+  let prevBattle = { mainHp: null, enemyHp: null };
+  let lastOutcomeSeq = 0;
+  let outcomeTimer = 0;
+  let centerWasActions = false;
+  let longPressState = null;
+  let inspectSide = null;
 
   function labels() {
     const src =
@@ -109,9 +157,17 @@
       hideHud: src.hideHud || "Minimize HUD",
       showHud: src.showHud || "Onigimon",
       fainted: src.fainted || "Fainted",
+      victoryLabel: src.victoryLabel || "Victory!",
+      caughtLabel: src.caughtLabel || "Caught!",
+      defeatedLabel: src.defeatedLabel || "Defeat",
+      koLabel: src.koLabel || "KO!",
       itemsTitle: src.itemsTitle || "Items",
       itemsEmpty: src.itemsEmpty || "No items in your bag yet.",
       dragHint: src.dragHint || "Drag to move · Double-click to reset",
+      inspectHint: src.inspectHint || "Hold to enlarge",
+      muteNotifications: src.muteNotifications || "Silence Ankimon notifications",
+      unmuteNotifications: src.unmuteNotifications || "Enable Ankimon notifications",
+      closeLabel: src.closeLabel || "Close",
       roundLabel: src.roundLabel || "Round",
     };
   }
@@ -373,6 +429,7 @@
     const dy = event.clientY - dragState.startY;
     if (!dragState.moved) {
       if (Math.hypot(dx, dy) < 4) return;
+      cancelLongPress();
       dragState.moved = true;
       els.shell.classList.add("is-dragging", "is-positioned");
     }
@@ -431,12 +488,62 @@
     sendCmd(`onigimon_hud:set_position:${pctX}:${pctY}`);
   }
 
+  function cancelLongPress() {
+    if (!longPressState) return;
+    if (longPressState.timer && typeof window.clearTimeout === "function") {
+      window.clearTimeout(longPressState.timer);
+    }
+    if (longPressState.wrapEl) {
+      longPressState.wrapEl.classList.remove("is-pressing");
+    }
+    longPressState = null;
+  }
+
+  function startSpriteLongPress(event, side, wrapEl) {
+    if (event && event.button !== undefined && event.button !== 0) return;
+    cancelLongPress();
+    if (!wrapEl) return;
+    wrapEl.classList.add("is-pressing");
+    const startX = Number((event && event.clientX) || 0);
+    const startY = Number((event && event.clientY) || 0);
+    const timer = window.setTimeout(() => {
+      if (!longPressState || longPressState.side !== side) return;
+      const heldWrap = longPressState.wrapEl;
+      longPressState = null;
+      if (heldWrap) heldWrap.classList.remove("is-pressing");
+      if (dragState && !dragState.moved) {
+        dragState = null;
+      }
+      openSpriteInspect(side);
+    }, LONG_PRESS_MS);
+    longPressState = { timer, side, startX, startY, wrapEl };
+  }
+
+  function moveSpriteLongPress(event) {
+    if (!longPressState || !event) return;
+    const dx = Number(event.clientX || 0) - longPressState.startX;
+    const dy = Number(event.clientY || 0) - longPressState.startY;
+    if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_PX) {
+      cancelLongPress();
+    }
+  }
+
   function buildFighterNodes(side) {
     const root = document.createElement("div");
     root.className = "oh-fighter oh-fighter--" + side;
 
     const spriteWrap = document.createElement("div");
     spriteWrap.className = "oh-sprite-wrap";
+    spriteWrap.addEventListener("pointerdown", (e) => startSpriteLongPress(e, side, spriteWrap));
+    spriteWrap.addEventListener("pointermove", moveSpriteLongPress);
+    spriteWrap.addEventListener("pointerup", cancelLongPress);
+    spriteWrap.addEventListener("pointercancel", cancelLongPress);
+    spriteWrap.addEventListener("pointerleave", cancelLongPress);
+    spriteWrap.addEventListener("contextmenu", (e) => {
+      if (longPressState && typeof e.preventDefault === "function") {
+        e.preventDefault();
+      }
+    });
 
     const sprite = document.createElement("img");
     sprite.className = "oh-sprite";
@@ -551,7 +658,6 @@
 
   function ensureHost() {
     if (els && els.host && els.host.isConnected) {
-      applyCustomAppearance(lastPayload);
       return els;
     }
 
@@ -657,6 +763,15 @@
       sendCmd("onigimon_hud:cycle_team");
     });
 
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "oh-tool-btn";
+    muteBtn.innerHTML = BELL_SVG;
+    muteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      sendCmd("onigimon_hud:toggle_ankimon_notifications");
+    });
+
     const minBtn = document.createElement("button");
     minBtn.type = "button";
     minBtn.className = "oh-tool-btn";
@@ -668,7 +783,7 @@
       renderVisibility();
     });
 
-    tools.append(hoverBagBtn, cycleBtn, minBtn);
+    tools.append(hoverBagBtn, cycleBtn, muteBtn, minBtn);
 
     const bagPanel = document.createElement("div");
     bagPanel.className = "oh-bag-panel";
@@ -696,7 +811,32 @@
     const bagBody = document.createElement("div");
     bagPanel.append(bagHead, bagBody);
 
-    bar.append(mainRow, warStrip, tools, bagPanel);
+    const outcomeScene = document.createElement("div");
+    outcomeScene.className = "oh-outcome-scene";
+    outcomeScene.hidden = true;
+    outcomeScene.setAttribute("aria-hidden", "true");
+    const sceneGlow = document.createElement("div");
+    sceneGlow.className = "oh-scene-glow";
+    const mainSlot = document.createElement("div");
+    mainSlot.className = "oh-scene-slot is-main";
+    const outcomeMain = document.createElement("img");
+    outcomeMain.className = "oh-scene-sprite oh-scene-main";
+    outcomeMain.alt = "";
+    mainSlot.append(outcomeMain);
+    const outcomeStatus = document.createElement("span");
+    outcomeStatus.className = "oh-scene-status";
+    const enemySlot = document.createElement("div");
+    enemySlot.className = "oh-scene-slot is-enemy";
+    const outcomeEnemy = document.createElement("img");
+    outcomeEnemy.className = "oh-scene-sprite oh-scene-enemy";
+    outcomeEnemy.alt = "";
+    const sceneBall = document.createElement("span");
+    sceneBall.className = "oh-scene-ball";
+    const sceneRing = document.createElement("span");
+    sceneRing.className = "oh-scene-ring";
+    enemySlot.append(outcomeEnemy, sceneBall, sceneRing);
+    outcomeScene.append(sceneGlow, mainSlot, outcomeStatus, enemySlot);
+    bar.append(mainRow, warStrip, tools, bagPanel, outcomeScene);
     bar.addEventListener("pointerdown", (e) => startDrag(e, bar));
     bar.addEventListener("pointermove", onDragMove);
     bar.addEventListener("pointerup", endDrag);
@@ -722,12 +862,117 @@
       renderVisibility();
     });
 
+    const inspectDialog = document.createElement("dialog");
+    inspectDialog.className = "oh-inspect-dialog";
+    inspectDialog.setAttribute("closedby", "any");
+    inspectDialog.setAttribute("aria-labelledby", "oh-inspect-name");
+    inspectDialog.hidden = true;
+
+    const inspectCard = document.createElement("div");
+    inspectCard.className = "oh-inspect-card";
+
+    const inspectHead = document.createElement("div");
+    inspectHead.className = "oh-inspect-head";
+    const inspectMeta = document.createElement("div");
+    inspectMeta.className = "oh-inspect-meta";
+    const inspectOwned = document.createElement("span");
+    inspectOwned.className = "oh-owned";
+    inspectOwned.innerHTML = POKEBALL_SVG;
+    inspectOwned.hidden = true;
+    const inspectId = document.createElement("span");
+    inspectId.className = "oh-meta-muted";
+    inspectId.hidden = true;
+    const inspectGen = document.createElement("span");
+    inspectGen.className = "oh-meta-muted";
+    inspectGen.hidden = true;
+    const inspectShiny = document.createElement("span");
+    inspectShiny.className = "oh-shiny";
+    inspectShiny.textContent = "✦";
+    inspectShiny.hidden = true;
+    inspectMeta.append(inspectOwned, inspectId, inspectGen, inspectShiny);
+
+    const inspectClose = document.createElement("button");
+    inspectClose.type = "button";
+    inspectClose.className = "oh-inspect-close";
+    inspectClose.textContent = "×";
+    inspectClose.setAttribute("aria-label", "Close");
+    inspectClose.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSpriteInspect();
+    });
+    inspectHead.append(inspectMeta, inspectClose);
+
+    const inspectStage = document.createElement("div");
+    inspectStage.className = "oh-inspect-stage";
+    const inspectImg = document.createElement("img");
+    inspectImg.className = "oh-inspect-sprite";
+    inspectImg.alt = "";
+    inspectImg.draggable = false;
+    inspectStage.appendChild(inspectImg);
+
+    const inspectTitleRow = document.createElement("div");
+    inspectTitleRow.className = "oh-inspect-title-row";
+    const inspectName = document.createElement("h1");
+    inspectName.id = "oh-inspect-name";
+    inspectName.className = "oh-inspect-name";
+    const inspectLevel = document.createElement("span");
+    inspectLevel.className = "oh-inspect-level";
+    inspectTitleRow.append(inspectName, inspectLevel);
+
+    const inspectTypes = document.createElement("div");
+    inspectTypes.className = "oh-types oh-inspect-types";
+    inspectTypes.hidden = true;
+
+    const inspectHpRow = document.createElement("div");
+    inspectHpRow.className = "oh-hp-row oh-inspect-hp";
+    const inspectHpProgress = document.createElement("progress");
+    inspectHpProgress.className = "oh-progress";
+    inspectHpProgress.max = 100;
+    inspectHpProgress.value = 100;
+    const inspectHpText = document.createElement("span");
+    inspectHpText.className = "oh-inspect-hp-text";
+    inspectHpRow.append(inspectHpProgress, inspectHpText);
+
+    const inspectXpRow = document.createElement("div");
+    inspectXpRow.className = "oh-xp-row oh-inspect-xp";
+    inspectXpRow.hidden = true;
+    const inspectXpProgress = document.createElement("progress");
+    inspectXpProgress.className = "oh-progress oh-progress--xp";
+    inspectXpProgress.max = 100;
+    inspectXpProgress.value = 0;
+    const inspectXpText = document.createElement("span");
+    inspectXpText.className = "oh-inspect-xp-text";
+    inspectXpRow.append(inspectXpProgress, inspectXpText);
+
+    inspectCard.append(inspectHead, inspectStage, inspectTitleRow, inspectTypes, inspectHpRow, inspectXpRow);
+    inspectDialog.appendChild(inspectCard);
+
+    let inspectPressedOutside = false;
+    const isOutsideDialog = (evt) => {
+      if (!evt || typeof inspectDialog.getBoundingClientRect !== "function") return false;
+      const r = inspectDialog.getBoundingClientRect();
+      return evt.clientX < r.left || evt.clientX > r.right || evt.clientY < r.top || evt.clientY > r.bottom;
+    };
+    inspectDialog.addEventListener("pointerdown", (e) => {
+      inspectPressedOutside = isOutsideDialog(e);
+    });
+    inspectDialog.addEventListener("pointerup", (e) => {
+      if (inspectPressedOutside && isOutsideDialog(e)) {
+        closeSpriteInspect();
+      }
+      inspectPressedOutside = false;
+    });
+    inspectDialog.addEventListener("close", () => {
+      inspectSide = null;
+      inspectDialog.hidden = true;
+    });
+
     const liveRegion = document.createElement("div");
     liveRegion.className = "oh-sr-only";
     liveRegion.setAttribute("aria-live", "polite");
 
     stage.append(bar, collapsedPill);
-    shell.append(stage, liveRegion);
+    shell.append(stage, inspectDialog, liveRegion);
     shadow.appendChild(shell);
 
     els = {
@@ -736,6 +981,10 @@
       shell,
       stage,
       bar,
+      outcomeScene,
+      outcomeMain,
+      outcomeStatus,
+      outcomeEnemy,
       mainRow,
       grip,
       main,
@@ -747,6 +996,7 @@
       tools,
       hoverBagBtn,
       cycleBtn,
+      muteBtn,
       minBtn,
       bagPanel,
       bagTitle,
@@ -755,6 +1005,21 @@
       collapsedPill,
       collapsedLabel,
       collapsedDot,
+      inspectDialog,
+      inspectOwned,
+      inspectId,
+      inspectGen,
+      inspectShiny,
+      inspectClose,
+      inspectImg,
+      inspectName,
+      inspectLevel,
+      inspectTypes,
+      inspectHpProgress,
+      inspectHpText,
+      inspectXpRow,
+      inspectXpProgress,
+      inspectXpText,
       liveRegion,
     };
 
@@ -784,12 +1049,355 @@
 
   function triggerShake(spriteEl) {
     if (!spriteEl || (els && els.shell && els.shell.classList.contains("is-static"))) return;
+    if (
+      spriteEl.classList.contains("is-victory-hop") ||
+      spriteEl.classList.contains("is-victory-flourish") ||
+      spriteEl.classList.contains("is-catch-celebrate") ||
+      spriteEl.classList.contains("is-ko-drop") ||
+      spriteEl.classList.contains("is-catch-absorb") ||
+      spriteEl.classList.contains("is-defeat-slump") ||
+      spriteEl.classList.contains("is-enemy-taunt")
+    ) {
+      return;
+    }
     spriteEl.classList.remove("is-shaking");
     void spriteEl.offsetWidth;
     spriteEl.classList.add("is-shaking");
     const clear = () => spriteEl.classList.remove("is-shaking");
     spriteEl.addEventListener("animationend", clear, { once: true });
     window.setTimeout(clear, 420);
+  }
+
+  function renderInspectDialog(side) {
+    if (!els || !els.inspectDialog || !lastPayload) return false;
+    const data = side === "main" ? lastPayload.main : lastPayload.enemy;
+    if (!data) return false;
+    const txt = labels();
+    const spriteUrl = data.inspect_sprite_url || data.sprite_url || "";
+    els.inspectImg.src = spriteUrl;
+    els.inspectImg.alt = String(data.name || "");
+    els.inspectName.textContent = String(data.name || "");
+    els.inspectLevel.textContent = data.level != null ? "Lv." + data.level : "";
+    els.inspectLevel.hidden = data.level == null;
+    els.inspectOwned.hidden = !data.owned;
+    if (data.pokedex_id != null) {
+      els.inspectId.textContent = "#" + data.pokedex_id;
+      els.inspectId.hidden = false;
+    } else {
+      els.inspectId.hidden = true;
+    }
+    if (data.generation != null) {
+      els.inspectGen.textContent = "G" + data.generation;
+      els.inspectGen.hidden = false;
+    } else {
+      els.inspectGen.hidden = true;
+    }
+    els.inspectShiny.hidden = !data.shiny;
+    els.inspectClose.setAttribute("aria-label", txt.closeLabel);
+
+    renderTypes(els.inspectTypes, data.types, true);
+
+    const hp = Math.max(0, Number(data.hp) || 0);
+    const maxHp = Math.max(1, Number(data.max_hp) || 1);
+    els.inspectHpProgress.max = maxHp;
+    els.inspectHpProgress.value = Math.min(hp, maxHp);
+    els.inspectHpProgress.dataset.level = hpLevel(hp, maxHp);
+    els.inspectHpText.textContent = `HP ${hp}/${maxHp}`;
+
+    if (side === "main" && data.xp_next != null) {
+      const xpNext = Math.max(1, Number(data.xp_next) || 1);
+      const xpCur = Math.max(0, Number(data.xp) || 0);
+      els.inspectXpRow.hidden = false;
+      els.inspectXpProgress.max = xpNext;
+      els.inspectXpProgress.value = Math.min(xpCur, xpNext);
+      els.inspectXpText.textContent = `XP ${xpCur}/${xpNext}`;
+    } else {
+      els.inspectXpRow.hidden = true;
+    }
+    return true;
+  }
+
+  function openSpriteInspect(side) {
+    if (!enabled || !lastPayload || collapsed) return false;
+    const normalized = side === "main" ? "main" : "enemy";
+    const ui = ensureHost();
+    if (!ui || !ui.inspectDialog) return false;
+    if (!renderInspectDialog(normalized)) return false;
+
+    bagOpen = false;
+    renderBagVisibility();
+    inspectSide = normalized;
+    ui.inspectDialog.hidden = false;
+    ui.inspectDialog.setAttribute("data-open", "true");
+    if (typeof ui.inspectDialog.showModal === "function") {
+      try {
+        if (!ui.inspectDialog.open) {
+          ui.inspectDialog.showModal();
+        }
+      } catch (_) {
+        ui.inspectDialog.setAttribute("open", "");
+      }
+    } else {
+      ui.inspectDialog.setAttribute("open", "");
+    }
+    return true;
+  }
+
+  function closeSpriteInspect() {
+    inspectSide = null;
+    if (!els || !els.inspectDialog) return;
+    els.inspectDialog.setAttribute("data-open", "false");
+    if (els.inspectDialog.open && typeof els.inspectDialog.close === "function") {
+      try {
+        els.inspectDialog.close();
+      } catch (_) {}
+    }
+    els.inspectDialog.hidden = true;
+  }
+
+  function clearOutcomeClasses() {
+    if (!els) return;
+    els.bar.classList.remove("is-outcome-scene", "is-outcome-scene-active");
+    els.bar.style.removeProperty("width");
+    els.bar.style.removeProperty("height");
+    els.outcomeScene.hidden = true;
+    els.outcomeScene.className = "oh-outcome-scene";
+    els.bar.classList.remove("is-outcome-victory", "is-outcome-catch", "is-outcome-defeat");
+    els.main.spriteWrap.classList.remove("is-aura-victory", "is-aura-catch", "is-aura-defeat");
+    els.enemy.spriteWrap.classList.remove("is-aura-ko", "is-aura-catch", "is-aura-defeat");
+    els.main.sprite.classList.remove(
+      "is-victory-hop",
+      "is-victory-flourish",
+      "is-catch-celebrate",
+      "is-defeat-slump"
+    );
+    els.enemy.sprite.classList.remove(
+      "is-ko-drop",
+      "is-catch-absorb",
+      "is-enemy-taunt",
+      "is-enemy-enter"
+    );
+  }
+
+  function spawnFxSparks(layer, kind) {
+    if (!layer || !els || els.shell.classList.contains("is-static")) return;
+    const sparks =
+      kind === "catch"
+        ? [
+            { x: "-20px", y: "-18px", delay: "0ms", glyph: "★" },
+            { x: "20px", y: "-20px", delay: "60ms", glyph: "✦" },
+            { x: "-13px", y: "-28px", delay: "120ms", glyph: "✧" },
+            { x: "15px", y: "-26px", delay: "170ms", glyph: "★" },
+            { x: "0px", y: "-30px", delay: "220ms", glyph: "✦" },
+          ]
+        : kind === "victory"
+          ? [
+              { x: "-20px", y: "-19px", delay: "0ms", glyph: "★" },
+              { x: "20px", y: "-21px", delay: "70ms", glyph: "✦" },
+              { x: "-10px", y: "-28px", delay: "130ms", glyph: "✧" },
+              { x: "12px", y: "-27px", delay: "180ms", glyph: "★" },
+            ]
+          : [
+              { x: "-17px", y: "-18px", delay: "0ms", glyph: "✦" },
+              { x: "17px", y: "-21px", delay: "80ms", glyph: "✦" },
+              { x: "0px", y: "-26px", delay: "150ms", glyph: "✧" },
+            ];
+
+    for (const cfg of sparks) {
+      const spark = document.createElement("span");
+      spark.classList.add("oh-fx-spark");
+      if (kind === "catch") spark.classList.add("is-catch");
+      spark.textContent = cfg.glyph;
+      spark.style.setProperty("--fx-x", cfg.x);
+      spark.style.setProperty("--fx-y", cfg.y);
+      spark.style.setProperty("--fx-delay", cfg.delay);
+      layer.appendChild(spark);
+
+      let removed = false;
+      const cleanup = () => {
+        if (removed) return;
+        removed = true;
+        spark.remove();
+      };
+      spark.addEventListener("animationend", cleanup, { once: true });
+      window.setTimeout(cleanup, 1150);
+    }
+  }
+
+  function spawnOutcomeChip(layer, text, variant) {
+    if (!layer || !text) return;
+    const chip = document.createElement("span");
+    chip.classList.add("oh-outcome-chip", "is-" + variant);
+
+    const iconSvg =
+      variant === "catch"
+        ? POKEBALL_SVG
+        : variant === "victory"
+          ? VICTORY_CROWN_SVG
+          : variant === "ko"
+            ? DEFEAT_SWORD_SVG
+            : FAINT_SWIRL_SVG;
+    const iconWrap = document.createElement("span");
+    iconWrap.classList.add("oh-outcome-icon");
+    if (variant === "catch") iconWrap.classList.add("is-wobble");
+    iconWrap.innerHTML = iconSvg;
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = String(text);
+    chip.append(iconWrap, labelSpan);
+    layer.appendChild(chip);
+
+    let removed = false;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      chip.remove();
+    };
+    chip.addEventListener("animationend", cleanup, { once: true });
+    window.setTimeout(cleanup, 1600);
+  }
+
+  function playOutcome(outcome, opts) {
+    if (!enabled || !outcome || !outcome.kind) return;
+    const seq = Number(outcome.seq) || 0;
+    if (seq > 0 && seq === lastOutcomeSeq) return;
+    if (seq > 0) lastOutcomeSeq = seq;
+
+    const ui = ensureHost();
+    if (!ui || ui.shell.classList.contains("is-hidden") || collapsed) return;
+
+    const kind = String(outcome.kind).toLowerCase();
+    if (kind !== "victory" && kind !== "catch" && kind !== "ko" && kind !== "defeat") {
+      return;
+    }
+
+    if (outcomeTimer && typeof window.clearTimeout === "function") {
+      window.clearTimeout(outcomeTimer);
+      outcomeTimer = 0;
+    }
+
+    clearOutcomeClasses();
+    void ui.bar.offsetWidth;
+
+    const isStatic = ui.shell.classList.contains("is-static");
+    const txt = labels();
+    const enemyHp =
+      opts && opts.enemyHp != null
+        ? Number(opts.enemyHp)
+        : Number((lastPayload && lastPayload.enemy && lastPayload.enemy.hp) || 0);
+    const hasMain = !ui.main.root.hidden;
+
+    if (kind !== "ko") {
+      if (opts && opts.barSize && opts.barSize.width > 0 && opts.barSize.height > 0) {
+        ui.bar.style.setProperty("width", opts.barSize.width + "px");
+        ui.bar.style.setProperty("height", opts.barSize.height + "px");
+      }
+      const previous = (opts && opts.previousPayload) || lastPayload || {};
+      const current = lastPayload || {};
+      const main = previous.main || current.main || {};
+      const enemy = previous.enemy || current.enemy || {};
+      ui.outcomeMain.hidden = !hasMain || !main.sprite_url;
+      ui.outcomeEnemy.hidden = !enemy.sprite_url;
+      ui.outcomeMain.src = main.sprite_url || "";
+      ui.outcomeEnemy.src = enemy.sprite_url || "";
+      ui.outcomeMain.style.setProperty("--scene-flip", main.flip ? "-1" : "1");
+      ui.outcomeEnemy.style.setProperty("--scene-flip", enemy.flip ? "-1" : "1");
+      ui.outcomeStatus.textContent = kind === "catch" ? txt.caughtLabel : kind === "victory" ? txt.victoryLabel : txt.defeatedLabel;
+      ui.outcomeScene.classList.add("is-" + kind);
+      ui.outcomeScene.hidden = false;
+      ui.bar.classList.add("is-outcome-scene", "is-outcome-scene-active");
+      bagOpen = false;
+      renderBagVisibility();
+      if (!isStatic && kind !== "defeat") {
+        const sparkSlot = kind === "catch" ? ui.outcomeEnemy.parentNode : ui.outcomeMain.parentNode;
+        window.setTimeout(() => {
+          if (!els || els.outcomeScene.hidden || els.outcomeScene.classList.contains("is-leaving")) return;
+          if (!els.outcomeScene.classList.contains("is-" + kind)) return;
+          spawnFxSparks(sparkSlot, kind);
+        }, kind === "catch" ? 2300 : 1000);
+      }
+    }
+
+    if (kind === "ko") {
+      ui.bar.classList.add("is-outcome-victory");
+      if (hasMain) {
+        ui.main.spriteWrap.classList.add("is-aura-victory");
+      }
+      ui.enemy.spriteWrap.classList.add("is-aura-ko");
+      if (!isStatic) {
+        if (hasMain) {
+          ui.main.sprite.classList.add("is-victory-hop");
+          spawnFxSparks(ui.main.deltaLayer, "ko");
+        }
+        ui.enemy.sprite.classList.add("is-ko-drop");
+      }
+      spawnOutcomeChip(ui.enemy.deltaLayer, txt.koLabel, "ko");
+      if (ui.liveRegion) ui.liveRegion.textContent = txt.koLabel;
+    } else if (kind === "victory") {
+      ui.bar.classList.add("is-outcome-victory");
+      if (hasMain) {
+        ui.main.spriteWrap.classList.add("is-aura-victory");
+      }
+      if (!isStatic) {
+        if (hasMain) {
+          ui.main.sprite.classList.add("is-victory-flourish");
+          spawnFxSparks(ui.main.deltaLayer, "victory");
+        }
+        ui.enemy.sprite.classList.add(enemyHp > 0 ? "is-enemy-enter" : "is-ko-drop");
+      }
+      spawnOutcomeChip(hasMain ? ui.main.deltaLayer : ui.enemy.deltaLayer, txt.victoryLabel, "victory");
+      if (ui.liveRegion) ui.liveRegion.textContent = txt.victoryLabel;
+    } else if (kind === "catch") {
+      ui.bar.classList.add("is-outcome-catch");
+      if (hasMain) {
+        ui.main.spriteWrap.classList.add("is-aura-catch");
+      }
+      ui.enemy.spriteWrap.classList.add("is-aura-catch");
+      if (!isStatic) {
+        if (hasMain) {
+          ui.main.sprite.classList.add("is-catch-celebrate");
+          spawnFxSparks(ui.main.deltaLayer, "catch");
+        }
+        ui.enemy.sprite.classList.add(enemyHp > 0 ? "is-enemy-enter" : "is-catch-absorb");
+      }
+      spawnOutcomeChip(hasMain ? ui.main.deltaLayer : ui.enemy.deltaLayer, txt.caughtLabel, "catch");
+      if (ui.liveRegion) ui.liveRegion.textContent = txt.caughtLabel;
+    } else if (kind === "defeat") {
+      ui.bar.classList.add("is-outcome-defeat");
+      if (hasMain) {
+        ui.main.spriteWrap.classList.add("is-aura-defeat");
+      }
+      if (!isStatic) {
+        if (hasMain) {
+          ui.main.sprite.classList.add("is-defeat-slump");
+        }
+        if (enemyHp > 0) {
+          ui.enemy.sprite.classList.add("is-enemy-taunt");
+        }
+      }
+      spawnOutcomeChip(hasMain ? ui.main.deltaLayer : ui.enemy.deltaLayer, txt.defeatedLabel, "defeat");
+      if (ui.liveRegion) ui.liveRegion.textContent = txt.defeatedLabel;
+    }
+
+    if (kind === "ko") {
+      outcomeTimer = window.setTimeout(() => {
+        outcomeTimer = 0;
+        clearOutcomeClasses();
+      }, 1500);
+    } else {
+      // Phase 1: the scene plays; phase 2: it fades out while the HUD fades back in.
+      outcomeTimer = window.setTimeout(() => {
+        if (!els) return;
+        els.outcomeScene.classList.add("is-leaving");
+        els.bar.classList.remove("is-outcome-scene-active");
+        outcomeTimer = window.setTimeout(() => {
+          outcomeTimer = 0;
+          clearOutcomeClasses();
+        }, 420);
+      }, isStatic
+        ? kind === "catch" ? 2700 : kind === "defeat" ? 2500 : 2200
+        : kind === "catch" ? 3100 : kind === "defeat" ? 2900 : 2500);
+    }
   }
 
   function renderBadges(container, status, boosts, night, mode) {
@@ -1037,11 +1645,19 @@
     const autoMode = Number((payload && payload.automatic_battle) || 0);
     const override = payload && payload.auto_battle_override;
 
-    if (enemyFainted && autoMode === 0) {
+    const isActionState = enemyFainted && autoMode === 0;
+    const enteringActions = isActionState && !centerWasActions;
+    centerWasActions = isActionState;
+
+    if (isActionState) {
       const catchBtn = document.createElement("button");
       catchBtn.type = "button";
       catchBtn.className = "oh-action-btn oh-action-btn--catch";
-      catchBtn.append(document.createTextNode(txt.catchLabel));
+      if (enteringActions) catchBtn.classList.add("is-entering");
+      const catchIcon = document.createElement("span");
+      catchIcon.className = "oh-action-icon";
+      catchIcon.innerHTML = POKEBALL_SVG;
+      catchBtn.append(catchIcon, document.createTextNode(txt.catchLabel));
       if (shortcuts.catch) {
         const kbd = document.createElement("span");
         kbd.className = "oh-kbd";
@@ -1056,7 +1672,11 @@
       const defeatBtn = document.createElement("button");
       defeatBtn.type = "button";
       defeatBtn.className = "oh-action-btn oh-action-btn--defeat";
-      defeatBtn.append(document.createTextNode(txt.defeatLabel));
+      if (enteringActions) defeatBtn.classList.add("is-entering");
+      const defeatIcon = document.createElement("span");
+      defeatIcon.className = "oh-action-icon";
+      defeatIcon.innerHTML = DEFEAT_SWORD_SVG;
+      defeatBtn.append(defeatIcon, document.createTextNode(txt.defeatLabel));
       if (shortcuts.defeat) {
         const kbd = document.createElement("span");
         kbd.className = "oh-kbd";
@@ -1213,6 +1833,7 @@
   }
 
   function update(payload) {
+    const previousPayload = lastPayload;
     lastPayload = payload || null;
     if (!enabled) {
       clear();
@@ -1233,6 +1854,10 @@
     const ui = ensureHost();
     if (!ui) return;
 
+    const barSize = previousPayload && ui.bar.offsetWidth > 0 && ui.bar.offsetHeight > 0
+      ? { width: ui.bar.offsetWidth, height: ui.bar.offsetHeight }
+      : null;
+
     applyCustomAppearance(payload);
     const night = isNightMode(payload);
     const styleCfg = (payload && payload.style) || {};
@@ -1241,6 +1866,13 @@
 
     const flags = payload.flags || {};
     const showMain = Boolean(payload.show_main && payload.main);
+    const nextMainHp = showMain && payload.main ? Math.max(0, Number(payload.main.hp) || 0) : null;
+    const nextEnemyHp = payload.enemy ? Math.max(0, Number(payload.enemy.hp) || 0) : null;
+    const mainJustFainted =
+      prevBattle.mainHp !== null && prevBattle.mainHp > 0 && nextMainHp !== null && nextMainHp <= 0;
+    const enemyJustFainted =
+      prevBattle.enemyHp !== null && prevBattle.enemyHp > 0 && nextEnemyHp !== null && nextEnemyHp <= 0;
+    prevBattle = { mainHp: nextMainHp, enemyHp: nextEnemyHp };
 
     updateFighter(ui.main, showMain ? payload.main : null, flags, night, mode);
     updateFighter(ui.enemy, payload.enemy || null, flags, night, mode);
@@ -1260,6 +1892,8 @@
     const txt = labels();
     const shortcuts = payload.shortcuts || {};
     ui.grip.title = txt.dragHint;
+    ui.main.spriteWrap.title = txt.inspectHint;
+    ui.enemy.spriteWrap.title = txt.inspectHint;
     ui.inlineBagBtn.title = txt.itemsTitle;
     ui.inlineBagBtn.setAttribute("aria-label", txt.itemsTitle);
     ui.hoverBagBtn.title = txt.itemsTitle;
@@ -1272,10 +1906,29 @@
       : txt.cycleTeam;
     ui.cycleBtn.setAttribute("aria-label", ui.cycleBtn.title);
 
+    const notifEnabled = payload.ankimon_notifications_enabled !== false;
+    ui.muteBtn.innerHTML = notifEnabled ? BELL_SVG : BELL_OFF_SVG;
+    ui.muteBtn.classList.toggle("is-muted", !notifEnabled);
+    ui.muteBtn.title = notifEnabled ? txt.muteNotifications : txt.unmuteNotifications;
+    ui.muteBtn.setAttribute("aria-label", ui.muteBtn.title);
+    ui.muteBtn.setAttribute("aria-pressed", String(!notifEnabled));
+
     ui.minBtn.title = txt.hideHud + " (8)";
     ui.minBtn.setAttribute("aria-label", ui.minBtn.title);
 
+    if (inspectSide) {
+      renderInspectDialog(inspectSide);
+    }
+
     renderVisibility();
+
+    if (payload.outcome && payload.outcome.kind) {
+      playOutcome(payload.outcome, { mainHp: nextMainHp, enemyHp: nextEnemyHp, previousPayload, barSize });
+    } else if (mainJustFainted) {
+      playOutcome({ kind: "defeat" }, { mainHp: nextMainHp, enemyHp: nextEnemyHp, previousPayload, barSize });
+    } else if (enemyJustFainted) {
+      playOutcome({ kind: "ko" }, { mainHp: nextMainHp, enemyHp: nextEnemyHp });
+    }
   }
 
   function showDelta(detail) {
@@ -1308,8 +1961,21 @@
   }
 
   function clear() {
+    cancelLongPress();
+    closeSpriteInspect();
     lastPayload = null;
     bagOpen = false;
+    prevBattle = { mainHp: null, enemyHp: null };
+    lastOutcomeSeq = 0;
+    centerWasActions = false;
+    if (outcomeTimer && typeof window.clearTimeout === "function") {
+      window.clearTimeout(outcomeTimer);
+      outcomeTimer = 0;
+    }
+    if (themeObserver) {
+      try { themeObserver.disconnect(); } catch (_err) {}
+      themeObserver = null;
+    }
     if (els && els.host) {
       els.host.remove();
     }
@@ -1338,6 +2004,10 @@
 
   document.addEventListener("keydown", (event) => {
     if (!enabled) return;
+    if (event.key === "Escape" && inspectSide) {
+      closeSpriteInspect();
+      return;
+    }
     if (event.key === "Escape" && bagOpen) {
       bagOpen = false;
       renderBagVisibility();
@@ -1384,6 +2054,9 @@
   window.OnigimonHUD = {
     update,
     showDelta,
+    playOutcome,
+    inspectFighter: openSpriteInspect,
+    closeInspect: closeSpriteInspect,
     clear,
     setEnabled,
     isEnabled: () => enabled,

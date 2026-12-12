@@ -10,6 +10,7 @@ import copy
 import json
 import os
 import time
+from collections import OrderedDict
 
 from aqt import mw
 from aqt.theme import theme_manager
@@ -76,25 +77,73 @@ def addon_uri(rel_from_root):
     return f"/_addons/{addon_package()}/{encoded}"
 
 
+_TEXT_ASSET_CACHE = {}
+_ICON_SVG_CACHE = {}
+_FILE_DATA_URI_CACHE = OrderedDict()
+_FILE_DATA_URI_CACHE_MAX = 512
+_FILE_DATA_URI_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_FILE_DATA_URI_CACHE_BYTES = 0
+
+
+def _read_text_cached(path, label):
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        cached = _TEXT_ASSET_CACHE.get(key)
+        if cached is not None:
+            return cached
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+        if len(_TEXT_ASSET_CACHE) >= 128:
+            _TEXT_ASSET_CACHE.pop(next(iter(_TEXT_ASSET_CACHE)))
+        _TEXT_ASSET_CACHE[key] = text
+        return text
+    except Exception as exc:  # noqa: BLE001 - surfaced in the dialog body
+        print(f"[Onigiri] settings_web: could not read {label}: {exc}")
+        return ""
+
+
+_FILE_DATA_URI_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB cap for inline data URIs
+
+
+def _file_data_uri_cached(path, mime, max_bytes=None):
+    global _FILE_DATA_URI_CACHE_BYTES
+    try:
+        st = os.stat(path)
+        if max_bytes is not None and st.st_size > max_bytes:
+            return ""
+        key = (path, st.st_mtime_ns, st.st_size, mime)
+        cached = _FILE_DATA_URI_CACHE.get(key)
+        if cached is not None:
+            _FILE_DATA_URI_CACHE.move_to_end(key)
+            return cached
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        uri = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+        uri_size = len(uri)
+        if uri_size <= _FILE_DATA_URI_CACHE_MAX_BYTES:
+            while (
+                len(_FILE_DATA_URI_CACHE) >= _FILE_DATA_URI_CACHE_MAX
+                or _FILE_DATA_URI_CACHE_BYTES + uri_size > _FILE_DATA_URI_CACHE_MAX_BYTES
+            ):
+                _, evicted = _FILE_DATA_URI_CACHE.popitem(last=False)
+                _FILE_DATA_URI_CACHE_BYTES -= len(evicted)
+            _FILE_DATA_URI_CACHE[key] = uri
+            _FILE_DATA_URI_CACHE_BYTES += uri_size
+        return uri
+    except OSError:
+        return ""
+
+
 def read_web_asset(name):
     path = os.path.join(ADDON_ROOT, "web", name)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return handle.read()
-    except Exception as exc:  # noqa: BLE001 - surfaced in the dialog body
-        print(f"[Onigiri] settings_web: could not read web/{name}: {exc}")
-        return ""
+    return _read_text_cached(path, f"web/{name}")
 
 
 def read_things_asset(name):
     """Read a Kome production asset for its isolated Settings preview."""
     path = os.path.join(ADDON_ROOT, "things_theme", "web", name)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return handle.read()
-    except Exception as exc:  # noqa: BLE001 - the preview has a safe fallback
-        print(f"[Onigiri] settings_web: could not read Kome {name}: {exc}")
-        return ""
+    return _read_text_cached(path, f"Kome {name}")
 
 
 def _icon_path(filename):
@@ -117,25 +166,29 @@ def icon_svg(filename):
     if not path:
         return ""
     try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        cached = _ICON_SVG_CACHE.get(key)
+        if cached is not None:
+            return cached
         with open(path, "r", encoding="utf-8") as handle:
             svg = handle.read()
     except Exception:
         return ""
     if "currentColor" not in svg:
         svg = svg.replace("<svg", '<svg fill="currentColor"', 1)
-    return svg.strip()
+    result = svg.strip()
+    if len(_ICON_SVG_CACHE) >= 256:
+        _ICON_SVG_CACHE.pop(next(iter(_ICON_SVG_CACHE)))
+    _ICON_SVG_CACHE[key] = result
+    return result
 
 
 def icon_data_uri(filename):
     path = _icon_path(filename)
     if not path:
         return ""
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read()
-    except Exception:
-        return ""
-    return "data:image/svg+xml;base64," + base64.b64encode(raw).decode("ascii")
+    return _file_data_uri_cached(path, "image/svg+xml")
 
 
 def font_face_css():
@@ -345,6 +398,8 @@ def _strings():
     out["theme_export_name_title"] = tr("settings_web_theme_export_name_title", "Name this theme")
     # Games pages (the former standalone Gamification Settings window).
     out["games"] = tr("games", "Games")
+    out["oneko_preview_unavailable"] = tr("oneko_preview_unavailable")
+    out["oneko_audio_muted"] = tr("oneko_audio_muted")
     out["level_prefix"] = tr("level_prefix", "Level")
     out["onigimon_level"] = tr("onigimon_level", "Level")
     out["onigimon_refresh_button"] = tr("onigimon_refresh_button", "Refresh")
@@ -535,6 +590,19 @@ def profile_preview_context():
     }
 
 
+def overview_preview_context():
+    """Use the production progress renderer with a coherent synthetic deck."""
+    from ..rendering.overview_stats import DeckOverviewStats, render_deck_overview_stats
+
+    stats = DeckOverviewStats(
+        total=31, mature=0, young=0, unseen=31, buried=0, suspended=0, new_per_day=31
+    )
+    return {
+        "counts": [31, 0, 0],
+        "deckProgressHtml": render_deck_overview_stats(None, stats=stats),
+    }
+
+
 def pomodoro_state_context():
     """Snapshot the same state rendered by the floating Pomodoro island.
 
@@ -595,7 +663,7 @@ def restaurant_chip_colors_context():
         from ..gamification import nook_level
         from ..core import config as _config
 
-        conf = _config.get_config()
+        conf = _config.get_config_readonly()
         result = {}
         for mode, is_dark in (("light", False), ("dark", True)):
             values = nook_level.get_chip_style_values(conf, is_dark=is_dark)
@@ -620,10 +688,12 @@ def chip_defaults_context():
         from ..gamification import nook_level
         from ..core import config as _config
 
-        conf = copy.deepcopy(_config.get_config())
-        restaurant = conf.setdefault("restaurant_level", {})
+        base_conf = _config.get_config_readonly()
+        restaurant = dict(base_conf.get("restaurant_level") or {})
         for key in keys:
             restaurant[key] = ""
+        conf = dict(base_conf)
+        conf["restaurant_level"] = restaurant
         result = {}
         for mode, dark in (("light", False), ("dark", True)):
             values = nook_level.get_chip_style_values(conf, is_dark=dark)
@@ -679,6 +749,12 @@ def games_live_context():
         "companionPreview": games_state.active_companion_preview(),
         "hexagon": games_state.hexagon_context(),
         "bento": games_state.bento_games(addon_uri),
+        "fieldValues": {
+            "g_nook_name": games_state.read("nook_name", ""),
+            "g_onigimon_companion": games_state.read("onigimon_companion", ""),
+            "g_onigimon_nickname": games_state.read("onigimon_nickname", ""),
+            "g_hexagon_island_name": games_state.read("hexagon_island_name", ""),
+        },
     }
 
 
@@ -733,6 +809,7 @@ ORGANIZE_ONIGIRI_CATALOGUE = [
     ("onigimon", (2, 1), (1, 1), (4, 2), None),
     ("ankimon_team", (2, 1), (1, 1), (4, 4), None),
     ("hexagon_land", (2, 2), (1, 1), (4, 4), None),
+    ("oneko", (1, 1), (1, 1), (4, 4), None),
     ("deck_stats", (2, 1), (1, 1), (2, 2), None),
     ("prep_station", (2, 2), (2, 1), (2, 4), 2),
     ("hashi_notes", (2, 2), (1, 1), (4, 4), None),
@@ -753,8 +830,9 @@ def _organize_onigiri_name(wid):
         "onigimon": "Onigimon",
         "ankimon_team": tr("ankimon_team_widget_name", "Pokémon Team"),
         "hexagon_land": "Hexagon Land",
+        "oneko": tr("oneko_title", "Oneko"),
         "deck_stats": "Deck Stats",
-        "prep_station": tr("widget_study_plans", "Study Plans"),
+        "prep_station": tr("prep_station_title", "Prep Station"),
         "hashi_notes": tr("hashi_notes_title", "Hashi Notes"),
         "ready_to_go": "Ready to go",
     }
@@ -940,27 +1018,31 @@ def icon_assets_context():
         for name in names:
             if not name.lower().endswith(".svg"):
                 continue
-            try:
-                with open(os.path.join(directory, name), "rb") as handle:
-                    raw = handle.read()
-            except OSError:
-                continue
-            out.setdefault(name, "data:image/svg+xml;base64," + base64.b64encode(raw).decode("ascii"))
+            uri = _file_data_uri_cached(os.path.join(directory, name), "image/svg+xml")
+            if uri:
+                out.setdefault(name, uri)
     return out
 
 
-def pickable_icons_context():
+def pickable_icons_context(icon_assets=None):
     """What the icon popover offers to pick, as opposed to icon_assets_context's
     "everything a stored value might resolve to" (which also has to cover
     unavailable_for_users, in case an old value still points at one).
 
-    Offer the public bundled catalog plus every icon the user has uploaded."""
+    When `icon_assets` is supplied, entries already present in `icon_assets`
+    omit the duplicated base64 `url` so the initial payload does not serialize
+    every SVG twice; settings.js resolves `item.url || CTX.iconAssets[item.name]`.
+    """
     out = []
     avail_dir = os.path.join(ADDON_ROOT, "system_files", "system_icons", "available_for_users")
     for name in pickable_system_icons(avail_dir):
+        key = f"system:{name}"
+        if icon_assets is not None and key in icon_assets:
+            out.append({"name": key, "system": True})
+            continue
         uri = icon_data_uri(name)
         if uri:
-            out.append({"name": f"system:{name}", "url": uri, "system": True})
+            out.append({"name": key, "url": uri, "system": True})
     user_dir = os.path.join(ADDON_ROOT, "user_files", "icons")
     try:
         names = sorted(os.listdir(user_dir))
@@ -969,15 +1051,17 @@ def pickable_icons_context():
     for name in names:
         if not name.lower().endswith((".svg", ".png")):
             continue
-        try:
-            with open(os.path.join(user_dir, name), "rb") as handle:
-                raw = handle.read()
-        except OSError:
+        if icon_assets is not None and name in icon_assets:
+            out.insert(0, {"name": name, "system": False})
             continue
         mime = "image/png" if name.lower().endswith(".png") else "image/svg+xml"
-        out.insert(0, {  # newest-ish first, ahead of the bundled set
-            "name": name, "url": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}", "system": False,
-        })
+        uri = _file_data_uri_cached(
+            os.path.join(user_dir, name), mime, max_bytes=_FILE_DATA_URI_MAX_BYTES
+        )
+        if uri:
+            out.insert(0, {  # newest-ish first, ahead of the bundled set
+                "name": name, "url": uri, "system": False,
+            })
     return out
 
 
@@ -988,7 +1072,20 @@ def theme_gallery_context():
     }
 
 
-def things_preview_context():
+def things_preview_stub():
+    """Lightweight placeholder shipped at initial Settings open.
+
+    The full Kome preview payload (6 CSS files, 2 JS files, heatmap/chart
+    revlog queries, deck tree) is fetched lazily over `osw:things_preview:`
+    only when the user actually mounts a Kome preview section.
+    """
+    return {
+        "loaded": False,
+        "palettes": copy.deepcopy(config.get_config_readonly().get("colors", {})),
+    }
+
+
+def things_preview_context(localization_script=None):
     """Production Kome assets plus current read-only dashboard data.
 
     The WebUI mounts these inside an iframe, which lets the preview use the
@@ -1010,8 +1107,13 @@ def things_preview_context():
         )
     )
     out = {
+        "loaded": True,
         "css": css,
-        "localizationScript": web_localization_script(),
+        "localizationScript": (
+            localization_script
+            if localization_script is not None
+            else web_localization_script()
+        ),
         "decklistJs": read_things_asset("decklist.js"),
         "sidebarJs": read_things_asset("sidebar.js"),
         "decks": [],
@@ -1030,11 +1132,16 @@ def things_preview_context():
         weeks = max(8, min(260, int(cfg.get("heatmap_weeks", 53) or 53)))
         heatmap = things_theme.build_heatmap_html(weeks)
         chart = things_theme.build_review_chart_html(weeks * 7)
+        shared_tree = None
+        try:
+            shared_tree = mw.col.sched.deck_due_tree() if mw and mw.col else None
+        except Exception:
+            shared_tree = None
         out.update({
             # Twelve rows reproduce the real viewport faithfully while keeping
             # the charts close enough to reach by scrolling the miniature.
-            "decks": things_theme._full_deck_tree_payload()[:12],
-            "standing": things_theme._build_standing_payload(),
+            "decks": things_theme._full_deck_tree_payload(tree=shared_tree)[:12],
+            "standing": things_theme._build_standing_payload(tree=shared_tree),
             "tasks": things_theme._tasks_get()[:5],
             "analyticsHtml": (
                 '<section class="ba-practice"><div class="ba-analytics">'
@@ -1049,7 +1156,7 @@ def things_preview_context():
     return out
 
 
-def build_context(store, pages, initial_page=None):
+def build_context(store, pages, initial_page=None, localization_script=None):
     dark = is_dark()
     nav = []
     for group in schema.nav_groups():
@@ -1151,14 +1258,18 @@ def build_context(store, pages, initial_page=None):
                     # (settings.js renderMarkers).
                     "markers": section.get("markers", []),
                     # Games launcher tiles (settings.js renderGamesGallery):
-                    # [{id, page, toggle, title, desc, image, accent, wide}].
+                    # [{id, page, toggle, title, desc, image, accent}].
                     "cards": section.get("cards", []),
-                    "fields": [_serialize_field(store, field) for field in section.get("fields", [])],
+                    "fields": [
+                        _serialize_field(store, field, defer_game_reads=True)
+                        for field in section.get("fields", [])
+                    ],
                 }
                 for section in page.get("sections", [])
             ],
         })
 
+    icon_assets = icon_assets_context()
     return {
         "dark": dark,
         "accent": accent_color(),
@@ -1174,15 +1285,17 @@ def build_context(store, pages, initial_page=None):
         "profileAssets": profile_assets_context(),
         "profileLevel": profile_level_context(),
         "pomodoroState": pomodoro_state_context(),
+        "overviewPreview": overview_preview_context(),
         "chipColors": restaurant_chip_colors_context(),
         "chipDefaults": chip_defaults_context(),
         "games": games_context(pages),
         "galleries": gallery_context(pages),
+        "fontGallery": schema._font_options(),
         "themeGallery": theme_gallery_context(),
-        "thingsPreview": things_preview_context(),
+        "thingsPreview": things_preview_stub(),
         "organizeCatalogue": organize_context(),
-        "iconAssets": icon_assets_context(),
-        "iconPicker": pickable_icons_context(),
+        "iconAssets": icon_assets,
+        "iconPicker": pickable_icons_context(icon_assets=icon_assets),
         # The production heatmap renderer formats month/day labels with
         # Onigiri's selected language rather than Chromium's UI locale.  Its
         # settings preview runs that same renderer, so give it the same input.
@@ -1192,16 +1305,100 @@ def build_context(store, pages, initial_page=None):
     }
 
 
-def _serialize_field(store, field):
+def build_localization_context(store, pages):
+    """Minimal payload returned when the user switches language inside Settings.
+
+    Avoids re-reading/re-encoding 180+ SVG icons, gallery folders, user themes,
+    profile assets, and Kome preview data that do not change on language switch.
+    """
+    nav = []
+    for group in schema.nav_groups():
+        items = [
+            {
+                "id": page["id"],
+                "title": page["title"],
+                "icon": icon_svg(page.get("icon")),
+                "ui_themes": page.get("ui_themes"),
+            }
+            for page in pages
+            if page.get("group") == group["id"]
+        ]
+        if items:
+            nav.append({"id": group["id"], "title": group["title"], "items": items})
+
+    serialized_pages = []
+    for page in pages:
+        serialized_pages.append({
+            "id": page["id"],
+            "title": page["title"],
+            "group": page.get("group", ""),
+            "ui_themes": page.get("ui_themes"),
+            "description": page.get("description", ""),
+            "tabbed": bool(page.get("tabbed")),
+            "tab_note": page.get("tab_note", ""),
+            "sections": [
+                {
+                    "id": section["id"],
+                    "title": section.get("title", ""),
+                    "description": section.get("description", ""),
+                    "kind": section.get("kind", "list"),
+                    "tab_icon": icon_svg(section.get("tab_icon")),
+                    "preview": section.get("preview", ""),
+                    "show_when": section.get("show_when"),
+                    "advanced": bool(section.get("advanced", False)),
+                    "simple_only": bool(section.get("simple_only", False)),
+                    "simple_hidden": bool(section.get("simple_hidden", False)),
+                    "toggle_id": section.get("toggle_id", ""),
+                    "hero": section.get("hero"),
+                    "reset_defaults": section.get("reset_defaults", {}),
+                    "mode_field": section.get("mode_field", ""),
+                    "mode_fields": section.get("mode_fields", {}),
+                    "hide_deck_when": section.get("hide_deck_when", {}),
+                    "sync_toggle_id": section.get("sync_toggle_id", ""),
+                    "sync_hidden_fields": section.get("sync_hidden_fields", []),
+                    "presets": section.get("presets", []),
+                    "groups": section.get("groups", []),
+                    "folders": section.get("folders", []),
+                    "markers": section.get("markers", []),
+                    "cards": section.get("cards", []),
+                    "fields": [
+                        _serialize_field(store, field, defer_game_reads=True)
+                        for field in section.get("fields", [])
+                    ],
+                }
+                for section in page.get("sections", [])
+            ],
+        })
+
+    return {
+        "strings": _strings(),
+        "nav": nav,
+        "pages": serialized_pages,
+        "organizeCatalogue": organize_context(),
+        "thingsPreview": things_preview_stub(),
+        "overviewPreview": overview_preview_context(),
+        "heatmapLocale": current_language(),
+        "localization": {"locale": current_language(), "literals": literal_strings()},
+    }
+
+
+def _serialize_field(store, field, defer_game_reads=False):
+    bind = field.get("bind")
+    if defer_game_reads and isinstance(bind, dict) and bind.get("kind") == "game":
+        # Avoid eagerly importing onigimon / hexagon_land on Settings startup;
+        # games_live_context() hydrates these when a Games page is opened.
+        value = field.get("default", "")
+    else:
+        value = store.read(field["id"])
     out = {
         "id": field["id"],
         "type": field.get("type", "toggle"),
         "label": field.get("label", ""),
         "desc": field.get("desc", ""),
-        "value": store.read(field["id"]),
+        "value": value,
         # Page-wide reset controls must distinguish persisted settings from
         # display-only notes; binding descriptors themselves stay Python-side.
-        "bound": bool(field.get("bind")),
+        "bound": bool(bind),
     }
     if field["id"] in ("g_mochi_messages", "g_fd_messages"):
         keys = (tuple(f"mochi_default_{index}" for index in range(1, 8))
@@ -1238,7 +1435,7 @@ def _serialize_field(store, field):
         # control instead of joining the generic type-based deck group.
         "deck_placement", "deck_icon_tile",
         # Games pages
-        "hero_image", "accent", "tone", "scale", "virtual", "alpha_of", "context_key",
+        "hero_image", "accent", "tone", "scale", "virtual", "alpha_of", "context_key", "oneko_assets",
         "single_field", "always_split", "static_fallback", "chip_role", "danger", "button_icon",
         "square", "neutral", "hold_to_confirm",
         # Global Simple/Advanced mode hides only fields explicitly marked as
@@ -1309,6 +1506,13 @@ def real_widget_css():
     heatmap_css = read_web_asset("heatmap.css")
     if heatmap_css:
         blocks.append(heatmap_css.strip())
+    # Share the actual deck-progress layout with Overview Style's preview.
+    overview_actions_css = read_web_asset("overview_actions.css")
+    if overview_actions_css:
+        blocks.append(overview_actions_css.strip())
+    overview_stats_css = read_web_asset("overview_stats.css")
+    if overview_stats_css:
+        blocks.append(overview_stats_css.strip())
     # Notifications: both the global and Mochi previews draw the *real* toast
     # (.onigiri-notification-card / .onigiri-mini-notification), so they need
     # the live stylesheet. Its `.onigiri-notification-stack` is fixed, which is
@@ -1323,15 +1527,16 @@ def render(store, pages, initial_page=None):
     template = read_web_asset("settings.html")
     if not template:
         return "<html><body>" + tr("settings_assets_missing") + "</body></html>"
-    css = read_web_asset("settings.css") + "\n" + read_web_asset("reviewer_buttons_shared.css")
-    js = read_web_asset("settings.js")
+    css = read_web_asset("settings.css") + "\n" + read_web_asset("reviewer_buttons_shared.css") + "\n" + read_web_asset("overview_micro.css")
+    js = read_web_asset("reviewer_dock.js") + "\n" + read_web_asset("settings.js")
     heatmap_js = read_web_asset("Particles.js") + "\n" + read_web_asset("heatmap.js")
     notifications_js = read_web_asset("notifications.js")
-    context = build_context(store, pages, initial_page=initial_page)
+    loc_script = web_localization_script()
+    context = build_context(store, pages, initial_page=initial_page, localization_script=loc_script)
     boot_background = palette(is_dark()).get("outer", "#ffffff")
     return (
         template
-        .replace("</head>", web_localization_script() + "</head>")
+        .replace("</head>", loc_script + "</head>")
         .replace("/*__ONIGIRI_FONT_FACE__*/", font_face_css())
         .replace("/*__ONIGIRI_REAL_WIDGET_CSS__*/", real_widget_css())
         .replace("/*__ONIGIRI_SETTINGS_CSS__*/", css)

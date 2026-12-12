@@ -59,10 +59,26 @@
             this.svg.append(face);
             root.append(this.svg);
             this.tick = this.tick.bind(this);
-            this.listen(window, 'pointermove', event => this.aim(event), { passive: true });
+            this._aimRaf = 0;
+            this._pendingPointer = null;
+            this._cachedRects = null;
+            const invalidateRects = () => { this._cachedRects = null; };
+            this.listen(window, 'pointermove', event => {
+                if (this.destroyed || !this.frame) return;
+                this._pendingPointer = { clientX: event.clientX, clientY: event.clientY };
+                if (!this._aimRaf) {
+                    this._aimRaf = requestAnimationFrame(() => {
+                        this._aimRaf = 0;
+                        const pt = this._pendingPointer;
+                        this._pendingPointer = null;
+                        if (pt) this.aim(pt);
+                    });
+                }
+            }, { passive: true });
+            this.listen(window, 'resize', invalidateRects, { passive: true });
             this.listen(document.documentElement, 'pointerleave', () => this.rest());
-            this.listen(window, 'blur', () => this.rest());
-            if (this.frame) this.listen(this.frame, 'scroll', () => this.rest(), { passive: true });
+            this.listen(window, 'blur', () => { invalidateRects(); this.rest(); });
+            if (this.frame) this.listen(this.frame, 'scroll', () => { invalidateRects(); this.rest(); }, { passive: true });
             this.reactions.forEach(link => {
                 ['pointerenter', 'pointerleave', 'focus', 'blur'].forEach(type => {
                     this.listen(link, type, () => this.react());
@@ -102,14 +118,23 @@
         }
 
         aim(event) {
-            if (!this.frame) return;
-            const frame = this.frame.getBoundingClientRect();
-            if (event.clientX < frame.left || event.clientX > frame.right ||
-                event.clientY < frame.top || event.clientY > frame.bottom) {
-                this.rest();
+            if (this.destroyed || !this.frame) return;
+            if (!this.root.isConnected) {
+                this.destroy();
                 return;
             }
-            const box = this.root.getBoundingClientRect();
+            if (!this._cachedRects) {
+                this._cachedRects = {
+                    frame: this.frame.getBoundingClientRect(),
+                    box: this.root.getBoundingClientRect(),
+                };
+            }
+            const { frame, box } = this._cachedRects;
+            if (event.clientX < frame.left || event.clientX > frame.right ||
+                event.clientY < frame.top || event.clientY > frame.bottom) {
+                if (this.turn.tx !== 0 || this.turn.ty !== 0) this.rest();
+                return;
+            }
             const dx = event.clientX - (box.left + box.width * FACE.x / 128);
             const dy = event.clientY - (box.top + box.height * FACE.y / 128);
             const distance = Math.hypot(dx, dy) || 1;
@@ -143,8 +168,18 @@
 
         scheduleBlink() {
             clearTimeout(this.blinkTimer);
+            this.blinkTimer = 0;
             if (this.destroyed || document.hidden || this.motion.matches) return;
+            if (!this.root.isConnected) {
+                this.destroy();
+                return;
+            }
             this.blinkTimer = window.setTimeout(() => {
+                this.blinkTimer = 0;
+                if (this.destroyed || !this.root.isConnected) {
+                    this.destroy();
+                    return;
+                }
                 if (!this.root.classList.contains('is-loving')) {
                     this.blinkStart = performance.now();
                     this.wake();
@@ -227,9 +262,18 @@
         }
 
         destroy() {
+            if (this.destroyed) return;
             this.destroyed = true;
             cancelAnimationFrame(this.raf);
+            this.raf = 0;
+            if (this._aimRaf) {
+                cancelAnimationFrame(this._aimRaf);
+                this._aimRaf = 0;
+            }
+            this._pendingPointer = null;
+            this._cachedRects = null;
             clearTimeout(this.blinkTimer);
+            this.blinkTimer = 0;
             this.listeners.forEach(remove => remove());
             this.listeners = [];
             this.svg.remove();

@@ -269,16 +269,32 @@ def _action_items(q: str, state: str) -> List[Dict[str, Any]]:
     return [it for _, it in out[:MAX_ACTIONS]]
 
 
-def _deck_items(q: str) -> List[Dict[str, Any]]:
+_CMDK_META_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "decks": None, "counts": None, "tags": None}
+_CMDK_META_TTL = 5.0
+
+
+def _cached_deck_and_tag_meta():
+    import time as _t
+
+    col = getattr(mw, "col", None)
+    if col is None:
+        return [], {}, []
+    now = _t.monotonic()
+    col_key = (id(col), int(getattr(col, "mod", 0) or 0))
+    if (
+        _CMDK_META_CACHE["key"] == col_key
+        and _CMDK_META_CACHE["decks"] is not None
+        and (now - _CMDK_META_CACHE["ts"]) < _CMDK_META_TTL
+    ):
+        return _CMDK_META_CACHE["decks"], _CMDK_META_CACHE["counts"], _CMDK_META_CACHE["tags"]
+
     try:
-        items = mw.col.decks.all_names_and_ids()
+        items = col.decks.all_names_and_ids()
     except Exception:
-        return []
-    scored: List[Tuple[int, Dict[str, Any]]] = []
-    # Precompute due tree so we can show due/new counts per top-level deck.
+        items = []
     counts_by_id: Dict[int, Tuple[int, int, int]] = {}
     try:
-        tree = mw.col.sched.deck_due_tree()
+        tree = col.sched.deck_due_tree()
         stack = [tree]
         while stack:
             node = stack.pop()
@@ -293,6 +309,24 @@ def _deck_items(q: str) -> List[Dict[str, Any]]:
                     )
     except Exception:
         pass
+    try:
+        all_tags = col.tags.all() or []
+    except Exception:
+        all_tags = []
+
+    _CMDK_META_CACHE["key"] = col_key
+    _CMDK_META_CACHE["ts"] = now
+    _CMDK_META_CACHE["decks"] = items
+    _CMDK_META_CACHE["counts"] = counts_by_id
+    _CMDK_META_CACHE["tags"] = all_tags
+    return items, counts_by_id, all_tags
+
+
+def _deck_items(q: str) -> List[Dict[str, Any]]:
+    items, counts_by_id, _ = _cached_deck_and_tag_meta()
+    if not items:
+        return []
+    scored: List[Tuple[int, Dict[str, Any]]] = []
 
     for d in items:
         name = getattr(d, "name", "") or ""
@@ -337,9 +371,8 @@ def _deck_items(q: str) -> List[Dict[str, Any]]:
 def _tag_items(q: str) -> List[Dict[str, Any]]:
     if not q:
         return []
-    try:
-        all_tags = mw.col.tags.all() or []
-    except Exception:
+    _, _, all_tags = _cached_deck_and_tag_meta()
+    if not all_tags:
         return []
     scored: List[Tuple[int, Dict[str, Any]]] = []
     for t in all_tags:
@@ -371,16 +404,17 @@ def _strip_field(s: str) -> str:
 
 
 def _card_items(q: str) -> List[Dict[str, Any]]:
-    if not q or len(q.strip()) < 2:
+    qs = (q or "").strip()
+    if not qs:
         return []
-    # If the query already looks like an Anki search expression (contains
-    # `:` or quotes or boolean ops), pass it through verbatim. Otherwise
-    # wrap each token so we match anywhere in any field.
-    qs = q.strip()
     looks_like_query = (
         ":" in qs or '"' in qs
         or re.search(r"\b(AND|OR|NOT|is|deck|tag|prop)\b", qs)
     )
+    # Require >= 3 characters for unindexed leading-wildcard scans so 2-char
+    # prefixes don't stall large collections on every keystroke.
+    if not looks_like_query and len(qs) < 3:
+        return []
     if looks_like_query:
         search = qs
     else:
