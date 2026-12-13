@@ -26,7 +26,7 @@ For a long time, I heard that Anki was an incredible tool for learning and remem
 
 While preparing for medical school entrance exams, I began building the Anki experience I wished I had. I worked on Onigiri in the little free time I could find, experimented with designs, gathered feedback from Reddit, and went through months of trial and error. I was nervous about sharing something so personal, but I eventually released it.
 
-What started as a small side project has since reached more than 140,000 people around the world. Knowing that Onigiri has helped other students feel more motivated to study is what keeps me building it.
+What started as a small side project has since reached more than 280,000 people around the world. Knowing that Onigiri has helped other students feel more motivated to study is what keeps me building it.
 
 ### Philosophy
 
