@@ -3371,6 +3371,10 @@ def _embed_enabled(key: str) -> bool:
     """Inline windows (Add / Browse / Stats / Settings) live to the right
     of the sidebar rail, so they only make sense while the sidebar is on;
     each also has its own Settings toggle."""
+    from ..integrations.kioku import uses_kioku_webviews
+
+    if uses_kioku_webviews() and mw.width() <= 720:
+        return False
     cfg = _config()
     if not cfg.get("sidebar_nav", True):
         return False

@@ -21,7 +21,7 @@ from aqt.qt import (
 from aqt.utils import openLink
 from aqt.webview import AnkiWebView
 
-from ..integrations import mac_titlebar
+from ..integrations import kioku, mac_titlebar
 from ..core.translations import tr
 from . import gallery, render, schema, side_effects, theme_store
 from .store import Store
@@ -77,8 +77,11 @@ _dialog = None
 
 class SettingsWebDialog(QDialog):
     def __init__(self, parent=None, addon_path=None, initial_page=None):
-        # Keep Settings above Anki while autosave redraws the main window.
-        super().__init__(parent or mw, Qt.WindowType.Tool)
+        # Kioku fits and supplies Back navigation for regular dialogs.
+        kioku_webview = kioku.uses_kioku_webviews()
+        window_type = Qt.WindowType.Dialog if kioku_webview else Qt.WindowType.Tool
+        super().__init__(parent or mw, window_type)
+        self._kioku_webview = kioku_webview
         self.addon_path = addon_path or render.ADDON_ROOT
         self.store = Store()
         self.store.register(
@@ -106,20 +109,22 @@ class SettingsWebDialog(QDialog):
         self._apply_proportional_size()
 
         # Prevent Qt 6 on macOS from inserting safe-area margins/padding at the top of the dialog
-        try:
-            self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        except Exception:
-            pass
+        if not self._kioku_webview:
+            try:
+                self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
+            except Exception:
+                pass
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
 
         self.web = AnkiWebView(self)
-        try:
-            self.web.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        except Exception:
-            pass
+        if not self._kioku_webview:
+            try:
+                self.web.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
+            except Exception:
+                pass
 
         for _page, _section, field in schema.iter_fields(self.pages):
             self.store.register(field["id"], field.get("bind"), field.get("default"))
@@ -159,13 +164,21 @@ class SettingsWebDialog(QDialog):
         self._load_watchdog = QTimer(self)
         self._load_watchdog.setSingleShot(True)
         self._load_watchdog.timeout.connect(self._show_load_error)
-        self._load_watchdog.start(5000)
+        self._load_watchdog.start(12000 if self._kioku_webview else 5000)
+        if self._kioku_webview:
+            # The platform WebView needs a visible host to acquire its geometry.
+            # The page's boot guard keeps the controls hidden until they are ready.
+            self.show()
         self.web.stdHtml(page_html)
 
     # ─── window ────────────────────────────────────────────────────────────────
 
     def _apply_proportional_size(self):
         screen = (self.screen() if hasattr(self, "screen") else None) or (mw.app.primaryScreen() if mw and mw.app else None)
+        if self._kioku_webview:
+            if screen is not None:
+                self.resize(screen.availableGeometry().size())
+            return
         if screen is None:
             self.setMinimumSize(1080, 480)
             self.resize(self.minimumWidth(), 510)

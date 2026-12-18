@@ -1,0 +1,136 @@
+/* Kioku's stock deck table uses fit-content. Onigiri's flex rows need a
+   definite width so the deck name receives its share of the row. */
+.modern-main-menu #deck-list-container > .deck-table {
+    display: table;
+    width: 100%;
+    padding: 0;
+    overflow: visible;
+}
+
+.modern-main-menu #deck-list-container > .deck-table .decktd {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.modern-main-menu .onigiri-kioku-external-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+    gap: 4px;
+}
+
+@media (max-width: 720px) {
+    /* The deck list and dashboard share one column on phone-sized WebViews. */
+    .container.modern-main-menu:not(.onigiri-shima) {
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start !important;
+        overflow: hidden auto !important;
+    }
+
+    .container.modern-main-menu:not(.onigiri-shima) > .sidebar-left:not(.sidebar-collapsed) {
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: none !important;
+        height: auto !important;
+        min-height: 0;
+        flex: 0 0 auto;
+        margin: 10px !important;
+        padding-inline: 12px !important;
+        border-radius: 18px;
+    }
+
+    .container.modern-main-menu:not(.onigiri-shima) > .main-content {
+        width: 100%;
+        flex: 0 0 auto;
+        box-sizing: border-box;
+        padding: 8px 10px 20px;
+        overflow: visible;
+    }
+
+    .modern-main-menu:not(.onigiri-shima) #deck-list-container {
+        max-height: 50vh;
+        overflow-y: auto !important;
+    }
+
+    .modern-main-menu .deck-table tr.deck {
+        min-height: 44px;
+        padding-inline: 0;
+    }
+
+    .modern-main-menu .deck-table .opts {
+        display: flex;
+        flex: 0 0 44px;
+        justify-content: flex-end;
+    }
+
+    .modern-main-menu .deck-table .opts a {
+        display: grid;
+        width: 44px;
+        height: 44px;
+        place-items: center;
+        opacity: .8;
+        -webkit-mask-size: 16px;
+        mask-size: 16px;
+    }
+
+    .modern-main-menu .sidebar-toolbar.sidebar-actions-inline {
+        grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+        gap: 3px;
+        margin-bottom: 6px;
+    }
+
+    .modern-main-menu .onigiri-ready-action,
+    .modern-main-menu .sidebar-toolbar.sidebar-actions-inline .action-btn { min-height: 44px; }
+
+    .modern-main-menu .profile-bar { margin-bottom: 8px; }
+
+    #onigiri-sidebar-edge-pill,
+    .sidebar-edge-toggle-zone { display: none !important; }
+
+    /* Kome keeps its actions before the decks and its sidebar widgets below. */
+    html body.ba-with-side {
+        display: flex;
+        flex-direction: column;
+        padding-inline: 0;
+    }
+
+    .ba-with-side > .ba-side { display: contents; }
+
+    .ba-with-side > .ba-home {
+        order: -1;
+        align-items: stretch;
+        min-height: 0;
+        padding-inline: 12px;
+    }
+
+    .ba-with-side .ba-side > * { margin-inline: 12px; }
+
+    .ba-with-side .ba-side > .ba-side-actions-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        order: -2;
+        margin-top: 12px;
+    }
+
+    .ba-with-side :is(.ba-side-actions-grid, .ba-side-foot) .ba-side-item { min-height: 44px; }
+    .ba-with-side .ba-side-foot { flex-direction: row; order: -2; }
+    .ba-with-side .ba-side-key { display: none; }
+
+    .modern-main-menu :is(.deck-header-btn, .sidebar-toolbar .action-btn) {
+        min-width: 40px;
+        min-height: 40px;
+    }
+
+    #onigiri-welcome-overlay {
+        padding: 16px;
+        overflow: auto;
+        text-align: center;
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+        background: rgba(24, 38, 38, .93) !important;
+    }
+
+    #onigiri-welcome-overlay img {
+        max-width: 100%;
+    }
+}

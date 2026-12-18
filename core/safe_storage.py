@@ -357,13 +357,30 @@ def schedule_write_json(path, data, delay_ms=_DEFAULT_WRITE_DELAY_MS):
     lost. Callers that must see the file on disk immediately (or that are about
     to hand the file to another process) should call atomic_write_json().
     """
-    key = _pending_key(path)
-    # Round-tripping through json.dumps/loads or shallow-copying is far cheaper
+    # Round-tripping through json.dumps/loads is far cheaper
     # than copy.deepcopy on large nested dicts while guaranteeing isolation.
     try:
         snapshot = json.loads(json.dumps(data, ensure_ascii=False))
     except Exception:
         snapshot = copy.deepcopy(data)
+
+    return _queue_write_json(path, snapshot, delay_ms)
+
+
+def schedule_write_json_factory(path, factory, delay_ms=_DEFAULT_WRITE_DELAY_MS):
+    """Coalesce a live state serializer, evaluating it only when read/flushed.
+
+    Unlike schedule_write_json(), this intentionally follows later mutations
+    of the captured state. Callers must bind the state and path to the same
+    profile. Immediate saves still supersede the queued serializer.
+    """
+    if not callable(factory):
+        raise TypeError("A deferred JSON save requires a serializer")
+    return _queue_write_json(path, factory, delay_ms)
+
+
+def _queue_write_json(path, snapshot, delay_ms):
+    key = _pending_key(path)
 
     with _STATE_LOCK:
         _PENDING_WRITES[key] = (path, snapshot)
@@ -392,7 +409,8 @@ def pending_payload(path):
     """The queued-but-unwritten payload for ``path``, or None."""
     with _STATE_LOCK:
         entry = _PENDING_WRITES.get(_pending_key(path))
-        return entry[1] if entry is not None else None
+        data = entry[1] if entry is not None else None
+    return data() if callable(data) else data
 
 
 def flush_pending(path=None):
@@ -406,6 +424,13 @@ def flush_pending(path=None):
         if entry is None:
             continue
         target, data = entry
+        if callable(data):
+            try:
+                data = data()
+            except Exception as exc:
+                print(f"Onigiri storage: could not serialize {target}: {exc}")
+                success = False
+                continue
         if not atomic_write_json(target, data):
             success = False
     return success

@@ -12,3 +12,14 @@ user_files/
 meta.json
 system_files/.DS_Store
 README.md
+
+__MACOSX/
+
+**/__pycache__/
+
+*.py[cod]
+
+._*
+
+*.ankiaddon
+Archive.zip

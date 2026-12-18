@@ -184,6 +184,8 @@
   .popup-drag-rail { display: none; }
   .popup-host .popup-drag-rail { display: flex; flex: 0 0 16px; align-items: center; justify-content: center; cursor: grab; -webkit-user-select: none; user-select: none; touch-action: none; }
   .popup-host .popup-drag-rail:active { cursor: grabbing; }
+  .kioku-host :is(.popup-drag-rail, .resize-handle) { display: none; }
+  .kioku-host .note-heading { cursor: auto; }
   .popup-drag-rail::before { content: ""; width: 34px; height: 4px; border-radius: 2px; background: var(--paper-fg3); opacity: .35; }
   .note-popup-actions { display: none; align-items: center; gap: 1px; }
   .popup-host .note-popup-actions { display: flex; }
@@ -240,6 +242,7 @@ const HASHI_NOTE = /*__HASHI_DATA__*/null;
   const hostMode = ctx.hostMode || "gallery-editor";
   document.body.classList.toggle("gallery-host", hostMode === "gallery-editor");
   document.body.classList.toggle("popup-host", hostMode === "popup");
+  document.body.classList.toggle("kioku-host", !!ctx.kiokuHost);
   $("backbtn").style.display = hostMode === "gallery-editor" ? "inline-flex" : "none"; $("collectionBtn").style.display = hostMode === "popup" ? "inline-flex" : "none"; $("closeBtn").style.display = hostMode === "popup" ? "inline-flex" : "none";
   $("backbtn").addEventListener("click", () => { flush(); pycmd("hashi:back"); }); $("collectionBtn").addEventListener("click", () => { flush(); pycmd("hashi:open_gallery"); }); $("closeBtn").addEventListener("click", () => { flush(); pycmd("hashi:close"); }); $("paperCollectionBtn").addEventListener("click", () => { flush(); pycmd("hashi:open_gallery"); }); $("paperCloseBtn").addEventListener("click", () => { flush(); pycmd("hashi:close"); });
   // Zoom is disabled. The note lives in a fixed-size frameless window with no
@@ -256,7 +259,7 @@ const HASHI_NOTE = /*__HASHI_DATA__*/null;
   // position, so it keeps tracking even when the pointer leaves the webview
   // (which is where DOM mouse/pointer events stop being delivered).
   function beginWindowDrag(event) {
-    if (hostMode !== "popup" || event.button !== 0 || event.target.closest("button,input,[contenteditable],.popover")) return;
+    if (ctx.kiokuHost || hostMode !== "popup" || event.button !== 0 || event.target.closest("button,input,[contenteditable],.popover")) return;
     event.preventDefault();
     pycmd("hashi:window_drag_start");
   }

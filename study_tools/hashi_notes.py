@@ -37,6 +37,7 @@ from aqt.qt import (
 from aqt.webview import AnkiWebView
 
 from ..core import config
+from ..integrations import kioku
 from ..core import safe_storage
 from ..rendering.theme_palette import utility_chrome_palette
 from ..core.translations import tr
@@ -905,10 +906,11 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         self.note = note
         self._skip_close_refocus = False
         self.dark = _is_dark_mode()
+        self._kioku_webview = kioku.uses_kioku_webviews()
 
         self.setWindowTitle(tr("hashi_notes_title", "Hashi Notes"))
         self.setWindowFlags(
-            Qt.WindowType.Tool
+            (Qt.WindowType.Dialog if self._kioku_webview else Qt.WindowType.Tool)
             | Qt.WindowType.FramelessWindowHint
             # macOS animates in a native drop shadow for frameless windows,
             # recomputed from the (irregular, rounded/translucent) content -
@@ -917,9 +919,11 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
             # the native shadow isn't needed.
             | Qt.WindowType.NoDropShadowWindowHint
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if not self._kioku_webview:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(510, 660)
-        self.setMinimumSize(390, 500)
+        if not self._kioku_webview:
+            self.setMinimumSize(390, 500)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -927,7 +931,8 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
 
         self.web = AnkiWebView(self)
         try:
-            self.web.page().setBackgroundColor(QColor(Qt.GlobalColor.transparent))
+            background = _palette(self.dark)["bg"] if self._kioku_webview else Qt.GlobalColor.transparent
+            self.web.page().setBackgroundColor(QColor(background))
         except Exception:
             pass
         outer.addWidget(self.web, 1)
@@ -940,8 +945,9 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
 
         web_ctx = _build_context_json(self.dark)
         web_ctx["hostMode"] = "popup"
-        self.web.stdHtml(_render_html("hashi_notes.html", self.note, self.dark, web_ctx))
+        web_ctx["kiokuHost"] = self._kioku_webview
         self.web.set_bridge_command(self._on_bridge, self)
+        self.web.stdHtml(_render_html("hashi_notes.html", self.note, self.dark, web_ctx))
         self.finished.connect(self._begin_cleanup)
 
     def moveEvent(self, event):
@@ -951,7 +957,7 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         # size together and can deliver its move event first, so re-anchoring on
         # any move at all would hide the very change resizeEvent must reject.
         super().moveEvent(event)
-        if self._restoring_geom or self._last_geom is None:
+        if getattr(self, "_kioku_webview", False) or self._restoring_geom or self._last_geom is None:
             return
         if self.size() == self._last_geom.size():
             self._last_geom = self.geometry()
@@ -969,7 +975,7 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         handles change height only), so that pair is a reliable signal: restore
         the previous geometry and the top edge simply never budges."""
         super().resizeEvent(event)
-        if self._restoring_geom:
+        if getattr(self, "_kioku_webview", False) or self._restoring_geom:
             return
         previous = self._last_geom
         if previous is not None and self.y() != previous.y():
@@ -1012,14 +1018,18 @@ class HashiNotePopup(QDialog, _HashiNoteEditorMixin):
         windowOpacity 0, which keeps the page visible to WebEngine while
         invisible to the user; hashi_notes.html calls pycmd("hashi:ready")
         once its first frame is painted, and _reveal() flips the opacity."""
-        _position_centered(self, anchor)
-        self.setWindowOpacity(0.0)
+        if self._kioku_webview:
+            self._revealed = True
+        else:
+            _position_centered(self, anchor)
+            self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
         self.activateWindow()
         # Safety net: a JS error (or an old cached page) must never leave the
         # window permanently invisible.
-        QTimer.singleShot(900, self._reveal)
+        if not self._kioku_webview:
+            QTimer.singleShot(900, self._reveal)
 
     def _finish_cleanup(self, *_args):
         if self._cleaned_up:

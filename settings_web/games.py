@@ -1198,6 +1198,8 @@ def _oneko_page():
                         "g_oneko_enabled", "Oneko", tr("oneko_desc"),
                         ("oneko", "enabled"), logo, ACCENTS["oneko"],
                     ),
+                    toggle("show_in_reviewer", "oneko_reviews", show_when=screen_only),
+                    toggle("show_in_overview", "oneko_overview", show_when=screen_only),
                     {
                         "id": "oneko_preview", "type": "oneko_preview", "label": tr("preview"),
                         "oneko_assets": {
@@ -1280,8 +1282,6 @@ def _oneko_page():
                     toggle("paused", "oneko_pause"),
                     toggle("hidden", "oneko_hide"),
                     toggle("show_in_deck_browser", "oneko_decks", show_when=screen_only),
-                    toggle("show_in_overview", "oneko_overview", show_when=screen_only),
-                    toggle("show_in_reviewer", "oneko_reviews", show_when=screen_only),
                     toggle("show_in_other_screens", "oneko_other_screens", show_when=screen_only),
                     toggle("followCursor", "oneko_follow"),
                     toggle("perchOnHover", "oneko_perch"),

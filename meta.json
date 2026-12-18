@@ -1,12 +1,1 @@
-{
-  "conflicts": [],
-  "homepage": "",
-  "name": "Onigiri (by Peace)",
-  "mod": 1791898120,
-  "branch_index": 0,
-  "disabled": false,
-  "update_enabled": true,
-  "human_version": "2.0.4-Tamago",
-  "max_point_version": 260904,
-  "min_point_version": 250705
-}
+{"conflicts": [], "homepage": "", "name": "Onigiri (by Peace)", "mod": 1797120784, "branch_index": 0, "disabled": false, "update_enabled": true, "human_version": "2.0.5-Tamago", "max_point_version": 260905, "min_point_version": 250705}

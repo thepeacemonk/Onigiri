@@ -15733,6 +15733,11 @@
             search.value = "";
             applySearch("");
           }
+          if (compactRail.matches) {
+            compactRailCollapsed = true;
+            applyRail(false);
+            document.getElementById("oswRailToggle").focus();
+          }
           showPage(item.id);
         });
         section.appendChild(button);
@@ -16384,18 +16389,23 @@
   // ── rail (pinned open / collapsed to icons) ────────────────────────────────
 
   let railCollapsed = !!CTX.railCollapsed;
+  const compactRail = window.matchMedia("(max-width: 600px)");
+  let compactRailCollapsed = true;
 
   function applyRail(persist) {
     const shell = document.getElementById("oswShell");
-    shell.classList.toggle("is-collapsed", railCollapsed);
+    const collapsed = compactRail.matches ? compactRailCollapsed : railCollapsed;
+    shell.classList.toggle("is-collapsed", collapsed);
     const toggle = document.getElementById("oswRailToggle");
-    toggle.setAttribute("aria-expanded", railCollapsed ? "false" : "true");
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggle.setAttribute("aria-controls", "oswNav");
+    toggle.setAttribute("aria-label", collapsed
+      ? str("expand_sidebar", "Expand navigation") : str("collapse_sidebar", "Collapse navigation"));
     const icons = CTX.chromeIcons || {};
-    const glyph = railCollapsed ? icons.railExpand : icons.railCollapse;
+    const glyph = collapsed ? icons.railExpand : icons.railCollapse;
     if (glyph) toggle.innerHTML = glyph;
     refreshEdgeFades();
-    // Rail width is window chrome, not a setting: it persists on its own.
-    if (persist) bridge("osw:rail:" + (railCollapsed ? "1" : "0"));
+    if (persist && !compactRail.matches) bridge("osw:rail:" + (collapsed ? "1" : "0"));
   }
 
   function setIcon(hostId, selector, svg) {
@@ -16411,6 +16421,7 @@
     document.querySelector("#oswBugs .osw-rail-action-label").textContent =
       str("report_bugs", "Report bugs");
     document.querySelector("#oswDone .osw-btn-label").textContent = str("done", "Done");
+    document.getElementById("oswDone").setAttribute("aria-label", str("done", "Done"));
     document.getElementById("oswSearch").placeholder = str("search", "Search");
     document.querySelectorAll("[data-complexity]").forEach(button => {
       button.textContent = button.dataset.complexity === "advanced"
@@ -16448,13 +16459,17 @@
     });
 
     document.getElementById("oswRailToggle").addEventListener("click", function () {
-      railCollapsed = !railCollapsed;
+      if (compactRail.matches) compactRailCollapsed = !compactRailCollapsed;
+      else railCollapsed = !railCollapsed;
       applyRail(true);
       // Expanding from the toggle is usually a prelude to searching or reading
       // labels, so don't steal focus; collapsing must drop focus out of the
       // now-hidden search field or typing would go nowhere visible.
-      if (railCollapsed) document.getElementById("oswSearch").blur();
+      if (compactRail.matches ? compactRailCollapsed : railCollapsed) {
+        document.getElementById("oswSearch").blur();
+      }
     });
+    compactRail.addEventListener("change", () => applyRail(false));
     document.getElementById("oswDonate").addEventListener("click", function () {
       bridge("osw:donate:");
     });

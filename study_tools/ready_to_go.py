@@ -208,7 +208,7 @@ def _buttons_html(class_name: str, circles: bool = False) -> str:
     return f'<div class="{class_name}">{"".join(buttons)}</div>'
 
 
-def render_sidebar_html() -> str:
+def render_sidebar_html(*, compact: bool = False) -> str:
     """Classic sidebar section, placed between actions and the deck list."""
     if not is_enabled():
         return ""
@@ -216,7 +216,7 @@ def render_sidebar_html() -> str:
     layout_mode = str(_setting("modern_menu_ready_layout_mode", "list"))
     if layout_mode == "hidden":
         return ""
-    layout_class = " is-collapsed" if layout_mode == "collapsed" else ""
+    layout_class = " is-collapsed" if compact or layout_mode == "collapsed" else ""
     heading = (
         f"<h3>{title}</h3>"
         if bool(_setting("modern_menu_ready_show_title", True))

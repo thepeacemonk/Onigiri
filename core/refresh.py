@@ -50,3 +50,9 @@ def _refresh_visible_surface() -> None:
             mw.toolbar.draw()
     except Exception:
         pass
+    # A mode change while Settings stays open does not emit state_did_change.
+    # Reconcile native visibility after redraw, not just the bar's height.
+    try:
+        patcher._update_toolbar_visibility(state, state)
+    except Exception:
+        pass

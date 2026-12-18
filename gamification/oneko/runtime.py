@@ -154,7 +154,10 @@ def _inject_content(content, context):
         return
     name = type(context).__name__
     if _dock and name in {"BottomBar", "ReviewerBottomBar"}:
-        content.body += f"<script>{_sync_script(preferences(), screen='reviewer', dock=_dock)}</script>"
+        prefs = preferences()
+        if (getattr(mw, "state", "") == "review" and _enabled(prefs, "reviewer")
+                and prefs["roam_mode"] == "screen" and not prefs["paused"] and not prefs["hidden"]):
+            content.body += f"<script>{_sync_script(prefs, screen='reviewer', dock=_dock)}</script>"
         return
     if name not in _CONTEXTS and name not in _OTHER_CONTEXTS:
         return

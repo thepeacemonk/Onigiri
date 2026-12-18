@@ -44,6 +44,7 @@ from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene
 
 from ..core import config
+from ..integrations import kioku
 from ..core import safe_storage
 from ..ui_kit.fonts import register_poppins_qt
 from ..rendering.theme_palette import utility_chrome_palette
@@ -1223,6 +1224,7 @@ class PomodoroWidget(QDialog):
         self.finished.connect(self._cleanup)
         self.dark = _is_dark_mode()
         self.timer = get_timer()
+        self._kioku_window = kioku.uses_kioku_webviews()
         self.pal = _palette(self.dark, self.timer.settings)
         self._drag_pos = None
         self._drag_snapshot = None
@@ -1235,7 +1237,7 @@ class PomodoroWidget(QDialog):
 
         self.setWindowTitle(tr("pomodoro_window_title"))
         self.setWindowFlags(
-            Qt.WindowType.Tool
+            (Qt.WindowType.Dialog if self._kioku_window else Qt.WindowType.Tool)
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.NoDropShadowWindowHint
         )
@@ -1330,7 +1332,7 @@ class PomodoroWidget(QDialog):
     def _refresh_static_backdrop(self):
         """One-off capture for when the island isn't being dragged (on open) -
         the big full-screen snapshot is discarded right after use."""
-        if self.timer.settings.get("shell_blur", 0) <= 0:
+        if self._kioku_window or self.timer.settings.get("shell_blur", 0) <= 0:
             self._apply_shell_appearance(None)
             return
         pixmap, origin = self._grab_screen_pixmap()
@@ -1344,7 +1346,8 @@ class PomodoroWidget(QDialog):
         self._drag_snapshot_origin = None
 
     def present(self, anchor):
-        _position_centered(self, anchor)
+        if not self._kioku_window:
+            _position_centered(self, anchor)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1386,7 +1389,7 @@ class PomodoroWidget(QDialog):
         return self.topbar.rect().contains(self.topbar.mapFrom(self, pos))
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._topbar_at(event):
+        if not self._kioku_window and event.button() == Qt.MouseButton.LeftButton and self._topbar_at(event):
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             if self.timer.settings.get("shell_blur", 0) > 0:
                 pixmap, origin = self._grab_screen_pixmap()

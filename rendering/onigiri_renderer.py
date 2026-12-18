@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from aqt import mw
 from . import patcher
-from ..integrations import fsrs_helper_integration
+from ..integrations import fsrs_helper_integration, kioku
 from aqt.deckbrowser import DeckBrowser, RenderDeckNodeContext
 from anki.decks import DeckId
 from ..core import config
@@ -2377,6 +2377,9 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
     # Ensure hooks from other add-ons are captured just-in-time
     patcher.take_control_of_deck_browser_hook()
     conf = config.get_config_readonly()
+    kioku_layout = kioku.uses_kioku_webviews()
+    if kioku_layout:
+        conf = {**conf, "sidebarActionsMode": "collapsed"}
     addon_package = mw.addonManager.addonFromModule(__name__)
     
     # --- Part 1: Build Onigiri Widgets Grid ---
@@ -4599,7 +4602,7 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
     """
     
     # --- Part 5: Populate the Main Template ---
-    is_collapsed = _col_conf_get("onigiri_sidebar_collapsed", False)
+    is_collapsed = not kioku_layout and _col_conf_get("onigiri_sidebar_collapsed", False)
     try:
         deck_cycle_state = int(_col_conf_get("onigiri_deck_cycle_state", -1))
     except (TypeError, ValueError):
@@ -4806,6 +4809,20 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
     
     # 1. Build the dynamic sidebar HTML from the layout config
     sidebar_buttons_html = _build_sidebar_html(conf)
+    if kioku_layout:
+        layout = conf.get("sidebarButtonLayout", config.DEFAULTS["sidebarButtonLayout"])
+        archived = set(layout.get("archived", ()))
+        entries = sidebar_api.get_sidebar_entries()
+        external_buttons = [
+            sidebar_api.render_sidebar_entry(key)
+            for key in layout.get("visible", ())
+            if key in entries and key not in archived
+        ]
+        if external_buttons:
+            sidebar_buttons_html += (
+                '<div class="onigiri-kioku-external-actions">'
+                + "".join(external_buttons) + "</div>"
+            )
     
     profile_pic_html_collapsed = _get_profile_pic_html(user_name, addon_package, "collapsed-profile-pic")
     
@@ -4911,7 +4928,7 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         .replace("{sidebar_table_class}", sidebar_table_class) \
         .replace("{profile_bar}", profile_bar_html) \
         .replace("{sidebar_buttons}", sidebar_buttons_html) \
-        .replace("{ready_to_go}", _ready_to_go().render_sidebar_html()) \
+        .replace("{ready_to_go}", _ready_to_go().render_sidebar_html(compact=kioku_layout)) \
         .replace("{profile_sidebar}", profile_sidebar_html) \
         .replace("{profile_pic_html_collapsed}", profile_pic_html_collapsed)
     

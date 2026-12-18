@@ -1719,14 +1719,20 @@ class HexagonLandManager:
     def save(self, state: HexagonLandState, immediate: bool = False) -> None:
         state.updated_at = datetime.now().isoformat()
         path = self.data_path()
-        payload = safe_storage.dataclass_payload(state)
         if immediate:
-            safe_storage.atomic_write_json(path, payload)
+            payload = safe_storage.dataclass_payload(state)
+            if not safe_storage.atomic_write_json(path, payload):
+                # Keep a failed immediate save retryable too (Windows file
+                # locks/antivirus can temporarily reject os.replace).
+                safe_storage.schedule_write_json(path, payload)
         else:
-            # Queued write: avoids synchronous fsync + .bak file copies on the
-            # reviewer's critical path. safe_storage flushes on screen change,
-            # sync, and profile close.
-            safe_storage.schedule_write_json(path, payload)
+            # A whole island can contain thousands of nested decorations.
+            # Defer asdict/JSON work too, not just the disk write. Capture this
+            # state, never self._state_cache, which may belong to another profile
+            # by the time the queued save is flushed.
+            safe_storage.schedule_write_json_factory(
+                path, lambda state=state: safe_storage.dataclass_payload(state)
+            )
         if state is not self._state_cache:
             self._state_cache = copy.deepcopy(state)
             self._tile_stats_cache = None

@@ -1,0 +1,96 @@
+@media (max-width: 540px) {
+    /* Keep both utility actions reachable alongside all scheduler choices. */
+    .onigiri-kioku-reviewer #outer {
+        --onigiri-bbar-primary-width: 100%;
+        padding-inline: 4px !important;
+        gap: 4px;
+    }
+
+    .onigiri-kioku-reviewer #outer::before {
+        content: none;
+    }
+
+    .onigiri-kioku-reviewer #outer > table > tbody > tr > td {
+        min-width: 0 !important;
+        padding-inline: 0 !important;
+    }
+
+    .onigiri-kioku-reviewer #outer > table > tbody > tr > td:not(#middle) {
+        flex: 0 0 44px !important;
+        justify-content: center !important;
+    }
+
+    .onigiri-kioku-reviewer #outer > table > tbody > tr > td:not(#middle) > button {
+        width: 100% !important;
+        margin-inline: 0 !important;
+    }
+
+    .onigiri-kioku-reviewer #outer button[onclick*="'edit'"] {
+        --onigiri-review-action-icon: url("../system_files/system_icons/unavailable_for_users/edit.svg");
+    }
+
+    .onigiri-kioku-reviewer #outer button[onclick*="'more'"] {
+        --onigiri-review-action-icon: url("../system_files/system_icons/unavailable_for_users/more.svg");
+    }
+
+    .onigiri-kioku-reviewer #outer button:is([onclick*="'edit'"], [onclick*="'more'"]) {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        min-width: 44px !important;
+        font-size: 0 !important;
+    }
+
+    .onigiri-kioku-reviewer #outer button:is([onclick*="'edit'"], [onclick*="'more'"])::before {
+        content: "";
+        width: 20px;
+        height: 20px;
+        flex: 0 0 20px;
+        background: currentColor;
+        -webkit-mask: var(--onigiri-review-action-icon) center / contain no-repeat;
+        mask: var(--onigiri-review-action-icon) center / contain no-repeat;
+    }
+
+    .onigiri-kioku-reviewer #outer .onigiri-more-chevron { display: none; }
+
+    .onigiri-kioku-reviewer #outer #middle {
+        flex: 1 1 0% !important;
+        min-width: 0;
+        gap: 3px;
+    }
+
+    .onigiri-kioku-reviewer #outer #middle :is(center, table, tbody, tr, td) {
+        display: contents !important;
+    }
+
+    .onigiri-kioku-reviewer #outer button {
+        box-sizing: border-box !important;
+        min-height: 44px !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        margin: 0 2px !important;
+        padding-inline: 2px !important;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .onigiri-kioku-reviewer #outer #middle button {
+        flex: 1 1 0% !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+
+    .onigiri-kioku-reviewer #outer #middle button:is(.is-fixed, .onigiri-has-pre-answer-counts) {
+        gap: 4px !important;
+    }
+
+    .onigiri-kioku-reviewer #outer .onigiri-pre-answer-counts {
+        gap: 3px !important;
+    }
+
+    .onigiri-kioku-reviewer #outer .onigiri-pre-answer-counts :is(.onigiri-count-pill, .onigiri-timer-pill) {
+        min-width: 0 !important;
+        padding-inline: 4px !important;
+    }
+}

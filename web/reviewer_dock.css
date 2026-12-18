@@ -441,6 +441,20 @@
   font-size: 12px !important;
 }
 
+@media (max-width: 440px) {
+  #onigiri-reviewer-header.is-island .onigiri-reviewer-header-buttons {
+    flex-direction: column;
+  }
+
+  #onigiri-reviewer-header.is-island .onigiri-dock-divider {
+    display: none;
+  }
+
+  #onigiri-reviewer-header.is-island .onigiri-island-info {
+    padding-inline-end: 0;
+  }
+}
+
 /* ── Island Downward Notification Expansion ────────────────────────────────── */
 .onigiri-island-notice {
   position: absolute;

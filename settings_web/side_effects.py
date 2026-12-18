@@ -17,6 +17,7 @@ def _modes(store):
     from ..rendering import patcher
 
     patcher.apply_synapsepro_sidebar_visibility(store.config)
+    patcher._update_toolbar_visibility(mw.state, mw.state)
     mac_titlebar.apply(bool(store.read("hideMacTitleBar")))
 
 

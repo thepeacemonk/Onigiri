@@ -1,4 +1,4 @@
-"""Reviewer top dock modes: Static (default), Minimal (icon-only), and Island (Rubber Dock)."""
+"""Reviewer top dock modes: Static, Minimal (icon-only), and Island (Rubber Dock)."""
 
 from __future__ import annotations
 
@@ -105,8 +105,8 @@ def dock_mode(conf: dict[str, Any] | None = None) -> str:
     """Return normalized reviewer dock mode: 'static', 'minimal', or 'island'."""
     if conf is None:
         conf = config.get_config_readonly()
-    raw = str((conf or {}).get("onigiri_reviewer_dock_mode", "static") or "static").strip().lower()
-    return raw if raw in VALID_DOCK_MODES else "static"
+    raw = str(conf.get("onigiri_reviewer_dock_mode") or "").strip().lower()
+    return raw if raw in VALID_DOCK_MODES else config.default_reviewer_dock_mode()
 
 
 def _read_dock_css_text() -> str:

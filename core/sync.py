@@ -4,8 +4,11 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
+import uuid
 import zipfile
+from dataclasses import dataclass
 
 from aqt import mw
 
@@ -14,7 +17,9 @@ from . import safe_storage
 
 
 SYNC_MANIFEST = "_onigiri_sync_manifest.json"
-SYNC_FORMAT_VERSION = 2
+SYNC_FORMAT_VERSION = 3
+SYNC_FILE_PREFIX = "_onigiri_sync_"
+DEVICE_FILE_PREFIX = SYNC_FILE_PREFIX + "device_"
 
 SYNC_CATEGORY_FLAGS = {
     "theme": "ankiweb_sync_theme",
@@ -66,6 +71,7 @@ GAME_FILE_PREFIXES = (
     "gamification_", "hexagon_land_", "mochi_history_", "onigimon_",
 )
 STUDY_TOOL_DIRS = {"hashi_notes", "pomodoro", "pomodoro_sounds", "prep_station"}
+COLLECTION_MIRRORS = {"pomodoro/settings.json", "pomodoro/sessions.json", "prep_station/plans.json"}
 
 
 def _deep_merge(target, source):
@@ -111,11 +117,10 @@ def _split_nested_layout(value):
             layout[key] = copy.deepcopy(child)
             continue
         portable_child, layout_child = _split_nested_layout(child)
-        if portable_child is not None:
-            portable[key] = portable_child
+        portable[key] = portable_child
         if layout_child:
             layout[key] = layout_child
-    return (portable or None), (layout or None)
+    return portable, (layout or None)
 
 
 def _is_onigiri_collection_key(key):
@@ -164,14 +169,20 @@ def _file_category(relative_path):
     return None
 
 
+@dataclass(frozen=True)
+class CloudArchive:
+    path: str
+    manifest: dict
+    versions: dict
+
+
 class SyncManager:
     """Category-aware Onigiri data sync through Anki's media bridge."""
 
     def __init__(self):
-        self._sync_filename = None
-        self._media_dir = None
         self._user_files_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "user_files")
         self._state_file = os.path.join(self._user_files_dir, "sync_state.json")
+        self._device_id = None
         self._migrate_legacy_state_file()
 
     def _migrate_legacy_state_file(self):
@@ -183,30 +194,25 @@ class SyncManager:
             except OSError as exc:
                 print(f"Onigiri Sync: could not migrate sync state: {exc}")
 
-    def _ensure_init(self):
-        if not mw.col:
-            return False
-        profile_name = mw.pm.name
-        self._sync_filename = f"_onigiri_sync_{profile_name}.zip"
-        self._media_dir = mw.col.media.dir()
-        return True
-
     def _load_state(self):
-        if os.path.exists(self._state_file):
+        state = safe_storage.read_json(self._state_file, default={})
+        return state if isinstance(state, dict) else {}
+
+    def _profile_state(self, state):
+        return state.setdefault("profiles", {}).setdefault(mw.pm.name, {})
+
+    def _identity(self):
+        if self._device_id is None:
+            state = self._load_state()
+            saved = state.get("device")
             try:
-                state = safe_storage.read_json(self._state_file, default={})
-                if isinstance(state, dict):
-                    state.setdefault("last_zip_mtime", {})
-                    state.setdefault("last_zip_size", {})
-                    state.setdefault("last_zip_hash", {})
-                    state.setdefault("last_local_signature", {})
-                    return state
-            except Exception:
-                pass
-        return {
-            "last_zip_mtime": {}, "last_zip_size": {},
-            "last_zip_hash": {}, "last_local_signature": {},
-        }
+                self._device_id = uuid.UUID(saved).hex
+            except (AttributeError, ValueError, TypeError):
+                state["device"] = uuid.uuid4().hex
+                if not safe_storage.atomic_write_json(self._state_file, state):
+                    raise OSError("Could not save the Onigiri sync device identifier")
+                self._device_id = state["device"]
+        return self._device_id
 
     @staticmethod
     def _file_hash(path):
@@ -216,20 +222,11 @@ class SyncManager:
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def _save_state(self, mtime, size, local_signature=None):
-        if not self._ensure_init():
-            return
+    def _save_state(self, versions, signature):
         state = self._load_state()
-        profile_name = mw.pm.name
-        state["last_zip_mtime"][profile_name] = mtime
-        state["last_zip_size"][profile_name] = size
-        sync_path = self.get_sync_file_path()
-        if sync_path and os.path.exists(sync_path):
-            state["last_zip_hash"][profile_name] = self._file_hash(sync_path)
-        if local_signature is None:
-            local_signature = self._content_signature()
-        state["last_local_signature"][profile_name] = local_signature
-        safe_storage.atomic_write_json(self._state_file, state)
+        self._profile_state(state).update(versions=versions, signature=signature)
+        if not safe_storage.atomic_write_json(self._state_file, state):
+            raise OSError("Could not save the Onigiri sync state")
 
     def is_enabled(self):
         return bool(config.get_config_readonly().get("ankiweb_sync_enabled", False))
@@ -242,9 +239,31 @@ class SyncManager:
         }
 
     def get_sync_file_path(self):
-        if not self._ensure_init():
+        if not mw.col:
             return None
-        return os.path.join(self._media_dir, self._sync_filename)
+        return os.path.join(mw.col.media.dir(), f"{DEVICE_FILE_PREFIX}{self._identity()}.zip")
+
+    def _files_for_profile(self, enabled):
+        profile = mw.pm.name
+        for root, _, files in os.walk(self._user_files_dir):
+            for filename in files:
+                source = os.path.join(root, filename)
+                relative = os.path.relpath(source, self._user_files_dir).replace(os.sep, "/")
+                # Anki already transfers the live collection keys. The local
+                # recovery copies must not compete with them on another device.
+                if relative in COLLECTION_MIRRORS or (relative.startswith("hashi_notes/") and filename.endswith(".json")):
+                    continue
+                if enabled.get(_file_category(relative)) and self._map_file(relative, profile):
+                    yield relative, source
+
+    @staticmethod
+    def _map_file(relative, source_profile):
+        for prefix in GAME_FILE_PREFIXES:
+            if relative.startswith(prefix) and "/" not in relative:
+                if relative != f"{prefix}{source_profile}.json":
+                    return None
+                return f"{prefix}{mw.pm.name}.json"
+        return relative
 
     def _settings_manifest(self, conf, enabled):
         addon_groups = {category: {} for category in SYNC_CATEGORY_FLAGS}
@@ -257,7 +276,7 @@ class SyncManager:
                     addon_groups["layout"][key] = copy.deepcopy(value)
                 continue
             portable, layout = _split_nested_layout(value)
-            if enabled.get(category) and portable is not None:
+            if enabled.get(category):
                 addon_groups[category][key] = portable
             if enabled.get("layout") and layout is not None:
                 addon_groups["layout"][key] = layout
@@ -287,7 +306,6 @@ class SyncManager:
         stable_manifest = {
             "categories": enabled,
             "addon_config": manifest.get("addon_config", {}),
-            "collection_config": manifest.get("collection_config", {}),
         }
         digest = hashlib.sha256(
             json.dumps(
@@ -295,73 +313,139 @@ class SyncManager:
                 separators=(",", ":"), default=str,
             ).encode("utf-8")
         )
-        selected_files = []
-        for root, _, files in os.walk(self._user_files_dir):
-            for filename in files:
-                source = os.path.join(root, filename)
-                relative = os.path.relpath(source, self._user_files_dir).replace(os.sep, "/")
-                category = _file_category(relative)
-                if category and enabled.get(category):
-                    selected_files.append((relative, source))
-        for relative, source in sorted(selected_files):
+        for relative, source in sorted(self._files_for_profile(enabled)):
             digest.update(relative.encode("utf-8"))
-            try:
-                with open(source, "rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        digest.update(chunk)
-            except OSError:
-                continue
+            digest.update(self._file_hash(source).encode("ascii"))
         return digest.hexdigest()
 
-    def pack_user_files(self, force=False):
-        """Build a media zip containing only this device's enabled categories."""
-        if not self._ensure_init():
+    @staticmethod
+    def _include_versions(target, versions):
+        for device, sequence in versions.items():
+            target[device] = max(target.get(device, 0), sequence)
+
+    def _read_archive(self, path):
+        with zipfile.ZipFile(path) as archive:
+            manifest = self._read_manifest(archive)
+            if manifest is None:
+                if SYNC_MANIFEST in archive.namelist():
+                    raise ValueError("Invalid Onigiri sync manifest")
+                source_profile = os.path.basename(path)[len(SYNC_FILE_PREFIX):-4]
+                manifest = self._legacy_manifest(archive, source_profile)
+            if manifest.get("format") == SYNC_FORMAT_VERSION:
+                versions = manifest.get("versions")
+                device = manifest.get("device")
+                if (
+                    not isinstance(versions, dict)
+                    or not isinstance(device, str)
+                    or device not in versions
+                    or not all(type(value) is int and value > 0 for value in versions.values())
+                    or os.path.basename(path) != f"{DEVICE_FILE_PREFIX}{device}.zip"
+                ):
+                    raise ValueError("Invalid Onigiri sync version")
+            elif manifest.get("format", 1) in (1, 2):
+                versions = {"legacy_" + self._file_hash(path): 1}
+                manifest.setdefault("profile", os.path.basename(path)[len(SYNC_FILE_PREFIX):-4])
+                manifest.setdefault("created_at", os.path.getmtime(path))
+            else:
+                raise ValueError("Unsupported Onigiri sync archive format")
+        return CloudArchive(path, manifest, versions)
+
+    def cloud_archive(self):
+        """Pick a remote snapshot that has not already been applied or resolved."""
+        own_path = self.get_sync_file_path()
+        if own_path is None:
+            return None
+        known = self._profile_state(self._load_state()).get("versions", {})
+        candidates = []
+        for filename in os.listdir(os.path.dirname(own_path)):
+            if not filename.startswith(SYNC_FILE_PREFIX) or not filename.endswith(".zip"):
+                continue
+            path = os.path.join(os.path.dirname(own_path), filename)
+            if path == own_path:
+                continue
+            try:
+                candidate = self._read_archive(path)
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                print(f"Onigiri Sync: ignoring unreadable snapshot {filename}: {exc}")
+                continue
+            if any(sequence > known.get(device, 0) for device, sequence in candidate.versions.items()):
+                candidates.append(candidate)
+        if candidates:
+            # A descendant already includes the decisions made for its
+            # ancestors. Use time only to order independent copies for review.
+            def rank(candidate):
+                created = candidate.manifest.get("created_at", 0)
+                return sum(candidate.versions.values()), created if isinstance(created, (int, float)) else 0, candidate.path
+
+            return max(candidates, key=rank)
+        return None
+
+    def needs_resolution(self, cloud):
+        profile = self._profile_state(self._load_state())
+        baseline = profile.get("signature")
+        if not baseline or self._content_signature() != baseline:
+            return True
+        # A newer descendant can be downloaded automatically. Concurrent
+        # snapshots can each contain edits the other has never received.
+        return any(
+            sequence > cloud.versions.get(device, 0)
+            for device, sequence in profile.get("versions", {}).items()
+        )
+
+    def media_has_synced(self):
+        return bool(mw.col and self._profile_state(self._load_state()).get("media_ready"))
+
+    def mark_media_synced(self):
+        state = self._load_state()
+        profile = self._profile_state(state)
+        if not profile.get("media_ready"):
+            profile["media_ready"] = True
+            safe_storage.atomic_write_json(self._state_file, state)
+
+    def pack_user_files(self, force=False, resolved=None):
+        """Publish this device's selected data without overwriting a peer's archive."""
+        if not mw.col or not safe_storage.flush_pending():
             return False
-        if not safe_storage.flush_pending():
+        if not force and self.cloud_archive() is not None:
             return False
-        sync_path = self.get_sync_file_path()
-        # A first launch after an upgrade may have no sync bookkeeping (older
-        # releases kept it outside user_files). Do not overwrite the existing
-        # media archive before the user resolves which saved copy to keep.
-        if not force and self.check_conflict() != "none":
-            return False
-        temp_zip = sync_path + ".tmp"
+        temp_zip = None
         conf = config.get_config_readonly()
         enabled = self.categories(conf)
         try:
+            sync_path = self.get_sync_file_path()
             manifest = self._settings_manifest(conf, enabled)
             local_signature = self._content_signature(conf, enabled, manifest)
-        except Exception as exc:
-            print(f"Onigiri Sync: Could not read collection settings; existing sync archive retained: {exc}")
-            return False
-        state = self._load_state()
-        profile_name = mw.pm.name
-        if (
-            os.path.exists(sync_path)
-            and state["last_local_signature"].get(profile_name) == local_signature
-        ):
-            return True
+            profile = self._profile_state(self._load_state())
+            device = self._identity()
+            versions = dict(profile.get("versions", {}))
+            if (not force and profile.get("signature") == local_signature
+                    and (os.path.isfile(sync_path) or device not in versions)):
+                return True
 
-        try:
+            if os.path.isfile(sync_path):
+                try:
+                    self._include_versions(versions, self._read_archive(sync_path).versions)
+                except (OSError, ValueError, zipfile.BadZipFile):
+                    pass  # The selected local data can repair our own snapshot.
+            if resolved is not None:
+                if self._read_archive(resolved.path).versions != resolved.versions:
+                    return False
+                self._include_versions(versions, resolved.versions)
+            versions[device] = versions.get(device, 0) + 1
+            manifest.update(device=device, versions=versions)
+
+            temp_zip = sync_path + ".tmp"
             with zipfile.ZipFile(temp_zip, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr(SYNC_MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=2))
-                for root, _, files in os.walk(self._user_files_dir):
-                    for filename in files:
-                        source = os.path.join(root, filename)
-                        relative = os.path.relpath(
-                            source, self._user_files_dir
-                        ).replace(os.sep, "/")
-                        category = _file_category(relative)
-                        if category and enabled.get(category):
-                            archive.write(source, relative)
+                for relative, source in self._files_for_profile(enabled):
+                    archive.write(source, relative)
             os.replace(temp_zip, sync_path)
-            stat = os.stat(sync_path)
-            self._save_state(stat.st_mtime, stat.st_size, local_signature)
+            self._save_state(versions, local_signature)
             return True
         except Exception as exc:
             print(f"Onigiri Sync: Failed to pack files: {exc}")
             try:
-                if os.path.exists(temp_zip):
+                if temp_zip and os.path.exists(temp_zip):
                     os.remove(temp_zip)
             except OSError:
                 pass
@@ -374,7 +458,7 @@ class SyncManager:
         except Exception:
             return None
 
-    def _legacy_manifest(self, archive):
+    def _legacy_manifest(self, archive, profile_name=""):
         """Convert a pre-v2 full-folder archive into selective config groups."""
         settings_names = [
             name for name in archive.namelist()
@@ -383,7 +467,7 @@ class SyncManager:
         ]
         if not settings_names:
             return {"addon_config": {}, "collection_config": {}}
-        preferred = f"settings_{getattr(mw.pm, 'name', '')}.json"
+        preferred = f"settings_{profile_name}.json"
         settings_name = next(
             (name for name in settings_names if os.path.basename(name) == preferred),
             settings_names[0] if len(settings_names) == 1 else None,
@@ -407,61 +491,109 @@ class SyncManager:
                 groups[category][key] = portable
             if layout is not None:
                 groups["layout"][key] = layout
-        return {"addon_config": groups, "collection_config": {}}
+        source_profile = os.path.basename(settings_name)[len("settings_"):-len(".json")]
+        return {"addon_config": groups, "collection_config": {}, "profile": source_profile}
 
     def _apply_manifest(self, manifest, enabled):
         local_conf = config.get_config()
-        for category, patch in (manifest.get("addon_config") or {}).items():
-            if enabled.get(category) and isinstance(patch, dict):
-                _deep_merge(local_conf, patch)
-        config.write_config(local_conf)
+        groups = manifest.get("addon_config") or {}
+        original_conf = copy.deepcopy(local_conf)
+        for category in SYNC_CATEGORY_FLAGS:
+            patch = groups.get(category)
+            if not enabled.get(category) or not isinstance(patch, dict):
+                continue
+            for key, value in patch.items():
+                key_category = _addon_config_category(key)
+                if key_category is None:
+                    continue
+                if category == "layout" and key_category != "layout":
+                    if isinstance(value, dict) and isinstance(local_conf.get(key), dict):
+                        _deep_merge(local_conf[key], value)
+                elif category == key_category:
+                    local_conf[key] = copy.deepcopy(value)
+                    if category != "layout" and isinstance(value, dict):
+                        _, local_layout = _split_nested_layout(original_conf.get(key))
+                        _deep_merge(local_conf[key], local_layout)
+        if local_conf != original_conf and not config.write_config(local_conf):
+            raise OSError("Could not save the synchronized Onigiri settings")
 
+        if manifest.get("format") == SYNC_FORMAT_VERSION:
+            return
+        # Legacy media snapshots can recover missing data. Anki's own sync
+        # already handled the live collection and may have a newer value.
+        local_collection = safe_storage.collection_config_snapshot(mw.col)
         for category, patch in (manifest.get("collection_config") or {}).items():
             if not enabled.get(category) or not isinstance(patch, dict):
                 continue
             for key, value in patch.items():
-                if _is_onigiri_collection_key(key):
+                if _is_onigiri_collection_key(key) and key not in local_collection:
                     config.set_collection_config(key, value)
 
-    def _extract_selected_files(self, archive, enabled):
+    def _extract_selected_files(self, archive, enabled, source_profile, apply_settings):
         root = os.path.realpath(self._user_files_dir)
         os.makedirs(root, exist_ok=True)
-        for info in archive.infolist():
-            if info.is_dir():
-                continue
-            relative = info.filename.replace("\\", "/").lstrip("/")
-            category = _file_category(relative)
-            if not category or not enabled.get(category):
-                continue
-            target = os.path.realpath(os.path.join(root, *relative.split("/")))
-            if target != root and not target.startswith(root + os.sep):
-                print(f"Onigiri Sync: skipped unsafe archive path {relative!r}")
-                continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            temp_target = target + ".sync-tmp"
-            with archive.open(info, "r") as source, open(temp_target, "wb") as destination:
-                shutil.copyfileobj(source, destination)
-            os.replace(temp_target, target)
+        # Verify all selected files can be read before replacing any local file.
+        with tempfile.TemporaryDirectory(dir=root, prefix=".sync-") as staging:
+            replacements = {}
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                relative = info.filename.replace("\\", "/")
+                if not enabled.get(_file_category(relative)):
+                    continue
+                mapped = self._map_file(relative, source_profile)
+                if mapped is None:
+                    continue
+                target = os.path.realpath(os.path.join(root, *mapped.split("/")))
+                if (any(part in {"", ".", ".."} for part in mapped.split("/"))
+                        or not target.startswith(root + os.sep) or target in replacements):
+                    raise ValueError("Invalid Onigiri sync file path")
+                temp_target = os.path.join(staging, str(len(replacements)))
+                with archive.open(info, "r") as source, open(temp_target, "wb") as destination:
+                    shutil.copyfileobj(source, destination)
+                replacements[target] = temp_target
+            applied = []
+            try:
+                for target, temp_target in replacements.items():
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    backup = None
+                    if os.path.exists(target):
+                        backup = temp_target + ".bak"
+                        shutil.copy2(target, backup)
+                    os.replace(temp_target, target)
+                    applied.append((target, backup))
+                apply_settings()
+            except Exception:
+                for target, backup in reversed(applied):
+                    if backup is None:
+                        os.remove(target)
+                    else:
+                        os.replace(backup, target)
+                raise
 
-    def unpack_user_files(self):
+    def unpack_user_files(self, cloud=None):
         """Merge enabled cloud categories while preserving local-only layout."""
-        if not self._ensure_init():
+        if not mw.col:
             return False
-        sync_path = self.get_sync_file_path()
-        if not sync_path or not os.path.exists(sync_path):
+        cloud = cloud or self.cloud_archive()
+        if cloud is None:
             return False
         enabled = self.categories(config.get_config_readonly())
         try:
             if not safe_storage.flush_pending():
                 return False
+            if self._read_archive(cloud.path).versions != cloud.versions:
+                return False
             safe_storage.backup_before_upgrade()
-            with zipfile.ZipFile(sync_path, "r") as archive:
-                manifest = self._read_manifest(archive) or self._legacy_manifest(archive)
-                self._apply_manifest(manifest, enabled)
-                self._extract_selected_files(archive, enabled)
+            with zipfile.ZipFile(cloud.path, "r") as archive:
+                self._extract_selected_files(
+                    archive, enabled, cloud.manifest.get("profile", ""),
+                    lambda: self._apply_manifest(cloud.manifest, enabled),
+                )
             self._invalidate_loaded_state()
-            stat = os.stat(sync_path)
-            self._save_state(stat.st_mtime, stat.st_size)
+            versions = dict(self._profile_state(self._load_state()).get("versions", {}))
+            self._include_versions(versions, cloud.versions)
+            self._save_state(versions, self._content_signature())
             return True
         except Exception as exc:
             print(f"Onigiri Sync: Failed to unpack files: {exc}")
@@ -493,16 +625,11 @@ class SyncManager:
         """Latest selected source timestamp, excluding local sync bookkeeping."""
         enabled = self.categories(config.get_config_readonly())
         latest = 0
-        for root, _, files in os.walk(self._user_files_dir):
-            for filename in files:
-                source = os.path.join(root, filename)
-                relative = os.path.relpath(source, self._user_files_dir).replace(os.sep, "/")
-                category = _file_category(relative)
-                if category and enabled.get(category):
-                    try:
-                        latest = max(latest, os.path.getmtime(source))
-                    except OSError:
-                        pass
+        for _, source in self._files_for_profile(enabled):
+            try:
+                latest = max(latest, os.path.getmtime(source))
+            except OSError:
+                pass
         settings_categories = (
             "theme", "profile", "games", "study_tools", "layout",
         )
@@ -513,37 +640,17 @@ class SyncManager:
                 pass
         return latest
 
-    def get_cloud_mtime(self):
-        sync_path = self.get_sync_file_path()
-        if sync_path and os.path.exists(sync_path):
-            return os.path.getmtime(sync_path)
-        return 0
-
-    def check_conflict(self):
-        if not self._ensure_init():
-            return "none"
-        sync_path = self.get_sync_file_path()
-        if not os.path.exists(sync_path):
-            return "none"
-        stat = os.stat(sync_path)
-        state = self._load_state()
-        profile_name = mw.pm.name
-        last_mtime = state["last_zip_mtime"].get(profile_name, 0)
-        last_size = state["last_zip_size"].get(profile_name, 0)
-        last_hash = state["last_zip_hash"].get(profile_name, "")
-        if last_hash:
-            try:
-                if self._file_hash(sync_path) == last_hash:
-                    return "none"
-            except OSError:
-                pass
-            # The media payload genuinely changed on another device. Always
-            # ask which side should win; timestamps cannot safely distinguish
-            # a local-only layout edit from a portable theme/data edit.
-            return "cloud_newer"
-        if abs(stat.st_mtime - last_mtime) < 1.0 and stat.st_size == last_size:
-            return "none"
-        return "cloud_newer"
+    def get_cloud_mtime(self, cloud=None):
+        cloud = cloud or self.cloud_archive()
+        if cloud is None:
+            return 0
+        created = cloud.manifest.get("created_at")
+        if isinstance(created, (int, float)) and 0 < created <= time.time() + 86400:
+            return created
+        try:
+            return os.path.getmtime(cloud.path)
+        except OSError:
+            return 0
 
 
 onigiri_sync = SyncManager()

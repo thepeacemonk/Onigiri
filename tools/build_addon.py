@@ -5,6 +5,7 @@ Usage: python3 tools/build_addon.py /absolute/path/Onigiri.ankiaddon
 from pathlib import Path
 import argparse
 import json
+import time
 import zipfile
 
 
@@ -12,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE_DIRS = {
     "api", "core", "decks", "dialogs", "gamification", "integrations",
     "rendering", "settings_web", "study_tools", "system_files", "things_stats",
-    "things_theme", "ui_kit", "web",
+    "things_theme", "ui_kit", "version_manager", "web",
 }
-RELEASE_FILES = {"__init__.py", "sidebar_api.py", "manifest.json", "LICENSE.txt", "README.md"}
+RELEASE_FILES = {"__init__.py", "sidebar_api.py", "LICENSE.txt", "README.md"}
 
 
 def build_addon(destination, root=ROOT):
@@ -25,24 +26,27 @@ def build_addon(destination, root=ROOT):
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
     try:
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        # Anki uses mod when comparing a local install with the AnkiWeb copy.
+        # An unstamped build prompts to reinstall the older public release.
+        manifest.setdefault("mod", int(time.time()))
+        if manifest.get("version"):
+            manifest.setdefault("human_version", manifest["version"])
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
             for source in sorted(root.rglob("*")):
                 if not source.is_file() or source.is_symlink():
                     continue
                 relative = source.relative_to(root)
                 if relative.parts[0] not in RELEASE_DIRS and relative.as_posix() not in RELEASE_FILES:
                     continue
-                if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
+                if any(part.startswith(".") or part in {"__pycache__", "__MACOSX", "user_files"} for part in relative.parts):
                     continue
                 if source.suffix in {".pyc", ".bak", ".log", ".corrupt", ".ankiaddon"} or ".tmp" in source.name:
                     continue
                 archive.write(source, relative.as_posix())
-            # Anki keeps each user's meta.json and existing user_files when
-            # upgrading. Never distribute the developer's values for either.
+            # Anki preserves existing user_files without shipping that folder.
             archive.writestr("config.json", json.dumps({}))
-            archive.writestr("user_files/README.txt",
-                             "Onigiri stores your personal settings and imported files here.\n"
-                             "Anki preserves this folder when updating the same add-on.\n")
         temporary.replace(destination)
     except Exception:
         temporary.unlink(missing_ok=True)

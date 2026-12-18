@@ -40,6 +40,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse, parse_qs, urlencode, unquote, quote_plus
 from typing import Optional, Dict, List, Tuple, Any, Callable, Union
 from ..core import config
+from ..integrations import kioku
 from . import onigiri_renderer
 from . import overview_stats
 from ..decks import tree_updater as deck_tree_updater
@@ -2042,6 +2043,30 @@ def _profile_background_render_parts(addon_package, include_default_image=True):
 
 
 def on_webview_js_message(handled, message, context):
+    """Keep navigation registered even if a dialog/add-on action fails.
+
+    Anki removes a filter when it raises. An editor extension can fail while
+    opening AddCards; letting that escape unregisters *all* Onigiri navigation
+    handled here for the rest of the session (#427).
+    """
+    if handled[0] or not isinstance(message, str):
+        return handled
+    try:
+        return _dispatch_webview_js_message(handled, message, context)
+    except Exception:
+        # Report the original traceback through Anki's error handler, outside
+        # the filter invocation, so it remains visible without removing us.
+        import sys
+        error = sys.exc_info()
+        try:
+            mw.progress.single_shot(0, lambda error=error: sys.excepthook(*error), False)
+        except Exception:
+            import traceback
+            traceback.print_exception(*error)
+        return (True, None)
+
+
+def _dispatch_webview_js_message(handled, message, context):
     """
     Unified handler for messages from all webviews.
     """
@@ -5350,6 +5375,7 @@ def restore_bottom_web_height():
     defaults = getattr(mw, "_onigiri_bottom_web_default_height", None)
     if not bottom_web or defaults is None:
         return
+    _stop_bottom_web_height_animation(bottom_web)
     min_height, max_height = defaults
     bottom_web.setMinimumHeight(min_height)
     bottom_web.setMaximumHeight(max_height)
@@ -5371,6 +5397,52 @@ def sync_reviewer_background_viewport_height():
         pass
 
 
+def _stop_bottom_web_height_animation(bottom_web):
+    """A native auto-hide animation must not overwrite our fixed height later."""
+    animation = getattr(bottom_web, "animation", None)
+    if animation is not None:
+        try:
+            animation.stop()
+        except RuntimeError:
+            pass  # Qt may already have deleted a finished animation.
+
+
+def install_reviewer_bottom_bar_height_guard():
+    """Keep native hide/reflow callbacks from collapsing Onigiri's controls."""
+    try:
+        from aqt.toolbar import BottomWebView
+    except ImportError:
+        return
+
+    original = getattr(BottomWebView, "animate_height", None)
+    if not callable(original):
+        return  # Alternate webview hosts do not implement Qt height animation.
+    if getattr(original, "_onigiri_height_guard", False):
+        return
+
+    def animate_height(web, height):
+        try:
+            conf = config.get_config_readonly()
+        except Exception:
+            return original(web, height)
+        if (getattr(web.mw, "state", None) == "review"
+                and conf.get("hideNativeHeaderAndBottomBar", False)):
+            # BottomWebView.hide_if_allowed() calls animate_height(1), while
+            # show() schedules another measured height after 50 ms. Both can
+            # arrive after state_did_change has applied our desired height.
+            target = 0 if conf.get("maxHide", False) else _reviewer_bottom_bar_height_px(conf)
+            _stop_bottom_web_height_animation(web)
+            web.web_height = target
+            web.hidden = bool(conf.get("maxHide", False))
+            web.setFixedHeight(target)
+            web.updateGeometry()
+            return
+        return original(web, height)
+
+    animate_height._onigiri_height_guard = True
+    BottomWebView.animate_height = animate_height
+
+
 def apply_reviewer_bottom_bar_height(conf=None):
     bottom_web = getattr(mw, "bottomWeb", None)
     if not bottom_web:
@@ -5378,6 +5450,7 @@ def apply_reviewer_bottom_bar_height(conf=None):
     if conf is None:
         conf = config.get_config_readonly()
     _store_bottom_web_default_height(bottom_web)
+    _stop_bottom_web_height_animation(bottom_web)
     if conf.get("maxHide", False):
         bottom_web.setFixedHeight(0)
     else:
@@ -8143,12 +8216,12 @@ def _new_MainWebView_eventFilter(self: MainWebView, obj: QObject, evt: QEvent) -
 
 def _set_web_visible(web, visible: bool) -> None:
     """setVisible() on a webview costs several ms even when nothing changes,
-    and every screen change asked for the same state twice. Skip the call when
-    the widget is already in the requested state - but only once the main
-    window itself is up, because before that isVisible() is False for every
-    child and the explicit show/hide flag still has to be set."""
+    and every screen change asked for the same state twice. Compare explicit
+    hidden state: isVisible() also becomes false when an ancestor is hidden,
+    even though the child still needs setVisible(False) before it is restored.
+    """
     try:
-        if mw.isVisible() and web.isVisible() == visible:
+        if web.isHidden() == (not visible):
             return
     except Exception:
         pass
@@ -8157,6 +8230,12 @@ def _set_web_visible(web, visible: bool) -> None:
 
 def _update_toolbar_visibility(new_state: str, _old_state: str) -> None:
     """This function is called by a hook every time the screen changes."""
+    if (new_state == "deckBrowser"
+            and getattr(getattr(mw, "deckBrowser", None), "_onigiri_native_fallback", False)):
+        restore_bottom_web_height()
+        _set_web_visible(mw.toolbar.web, True)
+        _set_web_visible(mw.bottomWeb, True)
+        return
     conf = config.get_config_readonly()
     apply_synapsepro_sidebar_visibility(conf)
     # Re-hiding the SynapsePro dock is only needed when that add-on is around to
@@ -8542,10 +8621,18 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
     # The old count tds are removed from here.
     # --- END MODIFICATION ---
 
+    options_name = html.escape(tr_at("options", "Options"), quote=True)
+    options_action = f'pycmd("opts:{node.deck_id}"); return false;'
+    if kioku.uses_kioku_webviews():
+        options_action = (
+            "const button = this.getBoundingClientRect(); "
+            "OnigiriEngine.showDeckContextMenu(button.left, button.bottom, "
+            f"'{node.deck_id}'); return false;"
+        )
     buf.append(f"""
     <td align=center class=opts>
-      <a onclick='pycmd("opts:{node.deck_id}"); return false;'>
-        <img src='/_anki/imgs/gears.svg' class=gears>
+      <a href="#" aria-label="{options_name}" onclick="{html.escape(options_action, quote=True)}">
+        <img src='/_anki/imgs/gears.svg' class=gears alt="">
       </a>
     </td>
     </tr>""")
@@ -8573,6 +8660,7 @@ def apply_patches():
     if getattr(mw, "_onigiri_patches_applied", False):
         return
     mw._onigiri_patches_applied = True
+    install_reviewer_bottom_bar_height_guard()
     # ... (existing patches)
     
     # Menu styling disabled per user request

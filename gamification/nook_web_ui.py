@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 
 import requests
 from aqt import mw
-from aqt.qt import QDialog, QVBoxLayout
+from aqt.qt import QDialog, QTimer, QVBoxLayout
 from aqt.theme import theme_manager
 from aqt.webview import AnkiWebView
 
@@ -217,6 +217,9 @@ class _NookWebDialog(QDialog):
         self.page = page
         self._refresh_on_close = False
         self._cleaned_up = False
+        self._rush_refresh_timer = QTimer(self)
+        self._rush_refresh_timer.setInterval(500)
+        self._rush_refresh_timer.timeout.connect(self._refresh_after_rush_fetch)
         self.setWindowTitle(tr("restaurant_level", "Nook Level") if page == "nook" else tr("mr_taiyaki_store", "Mr. Taiyaki Store"))
         self.resize(1100, 760)
         self.setMinimumSize(720, 540)
@@ -233,6 +236,7 @@ class _NookWebDialog(QDialog):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._rush_refresh_timer.stop()
         if _nook_dialog is self:
             _nook_dialog = None
         if _store_dialog is self:
@@ -313,6 +317,23 @@ class _NookWebDialog(QDialog):
                 f"purchase_modal.css?v={purchase_version}"
             )
         self.web.stdHtml(body, css=css, js=js, head=head, context=self)
+        self._watch_rush_fetch()
+
+    def _watch_rush_fetch(self) -> None:
+        # The initial payload can contain a fallback while the recipe loads.
+        # Watch only an active request; do not poll the server or rebuild the
+        # payload while it is running.
+        if self.page == "nook" and not self._cleaned_up and manager._recipe_rush_fetch_inflight:
+            self._rush_refresh_timer.start()
+
+    def _refresh_after_rush_fetch(self) -> None:
+        if self._cleaned_up:
+            self._rush_refresh_timer.stop()
+            return
+        if manager._recipe_rush_fetch_inflight:
+            return
+        self._rush_refresh_timer.stop()
+        self._push()
 
     def _payload(self) -> Dict[str, Any]:
         return nook_payload() if self.page == "nook" else store_payload()
@@ -321,6 +342,7 @@ class _NookWebDialog(QDialog):
         if self._cleaned_up:
             return
         payload = json.dumps(self._payload(), ensure_ascii=False).replace("</", "<\\/")
+        self._watch_rush_fetch()
         notice_js = json.dumps(notice or {}, ensure_ascii=False)
         try:
             self.web.eval(f"window.onNookData && window.onNookData({payload}, {notice_js});")

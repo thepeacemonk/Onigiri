@@ -1359,6 +1359,45 @@ html body .osw-subtabs.is-icons .osw-segment-btn.osw-subtab { gap: 0 !important;
 .osw-row-desc a { color: var(--osw-accent); text-decoration: none; }
 .osw-row-control { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
 
+@media (max-width: 600px) {
+  :root {
+    --osw-shell-pad: 8px;
+    --osw-gutter: 14px;
+    --osw-radius-panel: 20px;
+  }
+
+  .osw-shell { flex-direction: column; }
+  .osw-shell :is(.osw-main, .osw-rail) { box-shadow: none; }
+  .osw-shell .osw-rail,
+  .osw-shell.is-collapsed .osw-rail { width: 100%; max-height: 56dvh; transition: none; }
+  .osw-shell.is-collapsed .osw-rail { flex-direction: row; }
+  .osw-shell .osw-rail-top { padding: 6px; }
+  .osw-shell.is-collapsed .osw-rail-top { flex: 1; min-width: 0; padding: 6px; }
+  .osw-shell.is-collapsed .osw-search { display: flex; }
+  .osw-rail-toggle { flex-basis: 44px; width: 44px; height: 44px; }
+  .osw-rail-toggle svg { transform: rotate(90deg); }
+  .osw-search { height: 44px; }
+  .osw-search input { font-size: 16px; }
+  .osw-shell.is-collapsed :is(.osw-nav, .osw-rail-action),
+  .osw-shell.is-collapsed .osw-rail-bottom::before { display: none; }
+  .osw-shell.is-collapsed .osw-rail-bottom { padding: 6px; margin: 0; }
+  .osw-shell.is-collapsed .osw-rail-commit { flex-direction: row; margin: 0; }
+  .osw-shell.is-collapsed .osw-autosave[data-state="idle"] { display: none; }
+  .osw-nav .osw-nav-item { min-height: 44px; }
+  .osw-page-head { padding-top: 14px; }
+  .osw-page-head-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .osw-page-head h1 { font-size: 20px; overflow-wrap: anywhere; }
+  .osw-page-head .osw-subtabs { justify-content: flex-start; }
+  .osw-page-head .osw-subtabs-strip { flex-wrap: wrap; }
+  .osw-page-head .osw-subtabs .osw-segment-btn { min-height: 38px; }
+  .osw-page-head .osw-page-mode-strip { width: 100%; min-width: 0; }
+  .osw-page-scroll { padding-top: 10px; }
+  .osw-page .osw-row { flex-wrap: wrap; }
+  .osw-page .osw-row-text { flex-basis: 104px; }
+  .osw-page .osw-row-control { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .osw-row-control :is(input, select, .osw-segmented) { max-width: 100%; }
+}
+
 /* mode cards get a bit more presence than a plain row */
 .osw-card {
   display: flex;
@@ -3535,6 +3574,38 @@ html body .osw-action-btn:hover {
   scrollbar-width: none;
 }
 .osw-segmented-control::-webkit-scrollbar { display: none; }
+
+@media (max-width: 600px) {
+  .osw-page .osw-segmented-control {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .osw-page .osw-segmented-control > .osw-segment-btn {
+    min-height: 38px;
+    max-width: 100%;
+    white-space: normal !important;
+  }
+
+  .osw-profile-preview-head { gap: 10px; }
+  .osw-profile-preview-head .osw-preview-head-controls {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .osw-profile-preview-head .osw-preview-ctl {
+    flex: 1 1 100%;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    max-width: 100%;
+    transition: none;
+  }
+  .osw-profile-preview-head .osw-preview-ctl.is-hidden { display: none; }
+}
 
 /* Themes color mode sits beneath its section heading, at the page's left edge.
    Override the shared track's auto margins as well as the wrapper alignment. */

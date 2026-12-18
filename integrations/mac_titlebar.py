@@ -23,8 +23,6 @@ Onigiri button ends up underneath it.
 Everything here is a no-op off macOS.
 """
 
-import ctypes
-import ctypes.util
 import platform
 import sys
 
@@ -44,16 +42,21 @@ _objc = None
 _objc_failed = False
 
 
-class _NSPoint(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+_POINTER_RESULT = object()
 
 
-class _NSSize(ctypes.Structure):
-    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+if sys.platform == "darwin":
+    import ctypes
+    import ctypes.util
 
+    class _NSPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 
-class _NSRect(ctypes.Structure):
-    _fields_ = [("origin", _NSPoint), ("size", _NSSize)]
+    class _NSSize(ctypes.Structure):
+        _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+    class _NSRect(ctypes.Structure):
+        _fields_ = [("origin", _NSPoint), ("size", _NSSize)]
 
 
 def is_supported() -> bool:
@@ -63,6 +66,8 @@ def is_supported() -> bool:
 def _runtime():
     """Load libobjc once; None if it is unavailable for any reason."""
     global _objc, _objc_failed
+    if not is_supported():
+        return None
     if _objc is not None or _objc_failed:
         return _objc
     try:
@@ -79,7 +84,7 @@ def _runtime():
     return _objc
 
 
-def _send(obj, selector, *args, argtypes=None, restype=ctypes.c_void_p):
+def _send(obj, selector, *args, argtypes=None, restype=_POINTER_RESULT):
     """Call an Objective-C method.
 
     objc_msgSend is variadic in its C declaration, and on arm64 variadic and
@@ -90,6 +95,8 @@ def _send(obj, selector, *args, argtypes=None, restype=ctypes.c_void_p):
     objc = _runtime()
     if objc is None:
         return None
+    if restype is _POINTER_RESULT:
+        restype = ctypes.c_void_p
     # NSRect is a 32-byte struct. Intel macOS returns it via a hidden output
     # pointer, which objc_msgSend_stret accounts for before reading self/_cmd.
     # Regular objc_msgSend instead treats that pointer as an Objective-C

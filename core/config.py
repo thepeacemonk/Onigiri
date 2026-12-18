@@ -6,9 +6,14 @@ from aqt import mw
 
 from . import safe_storage
 from ..gamification.oneko.preferences import migrate_layout as _migrate_oneko_layout
+from ..integrations.kioku import uses_kioku_webviews
 
 DEFAULT_ACCENT_COLOR = "#33AEBF"
 DEFAULT_PROFILE_LEVEL_COLOR = "#95D5E0"
+
+
+def default_reviewer_dock_mode():
+    return "island" if uses_kioku_webviews() else "static"
 
 
 def get_collection_config(key, default=None, col=None):
@@ -504,7 +509,7 @@ DEFAULTS = {
     "onigiri_reviewer_slideshow_images": [],
     "onigiri_reviewer_slideshow_interval": 10,
     # --- Reviewer Header Dock ---
-    "onigiri_reviewer_dock_mode": "static",  # "static", "minimal", "island"
+    "onigiri_reviewer_dock_mode": None,  # Follow the platform until a style is saved.
     "onigiri_island_notification_style": "expanding",
     "onigiri_reviewer_dock_icons": {},
     "onigiri_reviewer_dock_icon_colors_light": {},

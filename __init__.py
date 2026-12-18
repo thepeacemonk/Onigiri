@@ -83,7 +83,7 @@ from .api import sidebar as sidebar_api
 from .api import bento as bento_api
 from .integrations import fsrs_helper_integration
 from .rendering import learner_stats_widget
-from .integrations import mac_titlebar
+from .integrations import kioku, mac_titlebar
 from .core.sync import onigiri_sync
 
 addon_path = os.path.dirname(__file__)
@@ -252,6 +252,17 @@ def stylesheet_link(filename: str) -> str:
 
 
 def inject_menu_files(web_content, context):
+    fallback = getattr(getattr(mw, "deckBrowser", None), "_onigiri_native_fallback", False)
+    if fallback and (
+        isinstance(context, DeckBrowser)
+        or (getattr(mw, "state", None) == "deckBrowser" and (
+            isinstance(context, (Toolbar, BottomBar))
+            or type(context).__name__ in {"TopToolbar", "BottomToolbar"}
+        ))
+    ):
+        # Check before reading config: malformed optional settings may be the
+        # very reason we are recovering the native list and native controls.
+        return
     conf = config.get_config_readonly()
 
     def safe_fragment(label, generator):
@@ -274,6 +285,8 @@ def inject_menu_files(web_content, context):
     )
     if _things_theme_selected(conf) and is_deck_browser:
         _load_things_theme().on_webview_will_set_content(web_content, context)
+        if kioku.uses_kioku_webviews():
+            web_content.head += stylesheet_link("kioku_deck_browser.css")
         return
     # Anki's styles select palettes by night-mode classes. Apply the shared
     # override only to Onigiri's surfaces; the reviewer card retains its own
@@ -810,6 +823,15 @@ def inject_menu_files(web_content, context):
                 # traffic lights now that the page starts at the window's edge.
                 web_content.head += mac_titlebar.inset_css("toolbar")
 
+    if kioku.uses_kioku_webviews():
+        if is_deck_browser:
+            web_content.head += stylesheet_link("kioku_deck_browser.css")
+        elif is_reviewer_bottom_bar:
+            web_content.head += (
+                "<script>document.documentElement.classList.add('onigiri-kioku-reviewer');</script>"
+                + stylesheet_link("kioku_reviewer.css")
+            )
+
 # Delegate to the webview_handlers module
 _on_webview_cmd = webview_handlers.handle_webview_cmd
 
@@ -959,7 +981,10 @@ def setup_global_hooks():
     # Move UI patching to initial_setup so it happens after mw.col is initialized.
     # We rely on using 'wrap' for compatibility, so it's safe to run this later.
     patcher.apply_patches()
-    patcher.install_main_webview_resize_repaint_guard()
+    from .core import webengine_diagnostics
+    webengine_diagnostics.install(mw)
+    if not kioku.uses_kioku_webviews():
+        patcher.install_main_webview_resize_repaint_guard()
     bento_api.register_api()
     bento_api.ensure_bento_shortcut()
     from .core.settings_shortcut import install_settings_shortcut
@@ -1098,10 +1123,6 @@ def on_profile_did_open():
     # appears once there is something useful to open.
     QTimer.singleShot(1200, bento_api.ensure_bento_shortcut)
 
-    # Check for sync conflicts on startup
-    if onigiri_sync.is_enabled():
-        QTimer.singleShot(1000, on_sync_did_finish)
-
     # Show birthday popup if it's the user's birthday (requires mw.col)
     # Delay to ensure the main window is fully rendered before opening a dialog.
     def maybe_show_birthday_popup():
@@ -1159,6 +1180,13 @@ _anki_render_deck_node = DeckBrowser._render_deck_node
 
 
 def _render_selected_deck_browser(deck_browser, *args, **kwargs):
+    if (getattr(deck_browser, "_onigiri_native_fallback", False)
+            and getattr(deck_browser, "_onigiri_native_fallback_collection", None) is deck_browser.mw.col):
+        # Keep this profile session on one renderer. Native _renderPage is
+        # asynchronous; switching back early can style its late result as a
+        # dashboard. Native failures can still be retried by a later refresh.
+        return _anki_render_page(deck_browser, reuse=False)
+    deck_browser._onigiri_native_fallback_collection = None
     # Ready-to-go filtered decks are hidden from both deck lists. Restore any
     # unfinished cards before either renderer calculates the visible counts.
     try:
@@ -1168,18 +1196,39 @@ def _render_selected_deck_browser(deck_browser, *args, **kwargs):
     except Exception as exc:
         print(f"Onigiri: could not restore Ready-to-go cards: {exc}")
 
-    conf = config.get_config_readonly()
-    if _things_theme_selected(conf):
-        return _anki_render_page(deck_browser, *args, **kwargs)
-    _close_things_inline_embeds()
-    if _shima_theme_selected(conf):
-        return shima_theme.render_deck_browser(deck_browser, *args, **kwargs)
-    return onigiri_renderer.render_onigiri_deck_browser(
-        deck_browser, *args, **kwargs
-    )
+    deck_browser._onigiri_native_fallback = False
+    try:
+        conf = config.get_config_readonly()
+        if _things_theme_selected(conf):
+            return _anki_render_page(deck_browser, *args, **kwargs)
+        _close_things_inline_embeds()
+        if _shima_theme_selected(conf):
+            return shima_theme.render_deck_browser(deck_browser, *args, **kwargs)
+        return onigiri_renderer.render_onigiri_deck_browser(
+            deck_browser, *args, **kwargs
+        )
+    except Exception:
+        if getattr(deck_browser.mw, "col", None) is None:
+            raise
+        import traceback
+
+        traceback.print_exc()
+        # Profile-session fallback, retried after reopen/restart. Saved themes,
+        # filters, games and layouts are not rewritten or reset.
+        deck_browser._onigiri_native_fallback = True
+        deck_browser._onigiri_native_fallback_collection = deck_browser.mw.col
+        _close_things_inline_embeds()
+        # Fetch fresh native RenderData: a failed custom render can leave a
+        # partial cache, and native rendering completes asynchronously.
+        result = _anki_render_page(deck_browser, reuse=False)
+        patcher._set_web_visible(mw.toolbar.web, True)
+        patcher._set_web_visible(mw.bottomWeb, True)
+        return result
 
 
 def _render_selected_deck_node(deck_browser, *args, **kwargs):
+    if getattr(deck_browser, "_onigiri_native_fallback", False):
+        return _anki_render_deck_node(deck_browser, *args, **kwargs)
     conf = config.get_config_readonly()
     if _things_theme_selected(conf):
         return _anki_render_deck_node(deck_browser, *args, **kwargs)
@@ -1190,6 +1239,9 @@ DeckBrowser._renderPage = _render_selected_deck_browser
 DeckBrowser._render_deck_node = _render_selected_deck_node
 
 def on_deck_browser_did_render(deck_browser: DeckBrowser):
+    if getattr(deck_browser, "_onigiri_native_fallback", False):
+        patcher._update_toolbar_visibility(mw.state, mw.state)
+        return
     conf = config.get_config_readonly()
     if _things_theme_selected(conf):
         _load_things_theme().on_deck_browser_did_render(deck_browser)
@@ -1208,7 +1260,7 @@ def on_deck_browser_did_render(deck_browser: DeckBrowser):
 
 def on_things_deck_browser_will_render_content(deck_browser, content):
     """Add Kome's native-renderer content only while that theme is active."""
-    if _things_theme_selected():
+    if not getattr(deck_browser, "_onigiri_native_fallback", False) and _things_theme_selected():
         _load_things_theme().on_deck_browser_will_render_content(
             deck_browser, content
         )
@@ -1243,33 +1295,80 @@ def on_sync_will_start():
         safe_storage.flush_pending()
     except Exception as e:
         print(f"[Onigiri] storage flush failed: {e}")
-    if onigiri_sync.is_enabled():
-        onigiri_sync.pack_user_files()
+    if onigiri_sync.is_enabled() and mw.pm.media_syncing_enabled() and onigiri_sync.media_has_synced():
+        try:
+            onigiri_sync.pack_user_files()
+        except Exception as exc:
+            print(f"Onigiri Sync: could not prepare the media snapshot: {exc}")
 
 def on_sync_did_finish():
-    """Called after Anki sync finishes - check for new Onigiri data."""
+    """Refresh Anki's collection sync indicator."""
     update_sync_status_indicator()
-    if not onigiri_sync.is_enabled():
+
+
+_onigiri_applying_media_sync = False
+
+
+def _apply_onigiri_sync_choice(collection, profile, cloud, choice, resolving=False):
+    global _onigiri_applying_media_sync
+    try:
+        if mw.col is not collection or mw.pm.name != profile or not onigiri_sync.is_enabled():
+            return
+        if not safe_storage.flush_pending():
+            return
+        if choice == "cloud":
+            if not onigiri_sync.unpack_user_files(cloud):
+                return
+            from .core.refresh import schedule_ui_refresh
+
+            schedule_ui_refresh(0)
+            if not resolving:
+                return
+        elif choice != "local":
+            return
+
+        path = onigiri_sync.get_sync_file_path()
+        previous = os.stat(path).st_mtime_ns if path and os.path.isfile(path) else None
+        if not onigiri_sync.pack_user_files(force=cloud is not None, resolved=cloud):
+            return
+        # On first sync, pull before publishing. A conflict choice or a change
+        # made during sync may also have produced a new snapshot just now.
+        if path and os.path.isfile(path) and os.stat(path).st_mtime_ns != previous:
+            mw.media_syncer.start()
+    except Exception as exc:
+        print(f"Onigiri Sync: could not process completed media sync: {exc}")
+    finally:
+        _onigiri_applying_media_sync = False
+
+
+def on_onigiri_media_sync_progress(progress):
+    from aqt.utils import tr as anki_tr
+
+    global _onigiri_applying_media_sync
+    if (_onigiri_applying_media_sync or progress != anki_tr.sync_media_complete() or not mw.col
+            or not mw.pm.media_syncing_enabled() or not onigiri_sync.is_enabled()):
         return
+    _onigiri_applying_media_sync = True
+    try:
+        if not safe_storage.flush_pending():
+            _onigiri_applying_media_sync = False
+            return
+        collection, profile = mw.col, mw.pm.name
+        onigiri_sync.mark_media_synced()
+        cloud = onigiri_sync.cloud_archive()
+        if cloud is not None and onigiri_sync.needs_resolution(cloud):
+            from .dialogs.sync_ui import show_sync_conflict_dialog
 
-    conflict = onigiri_sync.check_conflict()
-    if conflict == 'cloud_newer':
-        from .dialogs.sync_ui import show_sync_conflict_dialog
+            show_sync_conflict_dialog(
+                mw, cloud,
+                lambda choice: _apply_onigiri_sync_choice(collection, profile, cloud, choice, resolving=True),
+            )
+        else:
+            _apply_onigiri_sync_choice(collection, profile, cloud, "cloud" if cloud else "local")
+    except Exception as exc:
+        _onigiri_applying_media_sync = False
+        print(f"Onigiri Sync: could not open the media snapshot: {exc}")
 
-        # Cloud data is newer, ask user what to do
-        choice = show_sync_conflict_dialog(mw)
-        if choice == 'cloud':
-            onigiri_sync.unpack_user_files()
-            # Reload Onigiri modules or notify user to restart? For now, just tool tip
-            from .ui_kit.onigiri_notifications import notify_info as showInfo
-            showInfo(tr("sync_data_updated"))
-        elif choice == 'local':
-            # User wants to keep local, so pack it again to set as definitive
-            onigiri_sync.pack_user_files(force=True)
-    elif conflict == 'local_newer':
-        # This shouldn't happen immediately after sync unless something is weird
-        # but we can pack just in case
-        onigiri_sync.pack_user_files()
 
 def on_state_change(new_state, old_state):
     """Called when Anki's state changes - update sync indicator."""
@@ -1505,6 +1604,7 @@ gui_hooks.webview_did_receive_js_message.append(on_things_js_message)
 gui_hooks.state_did_change.append(on_state_change)
 # Update sync status after sync completes
 gui_hooks.sync_did_finish.append(on_sync_did_finish)
+gui_hooks.media_sync_did_progress.append(on_onigiri_media_sync_progress)
 # Update sync status after operations that modify the collection
 gui_hooks.operation_did_execute.append(lambda *args: update_sync_status_indicator())
 # Update sync status when sync status changes

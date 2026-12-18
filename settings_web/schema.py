@@ -3465,7 +3465,7 @@ def _reviewer_dock_section():
             "type": "choice",
             "label": tr("reviewer_dock_mode", "Dock Style"),
             "bind": {"kind": "config", "key": "onigiri_reviewer_dock_mode"},
-            "default": "static",
+            "default": config.default_reviewer_dock_mode(),
             "advanced": False,
             "options": [
                 {"value": "static", "label": tr("reviewer_dock_static", "Static")},

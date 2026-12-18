@@ -2144,11 +2144,19 @@ class NookLevelManager:
         # to _get_gamification_state() for mock managers in unit tests.
         rd = getattr(self._gamification_manager, "restaurant_data", None)
         if rd is not None:
+            # The header can be hidden, so get_progress() may never have run
+            # before the first answer after an upgrade/difficulty change.
+            # Migrate before _add_xp overwrites the saved level with one from
+            # the new curve, otherwise the evidence for the old curve is lost.
+            if (not getattr(rd, "migrated", False)
+                    or getattr(rd, "xp_multiplier", None) != self._get_difficulty_multiplier()
+                    or int(getattr(rd, "taiyaki_coins", 0) or 0) < 0):
+                self.get_progress()
             previous_total = max(0, int(getattr(rd, "total_xp", restaurant_conf.get("total_xp", 0)) or 0))
             current_coins = int(getattr(rd, "taiyaki_coins", 0) or 0)
             _daily_special_cached = getattr(rd, "daily_special", None) or {}
         else:
-            game_state = self._get_gamification_state()
+            game_state = self._ensure_progression_curve(self._get_gamification_state())
             previous_total = max(0, int(game_state.get("total_xp", restaurant_conf.get("total_xp", 0))))
             current_coins = int(game_state.get("taiyaki_coins") or 0)
             _daily_special_cached = game_state.get("daily_special", {})

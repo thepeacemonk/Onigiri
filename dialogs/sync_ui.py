@@ -15,16 +15,17 @@ class SyncConflictDialog(QDialog):
     Dialog shown when there is a difference between local and cloud data.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, cloud=None):
         super().__init__(parent)
         self.setWindowTitle(_branded_title(tr("sync_conflict_title")))
         self.setWindowIcon(QIcon(_info_dialog_icon_pixmap(size=36)))
-        self.setFixedWidth(500)
+        screen = self.screen()
+        self.setFixedWidth(min(500, max(260, screen.availableGeometry().width() - 24)) if screen else 500)
         self.result_choice = None # 'local' or 'cloud'
 
-        self._setup_ui()
+        self._setup_ui(cloud)
 
-    def _setup_ui(self):
+    def _setup_ui(self, cloud):
         is_dark = theme_manager.night_mode
         palette = _info_dialog_palette()
         bg_color = palette["panel"]
@@ -57,11 +58,11 @@ class SyncConflictDialog(QDialog):
         layout.addWidget(desc)
 
         # Comparison Area
-        comp_layout = QHBoxLayout()
+        comp_layout = QVBoxLayout() if self.width() < 440 else QHBoxLayout()
         comp_layout.setSpacing(15)
 
         local_time = onigiri_sync.get_local_mtime()
-        cloud_time = onigiri_sync.get_cloud_mtime()
+        cloud_time = onigiri_sync.get_cloud_mtime(cloud)
 
         self.local_card = self._create_info_card(
             tr("sync_local_device"), 
@@ -79,7 +80,7 @@ class SyncConflictDialog(QDialog):
         layout.addLayout(comp_layout)
 
         # Action Buttons
-        btn_layout = QHBoxLayout()
+        btn_layout = QVBoxLayout() if self.width() < 440 else QHBoxLayout()
         btn_layout.setSpacing(12)
 
         self.keep_local_btn = QPushButton(tr("sync_keep_local"))
@@ -172,11 +173,14 @@ class SyncConflictDialog(QDialog):
         self.result_choice = 'cloud'
         self.accept()
 
-def show_sync_conflict_dialog(parent=None):
-    dialog = SyncConflictDialog(parent)
-    try:
-        if dialog.exec():
-            return dialog.result_choice
-        return None
-    finally:
-        dialog.deleteLater()
+def show_sync_conflict_dialog(parent, cloud, on_decision):
+    dialog = SyncConflictDialog(parent, cloud)
+
+    def finish(result):
+        try:
+            on_decision(dialog.result_choice if result else None)
+        finally:
+            dialog.deleteLater()
+
+    dialog.finished.connect(finish)
+    dialog.open()
