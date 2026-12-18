@@ -2690,6 +2690,16 @@ def _resolved_deck_icon(
     }
 
 
+def _deck_card_progress_by_deck():
+    try:
+        from ..rendering.overview_stats import collect_deck_card_progress
+
+        return collect_deck_card_progress(mw.col)
+    except Exception:
+        # Unknown progress must stay unknown, never become a fabricated 100%.
+        return None
+
+
 def _full_deck_tree_payload(tree=None) -> list:
     """Flat list of EVERY deck (top + descendants), tagged with depth and
     counts. Used to render the home-page deck list with the same JS render
@@ -2700,6 +2710,7 @@ def _full_deck_tree_payload(tree=None) -> list:
         if tree is None:
             tree = mw.col.sched.deck_due_tree()
         studied = _studied_today_by_deck()
+        card_progress = _deck_card_progress_by_deck()
         stored_icons = _custom_deck_icons()
         try:
             current_did = int(mw.col.decks.get_current_id())
@@ -2760,6 +2771,15 @@ def _full_deck_tree_payload(tree=None) -> list:
                 ),
             }
             icon = _resolved_deck_icon(did, stored_icons)
+            if card_progress is not None:
+                learned, pool = card_progress.get(did, (0, 0))
+                direct_children = [child for child in kid_rows if child["depth"] == depth + 1]
+                row["progress_learned"] = learned + sum(child["progress_learned"] for child in direct_children)
+                row["progress_total"] = pool + sum(child["progress_total"] for child in direct_children)
+                row["progress_percent"] = (
+                    max(0, min(100, round(row["progress_learned"] / row["progress_total"] * 100)))
+                    if row["progress_total"] > 0 else None
+                )
             if icon:
                 row["icon"] = icon
             return [row] + kid_rows

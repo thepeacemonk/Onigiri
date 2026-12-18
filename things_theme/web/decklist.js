@@ -216,16 +216,14 @@
       var parentDid = depth > 0 && ancestors[depth - 1]
         ? ancestors[depth - 1].did
         : null;
-      // "Done today" is backend-supplied (home tree only — the congrats
-      // list's filtered tree doesn't compute it); missing means the
-      // progress bar just renders as an empty rail with no percent.
-      var done = (typeof d.done === "number") ? d.done : null;
       var due = (d.learn || 0) + (d.review || 0);
-      // Only a deck with actual study today shows a filled bar + percent —
-      // due-but-untouched decks get an empty rail, same as the reference.
+      // Match the deck overview: learned cards / active learning pool,
+      // including descendants. Daily limits and repeated answers must not
+      // make a mostly-new deck look complete (#445).
       var progressPct = null;
-      if (done != null && done > 0) {
-        progressPct = Math.round((done / (done + due)) * 100);
+      if (Number.isFinite(d.progress_percent)) {
+        // The backend also uses the overview's rounding, including .5 ties.
+        progressPct = Math.max(0, Math.min(100, d.progress_percent));
       }
       out.push({
         did: d.did,
@@ -296,8 +294,7 @@
     return '<span class="' + cls + '">' + (n ? n : '') + '</span>';
   }
 
-  // Progress cell: a thin rail + (when the deck was actually studied
-  // today) a filled portion and a trailing percent. The percent span is
+  // Progress cell: a thin rail + known deck completion and percent. The span is
   // ALWAYS rendered, even empty — if it only appeared on rows with a
   // number, the track next to it would be a different width than the
   // track on every plain row above/below it (which has no percent to

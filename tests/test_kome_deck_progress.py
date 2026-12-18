@@ -21,6 +21,7 @@ class KomeDeckProgressTests(unittest.TestCase):
             "mw": mw,
             "_studied_today_by_deck": lambda: {1: 1, 2: 2, 3: 3, 4: 4},
             "_custom_deck_icons": lambda: {},
+            "_deck_card_progress_by_deck": lambda: None,
             "_is_internal_ready_deck": lambda name: False,
             "_resolved_deck_icon": lambda did, icons: None,
         }

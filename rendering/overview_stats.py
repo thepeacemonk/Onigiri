@@ -138,6 +138,21 @@ def collect_deck_overview_stats(col: Any) -> DeckOverviewStats:
     )
 
 
+def collect_deck_card_progress(col: Any) -> dict:
+    """Own-deck learned/pool counts, using the overview's card-state rules.
+
+    One grouped query for the whole list; parents aggregate these counts in
+    the tree instead of averaging percentages or counting today's reviews.
+    """
+    rows = col.db.all("""
+        select did,
+            coalesce(sum(case when queue in (1, 2, 3) then 1 else 0 end), 0),
+            coalesce(sum(case when queue not in (-1, -2, -3) then 1 else 0 end), 0)
+        from cards group by did
+    """)
+    return {int(did): (int(learned), int(pool)) for did, learned, pool in rows}
+
+
 def _format_date(value: date) -> str:
     """Format with Onigiri's selected locale, with an ISO fallback."""
     try:
