@@ -14777,10 +14777,9 @@
       return !!(target && target.closest && (target.closest(".osw-gal-del") || target.closest(".osw-gal-confirm")));
     }
 
-    // Hold for 3 seconds (the card trembles the whole time) — release while
-    // it's trembling fast (.is-ready) to apply, release early to cancel.
-    // Same shape as the Reset hold below, just per-card and with a tremble
-    // instead of a fill.
+    // Single-click (or Enter/Space on the button) applies the theme
+    // immediately; nested delete/confirm controls stop propagation and are
+    // also ignored here so clicking them never switches themes.
     function makeThemeTile(theme, kind, onDelete) {
       const tile = el("button", "osw-theme-tile");
       tile.type = "button";
@@ -14800,28 +14799,6 @@
       wrap.appendChild(peekB);
       wrap.appendChild(makeArt(colors));
 
-      // Nothing else on the card explains the hold gesture up front — this
-      // fades in on hover (before the user has pressed anything) and fades
-      // back out the moment they actually start holding, handing off to the
-      // tremble + accent ring as the "keep going" feedback instead of
-      // cluttering the card while they're mid-gesture.
-      const holdHint = el("span", "osw-theme-hold-hint");
-      holdHint.innerHTML =
-        '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2">' +
-        '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>';
-      holdHint.appendChild(document.createTextNode(str("theme_hold_hint", "Hold 3s to apply")));
-      wrap.appendChild(holdHint);
-
-      // Elapsed/remaining while actually holding: a thin bar across the
-      // bottom edge, filling over exactly the same 3000ms as the timer below
-      // (so "how much is left" is never a guess) via a real CSS transition,
-      // not a stepped JS-driven animation — smoother, and it can't drift out
-      // of sync with the setTimeout that decides when release counts.
-      const holdProgress = el("span", "osw-theme-hold-progress");
-      const holdProgressFill = el("span", "osw-theme-hold-progress-fill");
-      holdProgress.appendChild(holdProgressFill);
-      wrap.appendChild(holdProgress);
-
       tile.appendChild(wrap);
 
       const foot = el("span", "osw-theme-foot");
@@ -14837,79 +14814,34 @@
       foot.appendChild(sub);
       tile.appendChild(foot);
 
-      let holdTimer = null;
-      let isReady = false;
+      function isNestedInteractiveControl(target) {
+        if (!target) return false;
+        if (isDeleteControl(target)) return true;
+        const control = target.closest && target.closest("button, [role='button']");
+        return !!(control && control !== tile);
+      }
 
-      function startHold(e) {
+      function applySelectedTheme(e) {
         if (e && e.button !== undefined && e.button !== 0) return;
-        if (e && isDeleteControl(e.target)) return;
+        if (e && isNestedInteractiveControl(e.target)) return;
         if (tile.classList.contains("is-confirming") || tile.classList.contains("is-busy")) return;
-        isReady = false;
-        tile.classList.add("is-holding");
-        // Force the reset below to actually apply before starting the fill —
-        // without a reflow in between, the browser coalesces "0% then 100%"
-        // into just "100%" and the bar jumps full instead of filling.
-        holdProgressFill.style.transition = "none";
-        holdProgressFill.style.width = "0%";
-        void holdProgressFill.offsetWidth;
-        holdProgressFill.style.transition = "width 3000ms linear";
-        holdProgressFill.style.width = "100%";
-        holdTimer = setTimeout(function () {
-          isReady = true;
-          tile.classList.add("is-ready");
-          bridge("osw:haptic:1");
-        }, 3000);
+        bridge("osw:haptic:2");
+        tile.classList.add("is-busy");
+        call("osw:theme_apply:" + JSON.stringify({ kind: kind, name: theme.name })).then(function (res) {
+          tile.classList.remove("is-busy");
+          if (!res || !res.ok) { toast((res && res.error) || str("autosave_error", "Could not save")); return; }
+          if (res.palettes) {
+            CTX.thingsPreview = CTX.thingsPreview || {};
+            CTX.thingsPreview.palettes = res.palettes;
+          }
+          if (res.accent) CTX.accent = res.accent;
+          applyTheme();
+          applyThemeRefresh(res.refresh, res.preview);
+          toast(str("theme_applied_toast", "Theme applied:") + " " + theme.name);
+        });
       }
 
-      function resetProgressBar() {
-        // Snap back quickly rather than reversing over the same 3s — a
-        // released hold should look cancelled immediately, not like it's
-        // rewinding in slow motion.
-        holdProgressFill.style.transition = "width 150ms ease-out";
-        holdProgressFill.style.width = "0%";
-      }
-
-      function endHold(e) {
-        if (e && e.button !== undefined && e.button !== 0) return;
-        tile.classList.remove("is-holding");
-        tile.classList.remove("is-ready");
-        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-        if (isReady) {
-          isReady = false;
-          bridge("osw:haptic:2");
-          tile.classList.add("is-busy");
-          resetProgressBar();
-          call("osw:theme_apply:" + JSON.stringify({ kind: kind, name: theme.name })).then(function (res) {
-            tile.classList.remove("is-busy");
-            if (!res || !res.ok) { toast((res && res.error) || str("autosave_error", "Could not save")); return; }
-            if (res.palettes) {
-              CTX.thingsPreview = CTX.thingsPreview || {};
-              CTX.thingsPreview.palettes = res.palettes;
-            }
-            if (res.accent) CTX.accent = res.accent;
-            applyTheme();
-            applyThemeRefresh(res.refresh, res.preview);
-            toast(str("theme_applied_toast", "Theme applied:") + " " + theme.name);
-          });
-        } else {
-          resetProgressBar();
-        }
-      }
-
-      function cancelHold() {
-        tile.classList.remove("is-holding");
-        tile.classList.remove("is-ready");
-        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-        isReady = false;
-        resetProgressBar();
-      }
-
-      tile.addEventListener("mousedown", startHold);
-      tile.addEventListener("mouseup", endHold);
-      tile.addEventListener("mouseleave", cancelHold);
-      tile.addEventListener("touchstart", function (e) { startHold(e); }, { passive: true });
-      tile.addEventListener("touchend", endHold);
-      tile.addEventListener("touchcancel", cancelHold);
+      tile.addEventListener("click", applySelectedTheme);
 
       if (onDelete) {
         const del = el("span", "osw-gal-del");

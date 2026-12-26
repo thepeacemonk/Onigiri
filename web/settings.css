@@ -5090,9 +5090,14 @@ html body button.osw-gal-import:active { background: var(--osw-accent); }
   background: none;
   border: 1px solid transparent !important;
   text-align: left;
+  cursor: pointer;
   transition: transform 160ms ease;
 }
 .osw-theme-tile:hover { z-index: 2; }
+.osw-theme-tile:focus-visible { outline: none; }
+.osw-theme-tile:focus-visible .osw-theme-art {
+  box-shadow: 0 0 0 2px var(--osw-accent), 0 8px 18px var(--osw-shadow);
+}
 .osw-theme-tile.is-busy { opacity: 0.6; pointer-events: none; }
 /* The delete "x" and its confirm overlay are the .osw-gal-* classes shared
    with the gallery popover — theme tiles need the same hover-reveal rule,
@@ -5101,23 +5106,6 @@ html body button.osw-gal-import:active { background: var(--osw-accent); }
 .osw-theme-tile:focus-within .osw-gal-del { opacity: 1; }
 .osw-theme-tile.is-confirming .osw-gal-confirm { display: flex; }
 .osw-theme-tile.is-confirming .osw-gal-del { display: none; }
-
-/* Hold to apply: a gentle continuous tremble is the only progress indicator
-   (no ring, no fill bar) — it reads as "this is charging up", and a faster,
-   tighter tremble plus an accent outline at the 3s mark reads as "let go
-   now". Applying only happens from mouseup while .is-ready is set. */
-@keyframes oswThemeTremble {
-  0%, 100% { transform: translate(0, 0) rotate(0deg); }
-  20% { transform: translate(-1.1px, 0.6px) rotate(-0.35deg); }
-  40% { transform: translate(1.2px, -0.4px) rotate(0.3deg); }
-  60% { transform: translate(-0.8px, -0.6px) rotate(-0.25deg); }
-  80% { transform: translate(0.9px, 0.5px) rotate(0.3deg); }
-}
-.osw-theme-tile.is-holding .osw-theme-art { animation: oswThemeTremble 260ms ease-in-out infinite; }
-.osw-theme-tile.is-ready .osw-theme-art {
-  animation: oswThemeTremble 130ms ease-in-out infinite;
-  box-shadow: 0 0 0 2px var(--osw-accent), 0 10px 22px var(--osw-shadow);
-}
 
 /* Three of the theme's own colors as solid stacked bands, each one dipping
    into the one above with a wide rounded "wave" edge instead of a straight
@@ -5183,67 +5171,6 @@ html body button.osw-gal-import:active { background: var(--osw-accent); }
   opacity: 0.75;
   transform: translate(-7px, 10px) rotate(-4.5deg);
 }
-
-/* Hold-to-apply affordance: invisible until hovered (nothing else on the
-   card hints that pressing does anything), then gone the instant the hold
-   actually starts — the tremble and the accent ring at the 3s mark take
-   over as feedback from there, so this never has two things talking at
-   once. */
-.osw-theme-hold-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 8px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 9px;
-  border-radius: var(--osw-radius-pill);
-  background: rgba(20, 20, 22, 0.72);
-  color: #ffffff;
-  font-size: 9.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%, 4px);
-  transition: opacity 160ms ease, transform 160ms ease;
-}
-.osw-theme-tile:hover .osw-theme-hold-hint { opacity: 1; transform: translate(-50%, 0); }
-.osw-theme-tile.is-holding .osw-theme-hold-hint,
-.osw-theme-tile.is-ready .osw-theme-hold-hint,
-.osw-theme-tile.is-busy .osw-theme-hold-hint,
-.osw-theme-tile.is-confirming .osw-theme-hold-hint { opacity: 0; }
-
-/* Elapsed/remaining while actually pressed: a thin bar across the bottom
-   edge, hidden until .is-holding so it never competes with the hover hint
-   above — the two hand off to each other, never both on screen at once. The
-   fill's own width transition (set inline in JS, exactly 3000ms linear) is
-   what does the animating; these rules just show/hide the track. */
-.osw-theme-hold-progress {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  height: 4px;
-  z-index: 4;
-  border-radius: var(--osw-radius-pill);
-  background: rgba(255, 255, 255, 0.28);
-  opacity: 0;
-  transition: opacity 150ms ease;
-  pointer-events: none;
-  overflow: hidden;
-}
-.osw-theme-tile.is-holding .osw-theme-hold-progress,
-.osw-theme-tile.is-ready .osw-theme-hold-progress { opacity: 1; }
-.osw-theme-hold-progress-fill {
-  display: block;
-  height: 100%;
-  width: 0%;
-  border-radius: var(--osw-radius-pill);
-  background: #ffffff;
-}
-.osw-theme-tile.is-ready .osw-theme-hold-progress-fill { background: var(--osw-accent); }
 
 .osw-theme-foot { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
 .osw-theme-name {
