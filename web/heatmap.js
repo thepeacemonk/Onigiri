@@ -405,7 +405,10 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             active?.removeAttribute('data-tooltip-active');
             active = cell;
             active.setAttribute('data-tooltip-active', '');
-            if (container.classList.contains('heatmap-native-square')) {
+            if (
+                container.classList.contains('heatmap-native-square')
+                || container.classList.contains('heatmap-has-stroke-hover')
+            ) {
                 outline?.remove();
             } else {
                 outline ||= createDayOutline();
@@ -643,29 +646,31 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             tip.style.top = clamp(above >= 0 ? above : anchor.y + 12, 0, height - tip.offsetHeight) + 'px';
         }
 
-        function projectColumns(width, height, lift) {
-            const turn = 14 * Math.PI / 180;
-            const tilt = 54 * Math.PI / 180;
-            const sin = Math.sin(turn);
-            const cos = Math.cos(turn);
-            const sinTilt = Math.sin(tilt);
-            const cosTilt = Math.cos(tilt);
-            const depth = (x, z) => x * sin + z * cos;
-            const boardDepth = weeks * Math.abs(sin) + 7 * cos;
-            const relief = 4.2 * lift * sinTilt;
-            const scale = Math.min(Math.max(1, width - 18) / (weeks * cos + 7 * Math.abs(sin)),
-                Math.max(1, height - 18) / (boardDepth * cosTilt + relief));
-            const project = (x, z, y) => {
-                x -= weeks / 2;
-                z -= 3.5;
-                return {
-                    x: width / 2 + scale * (x * cos - z * sin),
-                    y: height / 2 + scale * (depth(x, z) * cosTilt - y * sinTilt + relief / 2)
-                };
-            };
+        const TERRAIN_TURN = 14 * Math.PI / 180;
+        const TERRAIN_TILT = 54 * Math.PI / 180;
+        const TERRAIN_SIN = Math.sin(TERRAIN_TURN);
+        const TERRAIN_COS = Math.cos(TERRAIN_TURN);
+        const TERRAIN_SIN_TILT = Math.sin(TERRAIN_TILT);
+        const TERRAIN_COS_TILT = Math.cos(TERRAIN_TILT);
+        const terrainDepth = (x, z) => x * TERRAIN_SIN + z * TERRAIN_COS;
+        const terrainBoardDepth = weeks * Math.abs(TERRAIN_SIN) + 7 * TERRAIN_COS;
+        const orderedTiles = tiles.slice().sort((a, b) => terrainDepth(a.col, a.row) - terrainDepth(b.col, b.row));
+        let cachedFootprint = null;
+        let cachedOutlines = null;
+        let scratchFx = new Float64Array(0);
+        let scratchFy = new Float64Array(0);
 
-            const ordered = tiles.slice().sort((a, b) => depth(a.col, a.row) - depth(b.col, b.row));
-            const outlines = footprint.map((outline) => {
+        function ensureScratch(size) {
+            if (scratchFx.length < size) {
+                scratchFx = new Float64Array(size);
+                scratchFy = new Float64Array(size);
+            }
+        }
+
+        function getOutlines() {
+            if (cachedFootprint === footprint && cachedOutlines) return cachedOutlines;
+            cachedFootprint = footprint;
+            cachedOutlines = footprint.map((outline) => {
                 // Join consecutive visible edges into a single wall so
                 // antialiasing does not leave seams between short segments.
                 const strips = [];
@@ -673,7 +678,7 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 for (let i = 0; i < outline.length; i++) {
                     const j = (i + 1) % outline.length;
                     const dx = outline[j][0] - outline[i][0], dz = outline[j][1] - outline[i][1];
-                    if (depth(dz, -dx) <= 0) {
+                    if (terrainDepth(dz, -dx) <= 0) {
                         strip = null;
                         continue;
                     }
@@ -690,28 +695,69 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 }
                 return { outline, strips };
             });
-            return ordered.map((day) => {
+            return cachedOutlines;
+        }
+
+        function projectColumns(width, height, lift) {
+            const sin = TERRAIN_SIN, cos = TERRAIN_COS;
+            const sinTilt = TERRAIN_SIN_TILT, cosTilt = TERRAIN_COS_TILT;
+            const relief = 4.2 * lift * sinTilt;
+            const scale = Math.min(Math.max(1, width - 18) / (weeks * cos + 7 * Math.abs(sin)),
+                Math.max(1, height - 18) / (terrainBoardDepth * cosTilt + relief));
+            const halfWeeks = weeks / 2;
+            const halfW = width / 2;
+            const halfH = height / 2;
+            const halfRelief = relief / 2;
+            const halfWidth = scale * (cos + sin) / 2;
+            const halfDepth = halfWidth * cosTilt;
+            const outlines = getOutlines();
+            const shadeCache = new Map();
+
+            return orderedTiles.map((day) => {
                 const top = new Path2D();
                 const sides = new Path2D();
                 const rise = day.height * lift;
-                for (const { outline, strips } of outlines) {
-                    const floor = outline.map(([x, z]) => project(day.col + 0.08 + x * 0.84, day.row + 0.08 + z * 0.84, 0));
-                    const ceiling = floor.map(({ x, y }) => ({ x, y: y - scale * rise * sinTilt }));
-                    trace(top, ceiling);
-                    for (const indices of strips) {
-                        const upper = indices.map(i => ceiling[i]);
-                        const lower = indices.map(i => floor[i]).reverse();
-                        trace(sides, [...upper, ...lower]);
+                const risePx = scale * rise * sinTilt;
+                for (let oi = 0; oi < outlines.length; oi++) {
+                    const { outline, strips } = outlines[oi];
+                    const n = outline.length;
+                    ensureScratch(n);
+                    const fx = scratchFx;
+                    const fy = scratchFy;
+                    for (let i = 0; i < n; i++) {
+                        const px = day.col + 0.08 + outline[i][0] * 0.84 - halfWeeks;
+                        const pz = day.row + 0.08 + outline[i][1] * 0.84 - 3.5;
+                        fx[i] = halfW + scale * (px * cos - pz * sin);
+                        fy[i] = halfH + scale * ((px * sin + pz * cos) * cosTilt + halfRelief);
+                    }
+                    top.moveTo(fx[0], fy[0] - risePx);
+                    for (let i = 1; i < n; i++) top.lineTo(fx[i], fy[i] - risePx);
+                    top.closePath();
+                    for (let si = 0; si < strips.length; si++) {
+                        const indices = strips[si];
+                        const m = indices.length;
+                        sides.moveTo(fx[indices[0]], fy[indices[0]] - risePx);
+                        for (let k = 1; k < m; k++) sides.lineTo(fx[indices[k]], fy[indices[k]] - risePx);
+                        for (let k = m - 1; k >= 0; k--) sides.lineTo(fx[indices[k]], fy[indices[k]]);
+                        sides.closePath();
                     }
                 }
-                const anchor = project(day.col + 0.5, day.row + 0.5, rise);
-                const halfWidth = scale * (cos + sin) / 2;
-                const halfDepth = halfWidth * cosTilt;
+                const ax = day.col + 0.5 - halfWeeks;
+                const az = day.row + 0.5 - 3.5;
+                const anchor = {
+                    x: halfW + scale * (ax * cos - az * sin),
+                    y: halfH + scale * ((ax * sin + az * cos) * cosTilt - rise * sinTilt + halfRelief)
+                };
                 const bounds = [anchor.x - halfWidth, anchor.y - halfDepth,
-                    anchor.x + halfWidth, anchor.y + halfDepth + scale * rise * sinTilt];
-                const shade = ctx.createLinearGradient(bounds[0], 0, bounds[2], 0);
-                shade.addColorStop(0, 'rgba(0, 0, 0, 0.10)');
-                shade.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
+                    anchor.x + halfWidth, anchor.y + halfDepth + risePx];
+                const shadeKey = Math.round(bounds[0] * 2);
+                let shade = shadeCache.get(shadeKey);
+                if (!shade) {
+                    shade = ctx.createLinearGradient(bounds[0], 0, bounds[2], 0);
+                    shade.addColorStop(0, 'rgba(0, 0, 0, 0.10)');
+                    shade.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
+                    shadeCache.set(shadeKey, shade);
+                }
                 return { day, top, sides, shade, anchor, bounds };
             });
         }
@@ -1002,19 +1048,29 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
         } else {
             container.style.removeProperty('--heatmap-shape-mask');
         }
+        let strokeUrl = String(config.heatmapStrokeMaskUrl || '');
+        if (!strokeUrl && config.heatmapStrokeSvgContent) {
+            strokeUrl = `data:image/svg+xml,${encodeURIComponent(config.heatmapStrokeSvgContent)}`;
+        }
+        if (strokeUrl) {
+            container.style.setProperty('--heatmap-stroke-mask', `url("${strokeUrl.replace(/"/g, '%22')}")`);
+            container.classList.add('heatmap-has-stroke-hover');
+        } else {
+            container.style.removeProperty('--heatmap-stroke-mask');
+            container.classList.remove('heatmap-has-stroke-hover');
+        }
         return url;
     }
 
     // Year picker shown in place of the static year title, listing every year
     // from the current one back to the collection's first year with reviews.
-    // Lucide icon paths (ISC, see web/vendor/lucide/LICENSE).
     const calendarIcons = {
-        year: '<path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" /><path d="M8 13h.01" /><path d="M12 13h.01" /><path d="M16 13h.01" /><path d="M8 17h.01" /><path d="M12 17h.01" /><path d="M16 17h.01" />',
-        month: '<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M3 9h18" /><path d="M3 15h18" /><path d="M9 3v18" /><path d="M15 3v18" />',
-        week: '<rect x="3" y="3" width="18" height="18" rx="2" /><path d="M16 2v3" /><path d="M3 9h18" /><path d="M8 2v3" /><path d="M17 13h-6" /><path d="M13 17H7" /><path d="M7 13h.01" /><path d="M17 17h.01" />',
-        picker: '<path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" />',
-        previous: '<path d="m15 18-6-6 6-6" />',
-        next: '<path d="m9 18 6-6-6-6" />',
+        year: '<path d="M8 2v2.128M8 6V4.128M16 2v2.128M16 6V4.128M20.96 10c.04.788.04 1.755.04 3 0 2.796 0 4.194-.457 5.296a6 6 0 0 1-3.247 3.247C16.194 22 14.796 22 12 22s-4.193 0-5.296-.457a6 6 0 0 1-3.247-3.247C3 17.194 3 15.796 3 13c0-1.245 0-2.212.04-3m17.92 0c-.05-.982-.163-1.684-.417-2.296a6 6 0 0 0-3.247-3.247A5 5 0 0 0 16 4.127M20.96 10H3.04m0 0c.05-.982.163-1.684.417-2.296a6 6 0 0 1 3.247-3.247A5 5 0 0 1 8 4.127m0 0C8.941 4 10.172 4 12 4s3.059 0 4 .128M7.01 14H7m9.01 4H16m1-4h-6m1 4H8"/>',
+        month: '<path d="M21 9H3m12 12V3m6 12H3m6 6V3m.4 18h5.2c2.24 0 3.36 0 4.216-.436a4 4 0 0 0 1.748-1.748C21 17.96 21 16.84 21 14.6V9.4c0-2.24 0-3.36-.436-4.216a4 4 0 0 0-1.748-1.748C17.96 3 16.84 3 14.6 3H9.4c-2.24 0-3.36 0-4.216.436a4 4 0 0 0-1.748 1.748C3 6.04 3 7.16 3 9.4v5.2c0 2.24 0 3.36.436 4.216a4 4 0 0 0 1.748 1.748C6.04 21 7.16 21 9.4 21Z"/>',
+        week: '<path d="M8 2v2.128M8 6V4.128M16 2v2.128M16 6V4.128M20.96 10c.04.788.04 1.755.04 3 0 2.796 0 4.194-.457 5.296a6 6 0 0 1-3.247 3.247C16.194 22 14.796 22 12 22s-4.193 0-5.296-.457a6 6 0 0 1-3.247-3.247C3 17.194 3 15.796 3 13c0-1.245 0-2.212.04-3m17.92 0c-.05-.982-.163-1.684-.417-2.296a6 6 0 0 0-3.247-3.247A5 5 0 0 0 16 4.127M20.96 10H3.04m0 0c.05-.982.163-1.684.417-2.296a6 6 0 0 1 3.247-3.247A5 5 0 0 1 8 4.127m0 0C8.941 4 10.172 4 12 4s3.059 0 4 .128M7 14h1v1H7z"/>',
+        picker: '<path d="M8 2v2.128M8 6V4.128M16 2v2.128M16 6V4.128M20.96 10c.04.788.04 1.755.04 3 0 2.796 0 4.194-.457 5.296a6 6 0 0 1-3.247 3.247C16.194 22 14.796 22 12 22s-4.193 0-5.296-.457a6 6 0 0 1-3.247-3.247C3 17.194 3 15.796 3 13c0-1.245 0-2.212.04-3m17.92 0c-.05-.982-.163-1.684-.417-2.296a6 6 0 0 0-3.247-3.247A5 5 0 0 0 16 4.127M20.96 10H3.04m0 0c.05-.982.163-1.684.417-2.296a6 6 0 0 1 3.247-3.247A5 5 0 0 1 8 4.127m0 0C8.941 4 10.172 4 12 4s3.059 0 4 .128"/>',
+        previous: '<path d="M15 18a30.6 30.6 0 0 1-5.817-5.49.8.8 0 0 1 0-1.02A30.6 30.6 0 0 1 15 6"/>',
+        next: '<path d="M9 18a30.6 30.6 0 0 0 5.817-5.49.8.8 0 0 0 0-1.02A30.6 30.6 0 0 0 9 6"/>',
     };
 
     function calendarIcon(name) {
@@ -1174,13 +1230,11 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             const streakIconColor = hasStreak
                 ? (config.heatmapStreakIconColor || '#ff6b35')
                 : (config.heatmapStreakIconZeroColor || '#8f8f8f');
-            const defaultStreakSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a7.5 7.5 0 0 0 7.5-7.5c0-1 0-3-2-5.5c0 0-.1 2.854-2.074 2.44c-3.193-.667.93-6.937-4.926-9.44c0 5-6 6.5-6 12.5A7.5 7.5 0 0 0 12 22Z"/></svg>`;
-            const configuredStreakSvg = (config.heatmapStreakIconSvgContent || defaultStreakSvg)
-                .replace(/<path\b([^>]*?)fill=["']none["'][^>]*>\s*<\/path>/gi, '')
-                .replace(/<path\b([^>]*?)fill=["']none["'][^>]*\/>/gi, '');
+            const defaultStreakSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c-5.333 0-8-4-8-8 0-2.634 1.199-5.075 2.694-6.985A16.4 16.4 0 0 0 8 8c2.003 0 4.663-3.488 4.6-5.875C14.877 2.935 20 7.555 20 13c0 4-2.667 8-8 8Zm0 0c.863-.001 1.733-.28 2.405-.85 2.893-2.448.621-6.854-.996-7.663-1.606.803-6.111 3.861-4.463 6.847C9.553 20.434 10.769 21 12 21Z"/></svg>`;
+            const configuredStreakSvg = config.heatmapStreakIconSvgContent || defaultStreakSvg;
             const fireSvg = configuredStreakSvg.replace(
                 /<svg\b/i,
-                `<svg class="streak-icon${hasStreak ? ' active' : ''}" style="color:${escapeAttr(streakIconColor)};fill:currentColor;"`
+                `<svg class="streak-icon${hasStreak ? ' active' : ''}" style="color:${escapeAttr(streakIconColor)};"`
             );
             const longestStreak = data.longest_streak || 0;
             const streakTip = longestStreak > 0

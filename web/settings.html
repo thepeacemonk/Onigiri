@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html class="osw-booting">
+<html class="osw-booting osw-no-transitions">
 <head>
 <meta charset="utf-8">
 <style>
@@ -8,6 +8,17 @@
   html, body { background: /*__ONIGIRI_BOOT_BACKGROUND__*/; }
   html.osw-booting .osw-shell,
   html.osw-booting .osw-toast { visibility: hidden !important; }
+  html.osw-no-transitions,
+  html.osw-no-transitions *,
+  html.osw-no-transitions *::before,
+  html.osw-no-transitions *::after,
+  html.osw-no-transitions #oswShell,
+  html.osw-no-transitions #oswShell *,
+  html.osw-no-transitions #oswShell *::before,
+  html.osw-no-transitions #oswShell *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 </style>
 <style>
   /*__ONIGIRI_FONT_FACE__*/
@@ -25,8 +36,7 @@
         <button class="osw-icon-btn osw-rail-toggle" id="oswRailToggle" type="button"></button>
         <label class="osw-search" id="oswSearchWrap">
           <span class="osw-search-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
-                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-6.05-6.05m0 0a7 7 0 1 0-9.9-9.9 7 7 0 0 0 9.9 9.9Z"/></svg>
           </span>
           <input id="oswSearch" type="search" autocomplete="off" spellcheck="false">
         </label>
@@ -36,7 +46,11 @@
         <button type="button" data-complexity="simple"></button>
         <button type="button" data-complexity="advanced"></button>
       </div>
-      <nav class="osw-nav" id="oswNav"></nav>
+      <div class="osw-scroll-wrap osw-nav-wrap">
+        <nav class="osw-nav" id="oswNav"></nav>
+        <span class="osw-edge-fade is-top" aria-hidden="true"></span>
+        <span class="osw-edge-fade is-bottom" aria-hidden="true"></span>
+      </div>
       <div class="osw-rail-bottom">
         <button class="osw-rail-action" id="oswDonate" type="button">
           <span class="osw-rail-action-icon" aria-hidden="true"></span>
@@ -71,8 +85,12 @@
         </div>
         <p id="oswPageDesc" class="osw-page-desc"></p>
       </header>
-      <div class="osw-page-scroll" id="oswPageScroll">
-        <div class="osw-page" id="oswPage"></div>
+      <div class="osw-scroll-wrap osw-page-scroll-wrap">
+        <div class="osw-page-scroll" id="oswPageScroll">
+          <div class="osw-page" id="oswPage"></div>
+        </div>
+        <span class="osw-edge-fade is-top" aria-hidden="true"></span>
+        <span class="osw-edge-fade is-bottom" aria-hidden="true"></span>
       </div>
     </main>
   </div>

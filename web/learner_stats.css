@@ -47,7 +47,7 @@
         flex-direction: column;
         gap: 10px;
         overflow: hidden;
-        text-align: left;
+        text-align: start;
     }
     .learner-stats-header {
         display: flex;
@@ -98,7 +98,7 @@
     }
     .learner-stats-switcher-indicator {
         position: absolute;
-        left: 2px;
+        inset-inline-start: 2px;
         top: 50%;
         width: 22px;
         height: 22px;
@@ -118,6 +118,12 @@
     }
     .learner-stats-widget[data-active-view="donut"] .learner-stats-switcher-indicator {
         transform: translateY(-50%) translateX(48px);
+    }
+    [dir="rtl"] .learner-stats-widget[data-active-view="bars"] .learner-stats-switcher-indicator {
+        transform: translateY(-50%) translateX(-24px);
+    }
+    [dir="rtl"] .learner-stats-widget[data-active-view="donut"] .learner-stats-switcher-indicator {
+        transform: translateY(-50%) translateX(-48px);
     }
     .learner-stats-switcher-btn {
         position: relative !important;
@@ -254,7 +260,7 @@
         outline: none !important;
         cursor: pointer;
         transition: transform 0.08s ease, background-color 0.15s ease, color 0.15s ease;
-        text-align: left;
+        text-align: start;
         box-shadow: none !important;
         text-shadow: none !important;
         filter: none !important;
@@ -455,7 +461,7 @@
         font-size: 11px;
         font-weight: 500;
         color: var(--fg-subtle, #757575);
-        margin-left: 4px;
+        margin-inline-start: 4px;
     }
 
     /* ---- 1×1 miniature: a glance, not a cramped dashboard ----
@@ -758,7 +764,7 @@
         flex: 1 1 auto;
         min-width: 0;
         margin-bottom: 0;
-        text-align: left;
+        text-align: start;
         font-size: calc(9.5px * clamp(0.88, var(--lstats-label-scale, 1), 1.08)) !important;
         font-weight: 500;
         line-height: 1.2;
@@ -768,7 +774,7 @@
     .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stat-card .learner-stat-val {
         flex: 0 0 auto;
         white-space: nowrap;
-        text-align: right;
+        text-align: end;
         font-size: calc(11px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
         font-weight: 700;
         line-height: 1;
@@ -806,7 +812,7 @@
     .external-widget-container .learner-stats-widget[data-grid-span="1x2"] .learner-stats-footer-item b {
         font-size: calc(11px * clamp(0.9, var(--lstats-value-scale, 1), 1.12)) !important;
         font-variant-numeric: tabular-nums;
-        margin-left: 2px;
+        margin-inline-start: 2px;
     }
 
     /* ---- Bars view: labeled horizontal bars + footer totals ----
@@ -903,7 +909,7 @@
         font-size: 12px;
         font-weight: 700;
         color: var(--fg, #222222);
-        text-align: right;
+        text-align: end;
         white-space: nowrap;
     }
     .learner-stats-footer-row {
@@ -1036,7 +1042,7 @@
         font-weight: 500;
         line-height: 1;
         letter-spacing: 0;
-        margin-left: 0;
+        margin-inline-start: 0;
     }
     .learner-stats-widget[data-grid-span="1x2"] .learner-stats-view-donut .learner-stats-donut-legend {
         flex-direction: row;
@@ -1111,7 +1117,7 @@
     }
     .learner-stat-card.is-flat .learner-stat-label {
         margin-bottom: 0;
-        text-align: left;
+        text-align: start;
         width: auto;
         flex: 1 1 auto;
         font-size: 10px;
@@ -1469,7 +1475,7 @@
     }
     .learner-stats-modal-search-icon {
         position: absolute;
-        left: 12px;
+        inset-inline-start: 12px;
         top: 50%;
         width: 15px;
         height: 15px;

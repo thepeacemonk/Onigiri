@@ -1,14 +1,8 @@
 @font-face {
-  font-family: Store Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf');
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: Store Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Bold.ttf');
-  font-weight: 700;
+  font-family: 'Allo Variable';
+  src: url('../../../system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
   font-display: swap;
 }
 
@@ -58,7 +52,7 @@ body.night_mode {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 14px/1.6 'Store Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 14px/1.6 'Allo Variable', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 button,
@@ -219,7 +213,7 @@ h3 {
   background: var(--card) !important;
   color: var(--ink) !important;
   line-height: 1.2;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease !important;
 }
@@ -287,7 +281,7 @@ h3 {
   max-width: 420px;
   color: var(--muted);
   font-size: 12px;
-  text-align: right;
+  text-align: end;
 }
 
 /* Every product uses the same proportions as the Nook collection. */
@@ -359,7 +353,7 @@ h3 {
 .info-btn:active {
   position: absolute;
   top: 12px;
-  right: 12px;
+  inset-inline-end: 12px;
   display: grid;
   place-items: center;
   width: 32px;
@@ -387,7 +381,7 @@ h3 {
   height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -646,7 +640,7 @@ h3 {
 }
 
 .modal-card h2 {
-  padding-right: 42px;
+  padding-inline-end: 42px;
   font-size: 25px;
   line-height: 1.3;
   letter-spacing: -.025em;
@@ -664,7 +658,7 @@ h3 {
   position: absolute;
   z-index: 2;
   top: 18px;
-  right: 18px;
+  inset-inline-end: 18px;
   display: grid;
   place-items: center;
   width: 30px;
@@ -695,7 +689,7 @@ h3 {
   height: 17px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -711,7 +705,7 @@ h3 {
 .redeem-lead {
   max-width: 440px;
   margin: 8px 0 20px;
-  padding-right: 34px;
+  padding-inline-end: 34px;
   font-size: 13px;
   line-height: 1.6;
 }
@@ -856,7 +850,7 @@ h3 {
 
 .item-info-modal .modal-close {
   top: 14px;
-  right: 14px;
+  inset-inline-end: 14px;
 }
 
 .info-modal-preview {
@@ -887,7 +881,7 @@ h3 {
 }
 
 .info-modal-copy h2 {
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 .info-modal-copy > p:last-child {
@@ -988,7 +982,7 @@ h3 {
   }
 
   .wallet {
-    margin-left: auto !important;
+    margin-inline-start: auto !important;
   }
 }
 
@@ -1004,7 +998,7 @@ h3 {
   }
 
   .store-intro > p {
-    text-align: left;
+    text-align: start;
   }
 
   .items-grid {
@@ -1029,7 +1023,7 @@ h3 {
 
   .item-info-modal .modal-close {
     top: 12px;
-    right: 12px;
+    inset-inline-end: 12px;
   }
 
   .info-modal-preview {

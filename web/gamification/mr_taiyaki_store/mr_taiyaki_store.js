@@ -3,6 +3,7 @@
   let group = 'restaurants';
   let toastTimer;
   let rewardTimer;
+  let celebrateTimer;
   let renderedGroup = '';
   let renderedCatalogKey = '';
   const infoEffects = {
@@ -52,6 +53,9 @@
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
     media?.addEventListener?.('change', syncTheme);
     window.addEventListener('pagehide', () => {
+      clearTimeout(toastTimer);
+      clearTimeout(rewardTimer);
+      clearTimeout(celebrateTimer);
       observer.disconnect();
       media?.removeEventListener?.('change', syncTheme);
     }, { once: true });
@@ -61,10 +65,11 @@
     if (!(Number(amount) > 0)) return;
     const wallet = $('.wallet');
     if (!wallet) return;
+    clearTimeout(celebrateTimer);
     wallet.classList.remove('is-rewarded');
     void wallet.offsetWidth;
     wallet.classList.add('is-rewarded');
-    setTimeout(() => wallet.classList.remove('is-rewarded'), 760);
+    celebrateTimer = setTimeout(() => wallet.classList.remove('is-rewarded'), 760);
   }
   function itemState(store, id, item) {
     const owned = store.owned_items || [];
@@ -111,7 +116,7 @@
     grid.innerHTML = entries.map(([id, item]) => {
       const { isCurrent, price } = itemState(store, id, item);
       const sprite = item.image ? `<img class="preview-image${id.startsWith('restaurant_evo_') ? ' preview-image--evolution' : ''}${id === 'restaurant_evo_iv' ? ' preview-image--restaurant-iv' : ''}" src="${esc(base() + item.image)}" alt="${esc(item.name)}">` : '<span class="missing-sprite">?</span>';
-      return `<article class="store-item" data-item-id="${esc(id)}" style="--item-color:${esc(item.theme || '#cfa13d')}"><div class="item-preview">${sprite}<button class="info-btn" data-info="${esc(id)}" aria-label="${esc(t('store_about_item', 'About {}').replace('{}', item.name))}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg></button></div><div class="item-info"><div class="item-title"><h3>${esc(item.name)}</h3>${isCurrent ? `<span class="equipped">${esc(t('store_equipped', 'Equipped'))}</span>` : ''}</div><div class="item-price"><img src="${esc(data.coinImage || '')}" alt="">${price}</div></div>${actionMarkup(store, id, item)}</article>`;
+      return `<article class="store-item" data-item-id="${esc(id)}" style="--item-color:${esc(item.theme || '#cfa13d')}"><div class="item-preview">${sprite}<button class="info-btn" data-info="${esc(id)}" aria-label="${esc(t('store_about_item', 'About {}').replace('{}', item.name))}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12v4m0-7.375zM21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg></button></div><div class="item-info"><div class="item-title"><h3>${esc(item.name)}</h3>${isCurrent ? `<span class="equipped">${esc(t('store_equipped', 'Equipped'))}</span>` : ''}</div><div class="item-price"><img src="${esc(data.coinImage || '')}" alt="">${price}</div></div>${actionMarkup(store, id, item)}</article>`;
     }).join('') || `<p class="empty">${esc(t('store_no_items_section', 'No items available in this section.'))}</p>`;
     renderedGroup = group;
     renderedCatalogKey = catalogKey;

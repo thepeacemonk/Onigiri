@@ -111,7 +111,7 @@ def render_widget(prefs, grid_style, dark=False):
         return (
             f'<button type="button" data-oneko-action="{command}" '
             f'aria-label="{html.escape(label)}" title="{html.escape(label)}"{attrs}>'
-            f'<svg viewBox="0 0 24 24" aria-hidden="true">{icons[command]}</svg></button>'
+            f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{icons[command]}</svg></button>'
         )
 
     cat = prefs["spriteSrc"] or versioned_web_asset(
@@ -128,10 +128,10 @@ def render_widget(prefs, grid_style, dark=False):
             f"--oneko-accent:{prefs['accent_dark' if dark else 'accent_light']};"
         )
     icons = {
-        "pet": '<path d="M20 5a4.5 4.5 0 0 0-7 0l-1 1-1-1a4.5 4.5 0 0 0-7 6l8 8 8-8a4.5 4.5 0 0 0 0-6Z"/>',
+        "pet": '<path d="M12 21c1 0 10-5.023 10-12.056 0-5.437-6.837-8.282-10-3.517C8.832.653 2 3.502 2 8.944 2 15.977 11 21 12 21Z"/>',
         "treat": '<path d="M7 12c2-3.5 5-5 8-5s5 2.5 6 5c-1 2.5-3 5-6 5s-6-1.5-8-5Zm0 0L3 8v8l4-4Zm10 0h.01"/>',
-        "rest": '<path d="M3 18v-8m18 8v-6a2 2 0 0 0-2-2H9v5m-6 0h18M3 11h3a1 1 0 0 1 1 1v3"/>',
-        "settings": '<path d="M5 12h.01M12 12h.01M19 12h.01"/>',
+        "rest": '<path d="M3 20v-5c0-1.4 0-2.1.272-2.635a2.5 2.5 0 0 1 1.093-1.092C4.9 11 5.6 11 7 11h10c1.4 0 2.1 0 2.635.273a2.5 2.5 0 0 1 1.092 1.092C21 12.9 21 13.6 21 15v5"/><path d="M5 11V9.2c0-1.12 0-1.68.218-2.108a2 2 0 0 1 .874-.874C6.52 6 7.08 6 8.2 6h7.6c1.12 0 1.68 0 2.108.218a2 2 0 0 1 .874.874C19 7.52 19 8.08 19 9.2V11"/><path d="M3 18h18"/><path d="M12 6v5"/>',
+        "settings": '<path d="M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/><path d="M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/><path d="M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/>',
     }
     labels = {
         "settings": tr("settings", "Settings"),

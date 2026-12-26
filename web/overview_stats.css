@@ -4,7 +4,7 @@
     box-sizing: border-box;
     color: var(--fg);
     font-family: var(--font-main), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    text-align: left;
+    text-align: start;
 }
 
 .stats-container > .onigiri-deck-progress {
@@ -60,7 +60,7 @@
 
 .onigiri-deck-progress-forecast {
     flex: 0 0 auto;
-    text-align: right;
+    text-align: end;
 }
 
 /* Secondary states stay collapsed until requested. This preserves Onigiri's
@@ -73,7 +73,7 @@
 
 .onigiri-deck-progress-details summary {
     width: max-content;
-    margin-left: auto;
+    margin-inline-start: auto;
     cursor: pointer;
     user-select: none;
     list-style-position: outside;
@@ -129,6 +129,6 @@
     }
 
     .onigiri-deck-progress-forecast {
-        text-align: left;
+        text-align: start;
     }
 }

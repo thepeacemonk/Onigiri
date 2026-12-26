@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReadyToGoWidgetDesignTests(unittest.TestCase):
     def setUp(self):
         source = ast.parse((ROOT / "study_tools/ready_to_go.py").read_text())
-        names = {"_buttons_html", "render_sidebar_html", "render_widget_html"}
+        names = {"is_enabled", "_buttons_html", "render_sidebar_html", "render_widget_html"}
         nodes = [node for node in source.body if
                  isinstance(node, ast.FunctionDef) and node.name in names or
                  isinstance(node, ast.Assign) and any(

@@ -97,6 +97,9 @@ class Store:
         asset_dir = bind.get("asset_dir")
         if asset_dir and isinstance(value, str) and value:
             return os.path.basename(value)
+        scale = bind.get("scale")
+        if scale and isinstance(value, (int, float)) and not isinstance(value, bool):
+            return round(value * scale)
         return value
 
     def _read_raw(self, bind, default):
@@ -145,6 +148,9 @@ class Store:
 
     def _write_bound(self, bind, value):
         kind = bind.get("kind", "config")
+        scale = bind.get("scale")
+        if scale and isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = value / scale
         asset_dir = bind.get("asset_dir")
         if asset_dir and isinstance(value, str):
             name = os.path.basename(value)

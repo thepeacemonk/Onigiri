@@ -24,6 +24,7 @@ import json
 import os
 import re
 import urllib.parse
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Dict, Optional
 
@@ -247,14 +248,19 @@ def _ensure_layout_entry(entry: SidebarEntry) -> None:
         ro_conf = config.get_config_readonly()
         ro_layout = ro_conf.get("sidebarButtonLayout")
         if isinstance(ro_layout, dict):
-            if entry.entry_id in (ro_layout.get("visible") or ()) or entry.entry_id in (ro_layout.get("archived") or ()):
+            if (
+                entry.entry_id in (ro_layout.get("visible") or ())
+                or entry.entry_id in (ro_layout.get("more") or ())
+                or entry.entry_id in (ro_layout.get("archived") or ())
+            ):
                 return
         conf = config.get_config()
-        layout = conf.setdefault("sidebarButtonLayout", {"visible": [], "archived": []})
+        layout = conf.setdefault("sidebarButtonLayout", {"visible": [], "more": [], "archived": []})
         visible = layout.setdefault("visible", [])
+        more = layout.setdefault("more", [])
         archived = layout.setdefault("archived", [])
 
-        if entry.entry_id in visible or entry.entry_id in archived:
+        if entry.entry_id in visible or entry.entry_id in more or entry.entry_id in archived:
             return
 
         archived.append(entry.entry_id)
@@ -400,18 +406,32 @@ def _svg_from_data_uri(data_uri: str) -> str:
     return f"data:{normalized_type};base64,{b64}"
 
 
+_FILE_SVG_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+_FILE_SVG_CACHE_MAX = 128
+
+
 def _svg_from_file(path: str) -> str:
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    cached = _FILE_SVG_CACHE.get(path)
+    if cached is not None and cached[0] == sig:
+        _FILE_SVG_CACHE.move_to_end(path)
+        return cached[1]
+
+    result = ""
     # Branch by file extension so SVGs can be returned as markup.
     ext = os.path.splitext(path)[1].lower()
     if ext == ".svg":
         try:
             with open(path, "r", encoding="utf-8") as handle:
-                return handle.read().strip()
+                result = handle.read().strip()
         except Exception:
             return ""
-
     # For raster images, read bytes and convert to a luminance mask PNG.
-    if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+    elif ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
         try:
             with open(path, "rb") as handle:
                 raw = handle.read()
@@ -419,20 +439,24 @@ def _svg_from_file(path: str) -> str:
             return ""
         mask_uri = _raster_to_luminance_mask_data_uri(raw)
         if mask_uri:
-            return mask_uri
+            result = mask_uri
+        else:
+            # Fallback: keep the original raster data as-is.
+            b64 = base64.b64encode(raw).decode("ascii")
+            media_type = "image/png"
+            if ext in {".jpg", ".jpeg"}:
+                media_type = "image/jpeg"
+            elif ext == ".webp":
+                media_type = "image/webp"
+            elif ext == ".gif":
+                media_type = "image/gif"
+            result = f"data:{media_type};base64,{b64}"
 
-        # Fallback: keep the original raster data as-is.
-        b64 = base64.b64encode(raw).decode("ascii")
-        media_type = "image/png"
-        if ext in {".jpg", ".jpeg"}:
-            media_type = "image/jpeg"
-        elif ext == ".webp":
-            media_type = "image/webp"
-        elif ext == ".gif":
-            media_type = "image/gif"
-        return f"data:{media_type};base64,{b64}"
-
-    return ""
+    _FILE_SVG_CACHE[path] = (sig, result)
+    _FILE_SVG_CACHE.move_to_end(path)
+    while len(_FILE_SVG_CACHE) > _FILE_SVG_CACHE_MAX:
+        _FILE_SVG_CACHE.popitem(last=False)
+    return result
 
 
 def _resolve_addon_path(url: str) -> str:

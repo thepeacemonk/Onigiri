@@ -16,6 +16,17 @@
             #000 calc(100% - 30px),
             rgba(0, 0, 0, 0.4) calc(100% - var(--onigiri-name-overlap)),
             transparent 100%);
+}
+
+:root[dir="rtl"],
+[dir="rtl"] {
+    --onigiri-name-fade: linear-gradient(to left,
+            #000 calc(100% - 30px),
+            rgba(0, 0, 0, 0.4) calc(100% - var(--onigiri-name-overlap)),
+            transparent 100%);
+}
+
+:root {
 
     /* Multiplier on the inner padding of every grid widget. Raising it eats
        content height -- the widgets are fixed to the grid's row height -- so
@@ -33,7 +44,7 @@
 }
 
 body {
-    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: 'Allo Variable', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     background-color: var(--bg);
     color: var(--fg);
     margin: 0;
@@ -88,7 +99,6 @@ body {
     min-width: 345px;
     /* max-width: 800px; REMOVED to allow full resizing */
     z-index: 2;
-    transition: none !important;
     overflow: hidden;
     box-sizing: border-box;
     margin: 10px 15px;
@@ -398,10 +408,34 @@ body {
     display: none !important;
 }
 
-/* A pinned width is configured in Settings, so leave only the collapse control
-   on the edge pill and prevent the resize hitbox from accepting input. */
+/* A pinned sidebar has a single circular control on every edge. */
 #onigiri-sidebar-edge-pill.sidebar-width-pinned .resize-handle {
     display: none !important;
+}
+
+#onigiri-sidebar-edge-pill.sidebar-width-pinned:not(.is-collapsed) {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+}
+
+#onigiri-sidebar-edge-pill.sidebar-width-pinned:not(.is-collapsed)::before {
+    width: 100%;
+    height: 100%;
+    animation: none;
+    transform: translate(-50%, -50%) scale(0.75);
+    transition: opacity 0.08s ease, transform 0.18s ease;
+}
+
+#onigiri-sidebar-edge-pill.sidebar-width-pinned.is-edge-hover::before {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+}
+
+#onigiri-sidebar-edge-pill.sidebar-width-pinned:not(.is-collapsed) #onigiri-sidebar-edge-toggle {
+    inset: 0 !important;
+    margin: auto !important;
+    transition-delay: 0s;
 }
 
 #onigiri-sidebar-edge-pill .resize-handle {
@@ -574,7 +608,7 @@ body {
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-left: auto;
+    margin-inline-start: auto;
     padding: 4px 10px;
     border-radius: 999px;
     background: var(--rl-chip-bg, rgba(255, 255, 255, 0.16));
@@ -619,15 +653,15 @@ body {
     border-radius: 50%;
     object-fit: cover;
     flex-shrink: 0;
-    margin-left: 0px;
-    margin-right: 12px;
+    margin-inline-start: 0px;
+    margin-inline-end: 12px;
 }
 
 .profile-pic-placeholder {
     width: 38px;
     height: 38px;
     border-radius: 50%;
-    margin-right: 12px;
+    margin-inline-end: 12px;
     background-color: var(--accent-color);
     color: white;
     display: flex;
@@ -740,6 +774,10 @@ body {
     z-index: 2;
 }
 
+[dir="rtl"] .onigiri-sidebar-profile {
+    transform: translateX(-16px);
+}
+
 .sidebar-left .sidebar-expanded-content > :not(.onigiri-sidebar-profile) {
     opacity: 1;
     transform: translateX(0);
@@ -750,6 +788,10 @@ body {
     opacity: 0;
     transform: translateX(-16px);
     pointer-events: none;
+}
+
+[dir="rtl"] .sidebar-left.profile-sidebar-open .sidebar-expanded-content > :not(.onigiri-sidebar-profile) {
+    transform: translateX(16px);
 }
 
 .sidebar-left.profile-sidebar-open .onigiri-sidebar-profile {
@@ -765,7 +807,7 @@ body {
 .onigiri-sidebar-profile-back {
     position: absolute;
     top: 12px;
-    right: 12px;
+    inset-inline-end: 12px;
     z-index: 5;
     width: 26px;
     height: 26px;
@@ -1025,7 +1067,7 @@ body {
     display: flex;
     align-items: center;
     padding: 10px;
-    padding-right: 10px;
+    padding-inline-end: 10px;
     border-radius: 8px;
     margin-bottom: 5px;
     cursor: pointer;
@@ -1039,7 +1081,7 @@ body {
 }
 
 .menu-item .icon {
-    padding-right: 8px;
+    padding-inline-end: 8px;
 }
 
 /* --- Collapsible "More" Menu --- */
@@ -1064,24 +1106,29 @@ details.menu-group>summary.menu-item::after {
     display: inline-block;
     width: 16px;
     height: 16px;
-    margin-left: auto;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23757575' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    margin-inline-start: auto;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23757575%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9%22/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: center;
     transform: rotate(-90deg);
     transition: transform 0.2s ease;
 }
 
-.night-mode details.menu-group>summary.menu-item::after {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239e9e9e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+[dir="rtl"] details.menu-group>summary.menu-item::after {
+    transform: rotate(90deg);
 }
 
-details.menu-group[open]>summary.menu-item::after {
+.night-mode details.menu-group>summary.menu-item::after {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%239e9e9e%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9%22/%3E%3C/svg%3E");
+}
+
+details.menu-group[open]>summary.menu-item::after,
+[dir="rtl"] details.menu-group[open]>summary.menu-item::after {
     transform: rotate(0deg);
 }
 
 .menu-group-items {
-    padding-left: 20px;
+    padding-inline-start: 20px;
 }
 
 .menu-group-items .menu-item {
@@ -1158,7 +1205,7 @@ details.menu-group[open]>summary.menu-item::after {
     color: var(--onigiri-ready-text-color, var(--fg-subtle)) !important;
     cursor: pointer;
     font: 500 12px/1.1 var(--font-main, inherit);
-    text-align: left;
+    text-align: start;
     transition: border-color .14s ease, background-color .14s ease, color .14s ease;
 }
 
@@ -1454,8 +1501,7 @@ a.deck {
     font-size: 15px;
     color: var(--fg) !important;
     text-decoration: none !important;
-    padding-right: 12px;
-    margin-left: 8px;
+    margin-inline-start: 8px;
     padding: 6px;
     flex: 1 1 0;
     background-color: inherit !important;
@@ -1481,13 +1527,9 @@ a.deck .deck-name {
     mask-image: var(--onigiri-name-fade);
 }
 
-/* The name chooses its own writing direction without reversing the row's
-   controls or count bubbles. Its overflow fade follows the inline end. */
+/* Keep the fade edge aligned with the row's inline-end (where the count
+   bubbles sit), not the deck name's script direction. */
 a.deck .deck-name:dir(rtl) {
-    --onigiri-name-fade: linear-gradient(to left,
-            #000 calc(100% - 30px),
-            rgba(0, 0, 0, 0.4) calc(100% - var(--onigiri-name-overlap)),
-            transparent 100%);
     text-align: right;
 }
 
@@ -1506,7 +1548,7 @@ a.deck .deck-name:dir(rtl) {
    rather than running behind it. Scoped to .deck-table so the drag preview
    keeps its own inline layout. */
 .deck-table a.deck .deck-mark-dot {
-    margin-right: calc(var(--onigiri-name-overlap) + 8px);
+    margin-inline-end: calc(var(--onigiri-name-overlap) + 8px);
 }
 
 a.deck::before {
@@ -1514,7 +1556,7 @@ a.deck::before {
     display: inline-block;
     opacity: 0.7;
     flex-shrink: 0;
-    margin-right: 3px;
+    margin-inline-end: 3px;
     vertical-align: middle;
 }
 
@@ -1529,7 +1571,7 @@ a.collapse {
     flex-shrink: 0;
     width: 16px;
     height: 16px;
-    margin-right: 8px;
+    margin-inline-end: 8px;
     opacity: 0.7;
     text-align: center;
     line-height: 16px;
@@ -1584,8 +1626,8 @@ tr.deck.is-filtered .deck-counts {
        (.deck-info just grows by the same amount); only the overlap changes.
        position/z-index put them above the name text, which is unpositioned and
        would otherwise paint over their backgrounds. */
-    margin-left: calc(-1 * var(--onigiri-name-overlap));
-    padding-left: 0;
+    margin-inline-start: calc(-1 * var(--onigiri-name-overlap));
+    padding-inline-start: 0;
     min-width: 0;
     position: relative;
     z-index: 2;
@@ -1597,7 +1639,7 @@ td.opts {
     top: auto !important;
     right: auto !important;
     transform: none !important;
-    margin-left: 0 !important;
+    margin-inline-start: 0 !important;
     display: none;
 }
 
@@ -1676,7 +1718,7 @@ td.opts img.gears {
 .onigiri-quick-menu .quick-menu-check {
     width: 15px;
     height: 15px;
-    margin-left: auto;
+    margin-inline-start: auto;
     color: var(--accent-color);
 }
 
@@ -1694,7 +1736,7 @@ td.opts img.gears {
     content: '';
     position: absolute;
     top: 0;
-    right: -10px;
+    inset-inline-end: -10px;
     width: 10px;
     height: 100%;
 }
@@ -1702,9 +1744,13 @@ td.opts img.gears {
 .onigiri-quick-menu .quick-menu-arrow {
     width: 16px;
     height: 16px;
-    margin-left: auto;
+    margin-inline-start: auto;
     color: var(--fg-subtle);
     opacity: 0.9;
+}
+
+[dir="rtl"] .onigiri-quick-menu .quick-menu-arrow svg {
+    transform: scaleX(-1);
 }
 
 .onigiri-quick-menu .quick-menu-arrow svg {
@@ -1717,7 +1763,7 @@ td.opts img.gears {
     position: absolute;
     display: none;
     top: -5px;
-    left: calc(100% + 8px);
+    inset-inline-start: calc(100% + 8px);
     min-width: 150px;
 }
 
@@ -1797,9 +1843,9 @@ body.onigiri-is-dragging * {
     align-items: center;
     gap: 6px;
     flex: 0 0 auto;
-    margin-left: auto;
+    margin-inline-start: auto;
     max-width: none;
-    padding-left: 8px;
+    padding-inline-start: 8px;
     overflow: visible;
 }
 
@@ -1897,7 +1943,7 @@ tr.deck.drag-over-nest {
 .deck-prefix {
     display: flex;
     align-items: center;
-    margin-right: -20px;
+    margin-inline-end: -20px;
     flex-shrink: 0;
 }
 
@@ -1981,7 +2027,7 @@ tr.deck.drag-over-nest {
 }
 
 .injected-stats-block h1 {
-    text-align: left !important;
+    text-align: start !important;
     font-size: 2em !important;
     font-family: var(--font-subtle);
     color: var(--fg-subtle);
@@ -2114,7 +2160,7 @@ tr.deck.drag-over-nest {
    left. Reads as a tidy column instead of the old centred stack.          */
 
 .stat-card.onigiri-stat-card.is-minimal {
-    text-align: left;
+    text-align: start;
     justify-content: flex-start;
     padding: var(--onigiri-widget-pad);
 }
@@ -2152,7 +2198,7 @@ tr.deck.drag-over-nest {
     --stat-accent: var(--swidget-studied-accent, var(--accent-color));
     --stat-chip: var(--swidget-studied-chip, rgba(128, 128, 128, 0.16));
     --stat-wash: var(--swidget-studied-wash, rgba(128, 128, 128, 0.10));
-    text-align: left;
+    text-align: start;
     justify-content: space-between;
     padding: var(--onigiri-widget-pad);
     /* The tints are pre-mixed rgba values from the settings; color-mix() is
@@ -2411,8 +2457,8 @@ tr.deck.drag-over-nest {
 .hashi-notes-widget {
     display: flex;
     flex-direction: column;
-    /* The widget grid centres its cells; note text has to read left-aligned. */
-    text-align: left;
+    /* The widget grid centres its cells; note text follows reading direction. */
+    text-align: start;
     gap: 8px;
     padding: var(--onigiri-widget-pad);
     cursor: pointer;
@@ -2794,7 +2840,7 @@ img.prep-card-icon {
     overflow: hidden;
     text-overflow: ellipsis;
     letter-spacing: -0.01em;
-    text-align: left;
+    text-align: start;
 }
 .prep-card-body {
     display: flex;
@@ -2947,7 +2993,7 @@ td.count {
 
 /* Individual Positioning (Expanded Sidebar) */
 .sidebar-toggle-btn {
-    left: 20px;
+    inset-inline-start: 20px;
     background-color: var(--highlight-bg) !important;
     border: 1px solid var(--border) !important;
     border-radius: 8px;
@@ -2960,11 +3006,11 @@ td.count {
 }
 
 .deck-focus-btn {
-    left: 52px;
+    inset-inline-start: 52px;
 }
 
 .deck-edit-btn {
-    left: 84px;
+    inset-inline-start: 84px;
 }
 
 /* Shared Hover State */
@@ -3008,7 +3054,7 @@ td.count {
 
 .sidebar-left .deck-focus-btn .icon,
 .sidebar-left .deck-edit-btn .icon {
-    margin-right: 0 !important;
+    margin-inline-end: 0 !important;
     background-color: var(--fg-subtle);
     width: 16px;
     height: 16px;
@@ -3108,8 +3154,8 @@ td.count {
     width: 15px;
     height: 15px;
     background-color: currentColor;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.35-4.35'/%3E%3C/svg%3E") center / contain no-repeat;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.35-4.35'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m21 21-6.05-6.05m0 0a7 7 0 1 0-9.9-9.9 7 7 0 0 0 9.9 9.9Z%22/%3E%3C/svg%3E") center / contain no-repeat;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m21 21-6.05-6.05m0 0a7 7 0 1 0-9.9-9.9 7 7 0 0 0 9.9 9.9Z%22/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .deck-header-emoji-icon {
@@ -3139,7 +3185,8 @@ td.count {
     max-width: 100%;
     box-sizing: border-box;
     height: 24px;
-    padding: 0 4px 0 10px;
+    padding-block: 0;
+    padding-inline: 10px 4px;
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--canvas-inset);
@@ -3238,17 +3285,17 @@ td.count {
 .sidebar-toolbar {
     position: absolute;
     top: 15px;
-    left: 20px;
+    inset-inline-start: 20px;
     display: flex;
     gap: 8px;
     z-index: 10;
-    transition: all 0.3s ease;
+    transition: gap 0.3s ease, opacity 0.2s ease, transform 0.2s ease;
 }
 
 .sidebar-toolbar.sidebar-actions-inline {
     position: static;
     top: auto;
-    left: auto;
+    inset-inline-start: auto;
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
     gap: 6px;
@@ -3268,7 +3315,7 @@ td.count {
     position: relative !important;
     /* Override absolute positioning */
     top: auto !important;
-    left: auto !important;
+    inset-inline-start: auto !important;
     width: 24px;
     height: 24px;
     background-color: var(--highlight-bg);
@@ -3424,7 +3471,6 @@ td.count {
     margin: 15px auto 10px auto !important;
     flex: 0 0 auto;
     overflow: hidden;
-    border: none !important;
     box-shadow: none !important;
 }
 
@@ -3433,6 +3479,7 @@ td.count {
     min-height: 0 !important;
     margin-top: 0 !important;
     margin-bottom: 0 !important;
+    border: none !important;
 }
 
 .container.modern-main-menu.onigiri-cycle-stacked .sidebar-expanded-content {
@@ -3512,8 +3559,14 @@ td.count {
         transform 0.18s ease;
 }
 
+[dir="rtl"] .deck-focus-mode-icons {
+    transform: translateX(6px);
+}
+
 .deck-focus-mode-group:hover .deck-focus-mode-icons,
-.deck-focus-mode-group:focus-within .deck-focus-mode-icons {
+.deck-focus-mode-group:focus-within .deck-focus-mode-icons,
+[dir="rtl"] .deck-focus-mode-group:hover .deck-focus-mode-icons,
+[dir="rtl"] .deck-focus-mode-group:focus-within .deck-focus-mode-icons {
     max-width: 150px;
     opacity: 1;
     pointer-events: auto;
@@ -3766,7 +3819,7 @@ td.count {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding-left: 4px;
+    padding-inline-start: 4px;
     flex: 0 1 auto;
     justify-content: flex-end;
     min-width: 0;
@@ -3881,7 +3934,7 @@ tr.deck .learn-count-bubble.zero,
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    text-align: left;
+    text-align: start;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3896,7 +3949,7 @@ tr.deck .learn-count-bubble.zero,
     gap: 6px;
     min-width: 0;
     flex: 0 1 auto;
-    margin-left: auto;
+    margin-inline-start: auto;
 }
 
 /* --- Onigiri Favorites Widget --- */
@@ -3944,7 +3997,7 @@ tr.deck .learn-count-bubble.zero,
     /* Ensure scrolling works within the list */
     max-height: 100%;
     /* Don't exceed parent's max height */
-    padding-right: 4px;
+    padding-inline-end: 4px;
     /* Prevent content from touching scrollbar */
 }
 
@@ -3968,7 +4021,7 @@ tr.deck .learn-count-bubble.zero,
     font-size: 14px;
     font-weight: 500;
     text-decoration: none !important;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 
 .fav-deck-icon {
@@ -3976,7 +4029,7 @@ tr.deck .learn-count-bubble.zero,
     height: 16px;
     flex-shrink: 0;
     background-color: var(--icon-color);
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='currentColor' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'%3E%3C/polygon%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9.15 6.247c.841-1.764 1.262-2.646 1.812-2.967a2.06 2.06 0 0 1 2.077 0c.549.32.97 1.203 1.812 2.967.25.523.374.785.553.993.21.244.473.436.77.56.254.105.54.143 1.115.219 1.939.255 2.908.383 3.382.807.554.495.8 1.249.642 1.975-.135.621-.844 1.294-2.262 2.64-.42.4-.63.599-.773.833a2.1 2.1 0 0 0-.294.906c-.022.273.03.558.136 1.128.356 1.922.534 2.884.277 3.465a2.06 2.06 0 0 1-1.68 1.221c-.633.064-1.492-.402-3.21-1.335-.51-.276-.764-.414-1.03-.478a2.06 2.06 0 0 0-.953 0c-.267.064-.522.202-1.03.478-1.72.933-2.578 1.4-3.21 1.335a2.06 2.06 0 0 1-1.681-1.22c-.257-.582-.079-1.544.277-3.466.106-.57.159-.855.136-1.128a2.06 2.06 0 0 0-.294-.906c-.143-.234-.353-.434-.773-.832-1.418-1.347-2.127-2.02-2.262-2.641a2.06 2.06 0 0 1 .642-1.975c.474-.424 1.444-.552 3.382-.807.574-.076.862-.114 1.115-.22.297-.123.56-.315.77-.56.179-.207.304-.469.553-.992Z%22/%3E%3C/svg%3E");
     mask-size: contain;
     mask-repeat: no-repeat;
     mask-position: center;
@@ -4010,8 +4063,8 @@ tr.deck .learn-count-bubble.zero,
     width: 16px;
     height: 16px;
     background-color: var(--icon-color);
-    mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>') no-repeat center;
-    -webkit-mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>') no-repeat center;
+    mask: url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M20 13.5c0 1.395 0 2.092-.138 2.667a5 5 0 0 1-3.695 3.695C15.592 20 14.894 20 13.5 20H12c-2.8 0-4.2 0-5.27-.545a5 5 0 0 1-2.185-2.185C4 16.2 4 14.8 4 12v-.5c0-2.33 0-3.495.38-4.413A5 5 0 0 1 7.088 4.38c.776-.322 1.73-.372 3.413-.38m9.26 5.454c.262-1.633.31-3.285.142-4.914a.5.5 0 0 0-.142-.3m0 0a.5.5 0 0 0-.301-.143 18.8 18.8 0 0 0-4.913.142m5.214 0L10 14%22/%3E%3C/svg%3E') no-repeat center;
+    -webkit-mask: url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M20 13.5c0 1.395 0 2.092-.138 2.667a5 5 0 0 1-3.695 3.695C15.592 20 14.894 20 13.5 20H12c-2.8 0-4.2 0-5.27-.545a5 5 0 0 1-2.185-2.185C4 16.2 4 14.8 4 12v-.5c0-2.33 0-3.495.38-4.413A5 5 0 0 1 7.088 4.38c.776-.322 1.73-.372 3.413-.38m9.26 5.454c.262-1.633.31-3.285.142-4.914a.5.5 0 0 0-.142-.3m0 0a.5.5 0 0 0-.301-.143 18.8 18.8 0 0 0-4.913.142m5.214 0L10 14%22/%3E%3C/svg%3E') no-repeat center;
     mask-size: contain;
     -webkit-mask-size: contain;
 }
@@ -4026,8 +4079,8 @@ tr.deck .learn-count-bubble.zero,
     width: 14px;
     height: 14px;
     background-color: var(--icon-color);
-    mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>') no-repeat center;
-    -webkit-mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>') no-repeat center;
+    mask: url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2214%22 height=%2214%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 12.624v-4M12 16zm9-4a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z%22/%3E%3C/svg%3E') no-repeat center;
+    -webkit-mask: url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2214%22 height=%2214%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 12.624v-4M12 16zm9-4a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z%22/%3E%3C/svg%3E') no-repeat center;
     mask-size: contain;
     -webkit-mask-size: contain;
 }
@@ -4045,23 +4098,23 @@ tr.deck .learn-count-bubble.zero,
 
 /* --- New Action Icons --- */
 .icon-settings {
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'%3E%3C/circle%3E%3Cpath d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z'%3E%3C/path%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M10.398 4.28c.387-1.706 2.817-1.706 3.204 0l.051.225a1.642 1.642 0 0 0 2.478 1.027l.196-.124c1.48-.933 3.198.786 2.265 2.265l-.123.196a1.642 1.642 0 0 0 1.026 2.478l.226.051c1.705.387 1.705 2.817 0 3.204l-.226.051a1.642 1.642 0 0 0-1.027 2.478l.124.196c.933 1.48-.786 3.198-2.265 2.265l-.196-.123a1.642 1.642 0 0 0-2.478 1.026l-.051.226c-.387 1.705-2.817 1.705-3.204 0l-.051-.226a1.642 1.642 0 0 0-2.478-1.027l-.196.124c-1.48.933-3.198-.786-2.265-2.265l.124-.196a1.642 1.642 0 0 0-1.027-2.478l-.226-.051c-1.705-.387-1.705-2.817 0-3.204l.226-.051a1.643 1.643 0 0 0 1.027-2.478l-.124-.196c-.933-1.48.786-3.198 2.265-2.265l.196.124a1.643 1.643 0 0 0 2.478-1.027z%22/%3E%3Cpath d=%22M10.99 12c0-.552.458-1 1.01-1s1.01.448 1.01 1-.458 1-1.01 1-1.01-.448-1.01-1Z%22/%3E%3C/svg%3E");
 }
 
 .icon-more {
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='1'%3E%3C/circle%3E%3Ccircle cx='12' cy='5' r='1'%3E%3C/circle%3E%3Ccircle cx='12' cy='19' r='1'%3E%3C/circle%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z%22/%3E%3Cpath d=%22M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z%22/%3E%3Cpath d=%22M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z%22/%3E%3C/svg%3E");
 }
 
 .icon-get-shared {
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'%3E%3C/path%3E%3Cpolyline points='7 10 12 15 17 10'%3E%3C/polyline%3E%3Cline x1='12' y1='15' x2='12' y2='3'%3E%3C/line%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M15.41 6.51c-2.583.773-4.924 2.033-6.82 3.98m6.82 7c-2.583-.773-4.925-2.033-6.82-3.98M21 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z%22/%3E%3C/svg%3E");
 }
 
 .icon-create-deck {
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2' ry='2'%3E%3C/rect%3E%3Cline x1='12' y1='8' x2='12' y2='16'%3E%3C/line%3E%3Cline x1='8' y1='12' x2='16' y2='12'%3E%3C/line%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 17v-3m0 0v-3m0 3H9m3 0h3m7-1.6v2.2c0 2.24 0 3.36-.436 4.216a4 4 0 0 1-1.748 1.748C18.96 21 17.84 21 15.6 21H8.4c-2.24 0-3.36 0-4.216-.436a4 4 0 0 1-1.748-1.748C2 17.96 2 16.84 2 14.6V9.4c0-2.24 0-3.36.436-4.216a4 4 0 0 1 1.748-1.748C5.04 3 6.16 3 8.4 3h.316c.47 0 .704 0 .917.065a1.5 1.5 0 0 1 .517.276c.172.142.302.337.563.728l.575.862c.26.391.39.586.562.728a1.5 1.5 0 0 0 .517.276c.213.065.448.065.917.065H15.6c2.24 0 3.36 0 4.216.436a4 4 0 0 1 1.748 1.748C22 9.04 22 10.16 22 12.4Z%22/%3E%3C/svg%3E");
 }
 
 .icon-import-file {
-    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'%3E%3C/path%3E%3Cpolyline points='14 2 14 8 20 8'%3E%3C/polyline%3E%3Cline x1='12' y1='18' x2='12' y2='12'%3E%3C/line%3E%3Cline x1='9' y1='15' x2='15' y2='15'%3E%3C/line%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2.058V3.2c0 1.68 0 2.52.327 3.162a3 3 0 0 0 1.311 1.311C16.28 8 17.12 8 18.8 8h1.142M14 2.058C13.607 2 13.136 2 12.349 2H10.4c-2.24 0-3.36 0-4.216.436a4 4 0 0 0-1.748 1.748C4 5.04 4 6.16 4 8.4v7.2c0 2.24 0 3.36.436 4.216a4 4 0 0 0 1.748 1.748C7.04 22 8.16 22 10.4 22h3.2c2.24 0 3.36 0 4.216-.436a4 4 0 0 0 1.748-1.748C20 18.96 20 17.84 20 15.6V9.651c0-.787 0-1.257-.058-1.651M14 2.058q.143.02.277.053c.408.098.798.26 1.156.478.404.248.75.594 1.442 1.286l1.25 1.25c.692.692 1.038 1.038 1.286 1.442a4 4 0 0 1 .479 1.156q.031.134.052.277m-9.068 4a10 10 0 0 0-1.77 1.704A.47.47 0 0 0 9 14m1.874 2a10 10 0 0 1-1.77-1.704A.47.47 0 0 1 9 14m0 0h6%22/%3E%3C/svg%3E");
 }
 
 /* --- More Menu Popover --- */
@@ -4076,8 +4129,8 @@ tr.deck .learn-count-bubble.zero,
     opacity: 0;
     overflow: hidden;
     pointer-events: none;
-    margin-left: 0;
-    transition: width 0.2s ease, opacity 0.2s ease, margin-left 0.2s ease, border-width 0.15s ease;
+    margin-inline-start: 0;
+    transition: width 0.2s ease, opacity 0.2s ease, margin-inline-start 0.2s ease, border-width 0.15s ease;
 }
 
 .sidebar-toolbar.sidebar-actions-inline .action-btn.more-item {
@@ -4091,7 +4144,7 @@ tr.deck .learn-count-bubble.zero,
     opacity: 1;
     pointer-events: auto;
     border-width: 1px;
-    margin-left: 0;
+    margin-inline-start: 0;
 }
 
 .sidebar-toolbar.sidebar-actions-inline .action-more.more-expanded~.action-btn.more-item {
@@ -4135,7 +4188,7 @@ tr.deck.is-multi-selected > td {
 tr.deck.is-multi-selected::before {
     content: "";
     position: absolute;
-    left: 6px;
+    inset-inline-start: 6px;
     top: 7px;
     bottom: 7px;
     width: 3px;
@@ -4182,7 +4235,7 @@ tr.deck.is-multi-selected::before {
 
 .onigiri-drag-count {
     position: absolute;
-    right: 10px;
+    inset-inline-end: 10px;
     bottom: 7px;
     padding: 3px 8px;
     border-radius: 999px;
@@ -4444,7 +4497,7 @@ tr.deck.is-multi-selected::before {
 }
 .onigiri-sidebar-profile .ba-side-donut-v {
   flex: 0 0 40px;
-  text-align: right;
+  text-align: end;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   color: var(--rf-ink);
@@ -4457,7 +4510,7 @@ tr.deck.is-multi-selected::before {
     padding: 5px 4px;
     border: 0;
     background: transparent;
-    text-align: left;
+    text-align: start;
     font-family: inherit;
 }
 .onigiri-sidebar-profile .ba-side-donut-item:hover {

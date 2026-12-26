@@ -24,7 +24,7 @@ from .picker_chrome import (
 )
 from collections import OrderedDict
 from .emoji_sprites import EMOJI_SPRITES
-from .system_icons import pickable_system_icons
+from .system_icons import pickable_system_icons, system_icon_group
 from ..core.translations import tr_literal
 
 _SVG_TEXT_CACHE = OrderedDict()
@@ -101,9 +101,9 @@ class LongPressIconCell(QFrame):
                 self.effect.setStrength(1.0)
                 self.fading_out = True
                 
-                self.opacity_effect = QGraphicsOpacityEffect()
+                self.opacity_effect = QGraphicsOpacityEffect(self)
                 self.setGraphicsEffect(self.opacity_effect)
-                self.fade_anim = QPropertyAnimation(self.opacity_effect, b"opacity")
+                self.fade_anim = QPropertyAnimation(self.opacity_effect, b"opacity", self)
                 self.fade_anim.setDuration(200)
                 self.fade_anim.setStartValue(1.0)
                 self.fade_anim.setEndValue(0.0)
@@ -396,7 +396,13 @@ class DeckIconPickerDialog(QDialog):
         priority = {name: index for index, name in enumerate(self.ICON_PRIORITY)}
         files = pickable_system_icons(system_dir)
         return [
-            {"name": f"system:{name}", "label": self._icon_label(name), "path": os.path.join(system_dir, name), "system": True}
+            {
+                "name": f"system:{name}",
+                "label": self._icon_label(name),
+                "path": os.path.join(system_dir, name),
+                "system": True,
+                "group": system_icon_group(os.path.join(system_dir, name)),
+            }
             for name in sorted(files, key=lambda item: (priority.get(item, 999), item.lower()))
         ]
 
@@ -672,30 +678,75 @@ class DeckIconPickerDialog(QDialog):
         scroll.setStyleSheet(self._scroll_style())
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
-        flow = FlowLayout(content, margin=0, spacing=8)
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(6)
         scroll.setWidget(content)
 
-        # One flat grid, no section labels: the user's own icons first, then
-        # the public bundled catalog.
         user_items = [{"is_add_button": True}] + self._custom_items((".svg",))
         system_items = self._system_icon_items()
-        all_items = user_items + system_items
+        solid_items = [item for item in system_items if item.get("group") != "duoicons"]
+        duo_items = [item for item in system_items if item.get("group") == "duoicons"]
 
-        def render(filter_text=""):
-            while flow.count():
-                item = flow.takeAt(0)
-                w = item.widget()
+        def _make_section_label(text):
+            label = QLabel(text.upper())
+            label.setStyleSheet(
+                f"color: {self._muted}; font-size: 10.5px; font-weight: 600; "
+                "letter-spacing: 0.6px; padding: 6px 2px 2px 2px; background: transparent; border: none;"
+            )
+            return label
+
+        user_host = QWidget()
+        user_flow = FlowLayout(user_host, margin=0, spacing=8)
+        content_layout.addWidget(user_host)
+
+        solid_heading = _make_section_label("Solid")
+        solid_host = QWidget()
+        solid_flow = FlowLayout(solid_host, margin=0, spacing=8)
+        content_layout.addWidget(solid_heading)
+        content_layout.addWidget(solid_host)
+
+        duo_heading = _make_section_label("DuoIcons")
+        duo_host = QWidget()
+        duo_flow = FlowLayout(duo_host, margin=0, spacing=8)
+        content_layout.addWidget(duo_heading)
+        content_layout.addWidget(duo_host)
+        content_layout.addStretch(1)
+
+        def _clear_flow(target_flow):
+            while target_flow.count():
+                entry = target_flow.takeAt(0)
+                w = entry.widget()
                 if w:
                     self._drop_cell_widget(w)
                     w.deleteLater()
-            for item in all_items:
+
+        def _fill_flow(target_flow, items, filter_text):
+            shown = 0
+            for item in items:
                 if item.get("is_add_button"):
-                    flow.addWidget(self._icon_cell(item, image_mode=False))
+                    target_flow.addWidget(self._icon_cell(item, image_mode=False))
+                    shown += 1
                     continue
                 haystack = f"{item.get('label', '')} {item.get('name', '')}".lower()
                 if filter_text and filter_text not in haystack:
                     continue
-                flow.addWidget(self._icon_cell(item, image_mode=False))
+                target_flow.addWidget(self._icon_cell(item, image_mode=False))
+                shown += 1
+            return shown
+
+        def render(filter_text=""):
+            _clear_flow(user_flow)
+            _clear_flow(solid_flow)
+            _clear_flow(duo_flow)
+            user_shown = _fill_flow(user_flow, user_items, filter_text)
+            solid_shown = _fill_flow(solid_flow, solid_items, filter_text)
+            duo_shown = _fill_flow(duo_flow, duo_items, filter_text)
+            user_host.setVisible(user_shown > 0)
+            solid_heading.setVisible(solid_shown > 0)
+            solid_host.setVisible(solid_shown > 0)
+            duo_heading.setVisible(duo_shown > 0)
+            duo_host.setVisible(duo_shown > 0)
 
         layout.addWidget(self._search_field(tr("search_icons", "Search icons"), render))
         layout.addWidget(self._grid_panel(scroll), 1)

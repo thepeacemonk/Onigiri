@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 from aqt import mw
 from aqt.qt import (QButtonGroup, QCheckBox, QColor, QDialog, QEasingCurve, QFont, QFontDatabase, QFrame,
-                    QHBoxLayout, QIcon, QLabel, QMessageBox, QPainter, QPalette,
+                    QGridLayout, QHBoxLayout, QIcon, QLabel, QMessageBox, QPainter, QPalette,
                     QPen, QPixmap, QProgressBar, QPushButton, QRadioButton, QRectF, Qt,
                     QStyle, QVariantAnimation, QVBoxLayout, pyqtSignal)
 from . import capture_context, service
-from .strings import translate
+from .strings import language, translate
 from .palettes import palette_for
 
 _loaded_fonts = set()
@@ -212,7 +212,7 @@ class ReleaseOption(QRadioButton):
 
 
 class VersionChoice(QFrame):
-    """Three visible radio choices, avoiding platform-dependent popup styling."""
+    """Visible radio choices laid out in two balanced rows."""
     currentIndexChanged = pyqtSignal(int)
 
     def __init__(self, colors, latest, parent):
@@ -220,14 +220,19 @@ class VersionChoice(QFrame):
         self._versions = list(service.RELEASES)
         self._group = QButtonGroup(self)
         self.options = []
-        layout = QHBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
+        for col in range(6):
+            layout.setColumnStretch(col, 1)
         for index, version in enumerate(self._versions):
             option = ReleaseOption(service.release_label(version), latest if index == 0 else "", colors, self)
             self._group.addButton(option, index)
             self.options.append(option)
-            layout.addWidget(option, 1)
+            if index < 3:
+                layout.addWidget(option, 0, index * 2, 1, 2)
+            else:
+                layout.addWidget(option, 1, (index - 3) * 3, 1, 3)
         self.options[0].setChecked(True)
         self._group.idToggled.connect(self._selection_changed)
         self.setFocusProxy(self.options[0])
@@ -266,12 +271,15 @@ class VersionDialog(QDialog):
         self.busy = False
         self._update_error = False
         self._dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
-        self._preview_version = service.installed_release(root) or "2.0-Bento"
+        self._preview_version = service.installed_release(root) or "2.1-Futomaki"
         self.copy = lambda key: translate(key, self.root)
+        self.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if language(self.root) in {"he", "ar"} else Qt.LayoutDirection.LeftToRight
+        )
         self.setObjectName("onigiriVersionDialog")
         self.setWindowTitle("Onigiri · " + self.copy("title"))
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        logo = Path(__file__).parent / "assets/logo.svg"
+        logo = Path(__file__).resolve().parent.parent / "system_files" / "onigiri_mini_logo.svg"
         if logo.exists():
             self.setWindowIcon(QIcon(str(logo)))
         self._apply_style()
@@ -313,7 +321,7 @@ class VersionDialog(QDialog):
         self.versions.setCurrentIndex(self.versions.findData(self._preview_version))
         self.versions.currentIndexChanged.connect(self._preview_selection)
         self.versions.setAccessibleName(self.copy("choose"))
-        self.versions.setMinimumHeight(64)
+        self.versions.setMinimumHeight(120)
         choice_label.setBuddy(self.versions)
         layout.addWidget(self.versions)
         layout.addSpacing(24)
@@ -398,16 +406,15 @@ class VersionDialog(QDialog):
                 self.resize(self.width(), height)
 
     def _apply_style(self):
-        for filename in ("Poppins-Regular.ttf", "Poppins-Medium.ttf"):
-            font = Path(__file__).parent / "assets" / filename
-            if font.exists() and str(font) not in _loaded_fonts:
-                QFontDatabase.addApplicationFont(str(font))
-                _loaded_fonts.add(str(font))
+        font = Path(__file__).resolve().parent.parent / "system_files" / "fonts" / "system_fonts" / "AlloVariable.ttf"
+        if font.exists() and str(font) not in _loaded_fonts:
+            QFontDatabase.addApplicationFont(str(font))
+            _loaded_fonts.add(str(font))
         self.colors = palette_for(self._preview_version, self._dark)
         c = self.colors
         self.setStyleSheet(f"""
             QDialog#onigiriVersionDialog {{ background: {c['background']}; }}
-            QWidget {{ font-family: 'Poppins'; font-size: 13px; color: {c['ink']}; }}
+            QWidget {{ font-family: 'Allo Variable'; font-size: 13px; color: {c['ink']}; }}
             QLabel {{ background: transparent; color: {c['muted']}; }}
             QLabel#onigiriVersionHeading {{ font-size: 25px; font-weight: 500; color: {c['ink']}; }}
             QLabel#onigiriInstalledVersion {{ font-size: 12px; color: {c['muted']}; }}

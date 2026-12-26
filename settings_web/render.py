@@ -9,6 +9,7 @@ import base64
 import copy
 import json
 import os
+import re
 import time
 from collections import OrderedDict
 
@@ -18,8 +19,8 @@ from aqt.theme import theme_manager
 from ..core import config
 from ..rendering.theme_palette import chrome_palette
 from ..ui_kit.fonts import FONTS, get_all_fonts, poppins_font_face_css
-from ..ui_kit.system_icons import pickable_system_icons
-from ..core.translations import TRANSLATIONS, current_language, localized_default, tr, web_localization_script, literal_strings
+from ..ui_kit.system_icons import pickable_system_icons, system_icon_group
+from ..core.translations import TRANSLATIONS, current_language, localized_default, text_direction, tr, web_localization_script, literal_strings
 from . import gallery, schema, theme_store
 
 ADDON_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,10 +80,49 @@ def addon_uri(rel_from_root):
 
 _TEXT_ASSET_CACHE = {}
 _ICON_SVG_CACHE = {}
+_STRIPPED_CSS_CACHE = {}
+_STATIC_ICON_ASSETS_CACHE = {"sig": None, "data": None}
+_HEATMAP_STROKE_CACHE = {"sig": None, "data": None}
+_SYSTEM_PICKABLE_CACHE = {"sig": None, "data": None}
 _FILE_DATA_URI_CACHE = OrderedDict()
 _FILE_DATA_URI_CACHE_MAX = 512
 _FILE_DATA_URI_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _FILE_DATA_URI_CACHE_BYTES = 0
+
+_CSS_COMMENT_OR_STRING_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/'
+)
+
+
+def _strip_css_comments(css):
+    """Strip /* ... */ comments while leaving quoted strings intact."""
+    if "/*" not in css:
+        return css
+    def _repl(match):
+        token = match.group(0)
+        return "" if token.startswith("/*") else token
+    return _CSS_COMMENT_OR_STRING_RE.sub(_repl, css)
+
+
+def _strip_css_cached(cache_key, css):
+    sig = (cache_key, len(css), hash(css))
+    cached = _STRIPPED_CSS_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    stripped = _strip_css_comments(css)
+    _STRIPPED_CSS_CACHE[cache_key] = (sig, stripped)
+    return stripped
+
+
+def _dirs_mtime_sig(dirs):
+    sig = []
+    for directory in dirs:
+        try:
+            st = os.stat(directory)
+            sig.append((directory, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((directory, 0, 0))
+    return tuple(sig)
 
 
 def _read_text_cached(path, label):
@@ -140,9 +180,9 @@ def read_web_asset(name):
     return _read_text_cached(path, f"web/{name}")
 
 
-def read_things_asset(name):
+def read_kome_asset(name):
     """Read a Kome production asset for its isolated Settings preview."""
-    path = os.path.join(ADDON_ROOT, "things_theme", "web", name)
+    path = os.path.join(ADDON_ROOT, "kome_theme", "web", name)
     return _read_text_cached(path, f"Kome {name}")
 
 
@@ -162,7 +202,12 @@ def icon_svg(filename):
 
     Anki's media server would serve these fine, but an <img> cannot inherit the
     page's text colour, and every icon here needs to follow the theme."""
-    path = _icon_path(filename)
+    # UI controls have outlined twins of the solid heatmap shapes.
+    # Keep picker data URIs on the public artwork via _icon_path().
+    if filename in ("circle.svg", "square.svg"):
+        path = os.path.join(ADDON_ROOT, "system_files", "system_icons", "unavailable_for_users", filename)
+    else:
+        path = _icon_path(filename)
     if not path:
         return ""
     try:
@@ -188,11 +233,26 @@ def icon_data_uri(filename):
     path = _icon_path(filename)
     if not path:
         return ""
-    return _file_data_uri_cached(path, "image/svg+xml")
+    return _file_data_uri_cached(path, "image/svg+xml", max_bytes=_FILE_DATA_URI_MAX_BYTES)
+
+
+def media_data_uri(path):
+    """Inline data URI for any small image asset (SVG/PNG/JPG/WebP)."""
+    if not path or not os.path.isfile(path):
+        return ""
+    ext = os.path.splitext(str(path))[1].lower()
+    mime = {
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }.get(ext, "image/png")
+    return _file_data_uri_cached(path, mime, max_bytes=_FILE_DATA_URI_MAX_BYTES)
 
 
 def font_face_css():
-    """@font-face for Poppins plus every selectable font, so the font picker
+    """@font-face for Allo Variable plus every selectable font, so the font picker
     chips and previews render in the real typeface."""
     package = addon_package()
     faces = [poppins_font_face_css(package)]
@@ -437,6 +497,7 @@ def _strings():
         "settings_web_bento_missing_desc",
         "Install and enable this add-on to embed it as an Onigiri mini-game.",
     )
+    out["bridge_label"] = tr("bridge_label", "Bridge")
     # Notification preview: one generic toast, so the stage shows the shape the
     # games actually use rather than any one game's copy.
     out["notif_preview_title"] = tr("notif_preview_title", "Onigiri")
@@ -448,6 +509,10 @@ def _strings():
     # PomodoroIslandView.refresh(), including the placeholders in the session
     # counter. Keeping them here makes both versions switch locale together.
     out["pomodoro_focus"] = tr("pomodoro_focus", "Focus")
+    out["pomodoro_cards"] = tr("pomodoro_cards", "Cards")
+    out["pomodoro_focus_mode"] = tr("pomodoro_focus_mode", "Focus Mode")
+    out["pomodoro_mode_time"] = tr("pomodoro_mode_time", "Minutes")
+    out["pomodoro_mode_cards"] = tr("pomodoro_mode_cards", "Cards")
     out["pomodoro_short_break"] = tr("pomodoro_short_break", "Short Break")
     out["pomodoro_long_break"] = tr("pomodoro_long_break", "Long Break")
     out["pomodoro_session_of"] = tr(
@@ -503,7 +568,7 @@ CHROME_ICONS = {
     "railExpand": "chevron_right.svg",
     "donate": "star_outline.svg",
     "bugs": "info-circle.svg",
-    "done": "check.svg",
+    "done": "check-simple.svg",
     # Gallery popover: one glyph closes it, the same glyph (smaller, on a tile)
     # deletes an image — the ✕ means "remove this" in both places.
     "close": "cancel.svg",
@@ -575,8 +640,8 @@ def profile_assets_context():
         except Exception:
             pass
 
-    default_pic = addon_uri("system_files/profile_default/onigiri-san.png")
-    default_bg = addon_uri("system_files/profile_default/onigiri-bg.png")
+    default_pic = addon_uri("system_files/profile_default/onigiri-san.webp")
+    default_bg = addon_uri("system_files/profile_default/onigiri-bg.webp")
     return {
         "pics": pics,
         "bgs": bgs,
@@ -644,6 +709,9 @@ def pomodoro_state_context():
                 1, timer.settings.get("sessions_until_long_break", 4)
             ),
             "running": timer.running,
+            "focusMode": timer.settings.get("focus_mode", "time"),
+            "cardsCompleted": timer.cards_completed,
+            "cardsTarget": timer.focus_cards_target(),
             "capturedAtMs": round(time.time() * 1000),
         }
     except Exception:
@@ -654,6 +722,9 @@ def pomodoro_state_context():
             "focusCount": 0,
             "cycleTotal": 4,
             "running": False,
+            "focusMode": "time",
+            "cardsCompleted": 0,
+            "cardsTarget": 20,
             "capturedAtMs": round(time.time() * 1000),
         }
 
@@ -732,7 +803,11 @@ def games_context(pages):
     largest files in the add-on), so opening Settings on any other page would
     pay for games the user is not looking at. Those come over the bridge the
     first time a Games page is shown; see games_live_context()."""
-    if not any(page.get("group") == "games" for page in pages):
+    if not any(
+        page.get("group") == "games"
+        or any(section.get("layout") == "bento_games" for section in page.get("sections", []))
+        for page in pages
+    ):
         return {}
     return {
         "loaded": False,
@@ -835,6 +910,11 @@ ORGANIZE_ONIGIRI_CATALOGUE = [
     ("prep_station", (2, 2), (2, 1), (2, 4), 2),
     ("hashi_notes", (2, 2), (1, 1), (4, 4), None),
     ("ready_to_go", (2, 2), (1, 1), (3, 2), None),
+    ("berry", (2, 1), (1, 1), (4, 4), None),
+    ("global", (2, 1), (1, 1), (4, 4), None),
+    ("hours", (2, 1), (1, 1), (4, 4), None),
+    ("power", (2, 1), (1, 1), (4, 4), None),
+    ("sticky", (2, 1), (1, 1), (4, 4), None),
 ]
 
 
@@ -856,6 +936,11 @@ def _organize_onigiri_name(wid):
         "prep_station": tr("prep_station_title", "Prep Station"),
         "hashi_notes": tr("hashi_notes_title", "Hashi Notes"),
         "ready_to_go": "Ready to go",
+        "berry": "Berry",
+        "global": "Global",
+        "hours": "Hours",
+        "power": "Power",
+        "sticky": "Sticky",
     }
     return names.get(wid, wid)
 
@@ -873,8 +958,11 @@ def organize_context():
     `_build_external_specs`, settings/_widget_grid_v2.py:429-509). Current
     placement lives in the ordinary `onigiriWidgetLayout`/`externalWidgetLayout`
     config fields, not here."""
-    onigiri = [
-        {
+    from .. import bento_widgets as _bw
+
+    onigiri = []
+    for wid, default_span, min_span, max_span, fixed_rows in ORGANIZE_ONIGIRI_CATALOGUE:
+        entry = {
             "wid": wid,
             "name": _organize_onigiri_name(wid),
             "defaultSpan": list(default_span),
@@ -883,8 +971,14 @@ def organize_context():
             "fixedRows": fixed_rows,
             "multiInstance": wid == "deck_stats",
         }
-        for wid, default_span, min_span, max_span, fixed_rows in ORGANIZE_ONIGIRI_CATALOGUE
-    ]
+        if wid in _bw.WIDGET_SPECS:
+            bmeta = _bw.widget_meta(wid)
+            entry["kind"] = "onigiri"
+            entry["bento"] = True
+            entry["color"] = bmeta["accent"]
+            entry["logo"] = bmeta["mini_logo_uri"]
+            entry["settingsPage"] = bmeta["page_id"]
+        onigiri.append(entry)
 
     external = []
     seen = set()
@@ -898,26 +992,54 @@ def organize_context():
     try:
         from ..rendering import patcher
         from ..api import bento as bento_api
+        from .games_state import BENTO_GAME_STYLE
 
         bento_widgets = bento_api.get_bento_widgets() or {}
+        bento_settings_pages = {
+            "1799253175": "lofimon",
+            "516325516": "lofimon",
+            "585575504": "senchado",
+        }
+        addon_counts = {}
+        for _meta in bento_widgets.values():
+            if not isinstance(_meta, dict):
+                continue
+            _aid = _meta.get("addon_id") or _meta.get("pkg") or _meta.get("id")
+            if _aid:
+                addon_counts[_aid] = addon_counts.get(_aid, 0) + 1
+
+        def _bento_visuals(aid):
+            logo_file, style_accent = BENTO_GAME_STYLE.get(str(aid or ""), ("", ""))
+            logo_uri = addon_uri(f"system_files/peace_logos/{logo_file}") if logo_file else ""
+            return logo_uri, style_accent
 
         def find_bento_meta(hook_id, pkg, name):
             if not bento_widgets:
                 return None, {}
+            # Pass 1: exact hook id or dotted module prefix (keeps multi-widget
+            # packages like Lofimon distinct for lofi.town and Focumon).
             if hook_id in bento_widgets:
                 return hook_id, bento_widgets[hook_id]
+            for aid, meta in bento_widgets.items():
+                if not isinstance(meta, dict):
+                    continue
+                meta_hook = str(meta.get("hook_id") or "")
+                if meta_hook and (meta_hook == hook_id or hook_id.startswith(meta_hook + ".")):
+                    return aid, meta
+            # Pass 2: single-widget add-on fallback (exact package / name match).
             if pkg in bento_widgets:
                 return pkg, bento_widgets[pkg]
             clean_name = name.split(" - ")[0].strip().lower() if name else ""
             for aid, meta in bento_widgets.items():
                 if not isinstance(meta, dict):
                     continue
-                meta_hook = meta.get("hook_id")
                 meta_addon = meta.get("addon_id") or meta.get("pkg") or meta.get("id")
                 meta_name = (meta.get("name") or "").strip().lower()
-                if meta_hook == hook_id:
-                    return aid, meta
-                if meta_addon and (meta_addon == pkg or meta_addon == hook_id):
+                if (
+                    meta_addon
+                    and addon_counts.get(meta_addon, 0) <= 1
+                    and (meta_addon == pkg or meta_addon == hook_id)
+                ):
                     return aid, meta
                 if clean_name and meta_name and (meta_name == clean_name or meta_name in clean_name or clean_name in meta_name):
                     return aid, meta
@@ -929,6 +1051,7 @@ def organize_context():
             if (
                 "learner_stats_widget" in hook_id
                 or "overview_team" in hook_id.lower()
+                or _bw.is_legacy_bento_hook_id(hook_id)
                 or hook_id in seen
             ):
                 continue
@@ -949,24 +1072,26 @@ def organize_context():
                 seen.add(matched_aid)
 
             ident = identity.get(hook_id, {}) or identity.get(pkg, {}) or (identity.get(matched_aid, {}) if matched_aid else {})
+            bento_logo, bento_style_accent = _bento_visuals(matched_aid)
 
             bento_color = (
                 (bento_meta or {}).get("color")
                 or (bento_meta or {}).get("accent_color")
                 or getattr(h, "bento_color", None)
                 or getattr(h, "color", None)
+                or bento_style_accent
             )
             color = ident.get("color") or bento_color or _organize_auto_color(hook_id)
 
             bento_name = (bento_meta or {}).get("name")
-            display_name = raw_name
-            bento_names = {"global", "sticky", "power", "hours", "berry", "league"}
+            display_name = bento_name or raw_name
+            bento_names = {"global", "sticky", "power", "hours", "berry", "league", "lofi", "focumon"}
             is_bento_widget = bool(bento_meta) or any(
                 b in (display_name or "").lower() or b in hook_id.lower()
                 for b in bento_names
             )
 
-            external.append({
+            entry = {
                 "wid": hook_id,
                 "name": display_name,
                 "kind": "bento" if is_bento_widget else "external",
@@ -975,7 +1100,15 @@ def organize_context():
                 "minSpan": [2, 1],
                 "maxSpan": [4, 4],
                 "fixedRows": None,
-            })
+            }
+            if is_bento_widget:
+                entry["bento"] = True
+            if bento_logo:
+                entry["logo"] = bento_logo
+            settings_page = bento_settings_pages.get(str(matched_aid or ""))
+            if settings_page:
+                entry["settingsPage"] = settings_page
+            external.append(entry)
 
         for aid, meta in bento_widgets.items():
             if aid in seen:
@@ -988,22 +1121,31 @@ def organize_context():
                 continue
             seen.add(aid)
             ident = identity.get(aid, {})
+            bento_logo, bento_style_accent = _bento_visuals(aid)
             color = (
                 ident.get("color")
                 or meta.get("color")
                 or meta.get("accent_color")
+                or bento_style_accent
                 or _organize_auto_color(aid)
             )
-            external.append({
+            entry = {
                 "wid": aid,
                 "name": meta_name,
                 "kind": "bento",
+                "bento": True,
                 "color": color,
                 "defaultSpan": [2, 1],
                 "minSpan": [2, 1],
                 "maxSpan": [4, 4],
                 "fixedRows": None,
-            })
+            }
+            if bento_logo:
+                entry["logo"] = bento_logo
+            settings_page = bento_settings_pages.get(str(aid or ""))
+            if settings_page:
+                entry["settingsPage"] = settings_page
+            external.append(entry)
     except Exception as exc:
         print(f"[Onigiri] Error building organize context: {exc}")
 
@@ -1018,18 +1160,23 @@ def icon_assets_context():
     once is cheaper than a round trip per pick. Names match what the picker
     stores: "system:foo.svg" for the bundled set, a bare filename for the
     user's own icons."""
-    out = {}
-    for directory in SYSTEM_ICON_DIRS:
-        try:
-            names = sorted(os.listdir(directory))
-        except OSError:
-            continue
-        for name in names:
-            if not name.lower().endswith(".svg"):
+    sys_sig = _dirs_mtime_sig(SYSTEM_ICON_DIRS)
+    if _STATIC_ICON_ASSETS_CACHE["sig"] != sys_sig or _STATIC_ICON_ASSETS_CACHE["data"] is None:
+        sys_out = {}
+        for directory in SYSTEM_ICON_DIRS:
+            try:
+                names = sorted(os.listdir(directory))
+            except OSError:
                 continue
-            uri = icon_data_uri(name)
-            if uri:
-                out.setdefault(f"system:{name}", uri)
+            for name in names:
+                if not name.lower().endswith(".svg"):
+                    continue
+                uri = icon_data_uri(name)
+                if uri:
+                    sys_out.setdefault(f"system:{name}", uri)
+        _STATIC_ICON_ASSETS_CACHE["sig"] = sys_sig
+        _STATIC_ICON_ASSETS_CACHE["data"] = sys_out
+    out = dict(_STATIC_ICON_ASSETS_CACHE["data"])
     for folder in ("icons", "custom_deck_icons"):
         directory = os.path.join(ADDON_ROOT, "user_files", folder)
         try:
@@ -1039,10 +1186,32 @@ def icon_assets_context():
         for name in names:
             if not name.lower().endswith(".svg"):
                 continue
-            uri = _file_data_uri_cached(os.path.join(directory, name), "image/svg+xml")
+            uri = _file_data_uri_cached(os.path.join(directory, name), "image/svg+xml", max_bytes=_FILE_DATA_URI_MAX_BYTES)
             if uri:
                 out.setdefault(name, uri)
     return out
+
+
+def heatmap_stroke_assets_context():
+    """Stroke-variant data URIs for bundled heatmap shapes, keyed like iconAssets."""
+    stroke_dir = os.path.join(ADDON_ROOT, "system_files", "system_icons", "stroke_variants")
+    sig = _dirs_mtime_sig((stroke_dir,))
+    if _HEATMAP_STROKE_CACHE["sig"] == sig and _HEATMAP_STROKE_CACHE["data"] is not None:
+        return dict(_HEATMAP_STROKE_CACHE["data"])
+    out = {}
+    try:
+        names = sorted(os.listdir(stroke_dir))
+    except OSError:
+        return out
+    for name in names:
+        if not name.lower().endswith(".svg"):
+            continue
+        uri = _file_data_uri_cached(os.path.join(stroke_dir, name), "image/svg+xml", max_bytes=_FILE_DATA_URI_MAX_BYTES)
+        if uri:
+            out[f"system:{name}"] = uri
+    _HEATMAP_STROKE_CACHE["sig"] = sig
+    _HEATMAP_STROKE_CACHE["data"] = out
+    return dict(out)
 
 
 def pickable_icons_context(icon_assets=None):
@@ -1054,16 +1223,24 @@ def pickable_icons_context(icon_assets=None):
     omit the duplicated base64 `url` so the initial payload does not serialize
     every SVG twice; settings.js resolves `item.url || CTX.iconAssets[item.name]`.
     """
-    out = []
     avail_dir = os.path.join(ADDON_ROOT, "system_files", "system_icons", "available_for_users")
-    for name in pickable_system_icons(avail_dir):
-        key = f"system:{name}"
+    sig = _dirs_mtime_sig((avail_dir,))
+    if _SYSTEM_PICKABLE_CACHE["sig"] != sig or _SYSTEM_PICKABLE_CACHE["data"] is None:
+        sys_items = []
+        for name in pickable_system_icons(avail_dir):
+            key = f"system:{name}"
+            group = system_icon_group(os.path.join(avail_dir, name))
+            sys_items.append((key, name, group))
+        _SYSTEM_PICKABLE_CACHE["sig"] = sig
+        _SYSTEM_PICKABLE_CACHE["data"] = sys_items
+    out = []
+    for key, name, group in _SYSTEM_PICKABLE_CACHE["data"]:
         if icon_assets is not None and key in icon_assets:
-            out.append({"name": key, "system": True})
+            out.append({"name": key, "system": True, "group": group})
             continue
         uri = icon_data_uri(name)
         if uri:
-            out.append({"name": key, "url": uri, "system": True})
+            out.append({"name": key, "url": uri, "system": True, "group": group})
     user_dir = os.path.join(ADDON_ROOT, "user_files", "icons")
     try:
         names = sorted(os.listdir(user_dir))
@@ -1117,7 +1294,7 @@ def things_preview_context(localization_script=None):
     cannot balloon for very large collections.
     """
     css = "\n\n".join(
-        read_things_asset(name)
+        read_kome_asset(name)
         for name in (
             "tokens.css",
             "theme.css",
@@ -1135,8 +1312,8 @@ def things_preview_context(localization_script=None):
             if localization_script is not None
             else web_localization_script()
         ),
-        "decklistJs": read_things_asset("decklist.js"),
-        "sidebarJs": read_things_asset("sidebar.js"),
+        "decklistJs": read_kome_asset("decklist.js"),
+        "sidebarJs": read_kome_asset("sidebar.js"),
         "decks": [],
         "standing": {},
         "tasks": [],
@@ -1147,12 +1324,12 @@ def things_preview_context(localization_script=None):
         ),
     }
     try:
-        from .. import things_theme
+        from .. import kome_theme
 
-        cfg = things_theme._config()
+        cfg = kome_theme._config()
         weeks = max(8, min(260, int(cfg.get("heatmap_weeks", 53) or 53)))
-        heatmap = things_theme.build_heatmap_html(weeks)
-        chart = things_theme.build_review_chart_html(weeks * 7)
+        heatmap = kome_theme.build_heatmap_html(weeks)
+        chart = kome_theme.build_review_chart_html(weeks * 7)
         shared_tree = None
         try:
             shared_tree = mw.col.sched.deck_due_tree() if mw and mw.col else None
@@ -1161,9 +1338,9 @@ def things_preview_context(localization_script=None):
         out.update({
             # Twelve rows reproduce the real viewport faithfully while keeping
             # the charts close enough to reach by scrolling the miniature.
-            "decks": things_theme._full_deck_tree_payload(tree=shared_tree)[:12],
-            "standing": things_theme._build_standing_payload(tree=shared_tree),
-            "tasks": things_theme._tasks_get()[:5],
+            "decks": kome_theme._full_deck_tree_payload(tree=shared_tree)[:12],
+            "standing": kome_theme._build_standing_payload(tree=shared_tree),
+            "tasks": kome_theme._tasks_get()[:5],
             "analyticsHtml": (
                 '<section class="ba-practice"><div class="ba-analytics">'
                 + chart
@@ -1174,6 +1351,85 @@ def things_preview_context(localization_script=None):
         })
     except Exception as exc:  # noqa: BLE001 - preview remains available
         print(f"[Onigiri] settings_web: Kome preview data failed: {exc}")
+    return out
+
+
+def _nav_item(page):
+    item = {
+        "id": page["id"],
+        "title": page["title"],
+        "icon": icon_svg(page.get("icon")),
+        "simpleOnly": bool(page.get("simple_only")),
+        "showWhen": page.get("show_when"),
+    }
+    if page.get("accent"):
+        item["accent"] = page["accent"]
+    if page.get("mini_logo_uri"):
+        item["logo"] = page["mini_logo_uri"]
+    return item
+
+
+def _serialize_section(store, section):
+    out = {
+        "id": section.get("id", ""),
+        "title": section.get("title", ""),
+        "description": section.get("description", ""),
+        "descriptionInTab": bool(section.get("description_in_tab")),
+        "icon": icon_svg(section.get("icon")),
+        "layout": section.get("layout", ""),
+        "role_key": section.get("role_key", ""),
+        "fontRoles": section.get("font_roles", []),
+        "fontMenuLabel": section.get("font_menu_label", ""),
+        "colorGroups": section.get("color_groups", []),
+        "colorMenuLabel": section.get("color_menu_label", ""),
+        "compactFields": section.get("compact_fields", []),
+        "fallback_role_key": section.get("fallback_role_key", ""),
+        "showWhen": section.get("show_when"),
+        "headerOnly": bool(section.get("header_only")),
+        "pinned": bool(section.get("pinned")),
+        "advancedOnly": bool(section.get("advanced_only")),
+        "modeParity": bool(section.get("mode_parity")),
+        "preview_kind": section.get("preview_kind", ""),
+        "stage_side": bool(section.get("stage_side")),
+        "preview_dynamic_field": section.get("preview_dynamic_field", ""),
+        "icon_colors_inline": bool(section.get("icon_colors_inline")),
+        "full_width_color_grid": bool(section.get("full_width_color_grid")),
+        "subsections": section.get("subsections", []),
+        "dynamic_keys": section.get("dynamic_keys", []),
+        "hide_deck_when": section.get("hide_deck_when", {}),
+        "sync_toggle_id": section.get("sync_toggle_id", ""),
+        "sync_hidden_fields": section.get("sync_hidden_fields", []),
+        "presets": section.get("presets", []),
+        "groups": section.get("groups", []),
+        "folders": section.get("folders", []),
+        "markers": section.get("markers", []),
+        "cards": section.get("cards", []),
+        "fields": [
+            _serialize_field(store, field, defer_game_reads=True)
+            for field in section.get("fields", [])
+        ],
+    }
+    for extra in ("bento_widget_id", "accent", "logo", "mini_logo", "subtitle", "preview_variants", "bento_ids"):
+        if extra in section:
+            out[_camel(extra)] = section[extra]
+    return out
+
+
+def serialize_page(store, page):
+    out = {
+        "id": page["id"],
+        "title": page["title"],
+        "description": page.get("description", ""),
+        "group": page.get("group", ""),
+        "simpleOnly": bool(page.get("simple_only")),
+        "showWhen": page.get("show_when"),
+        "headerFieldId": page.get("header_field_id", ""),
+        "tabbed": bool(page.get("tabbed")),
+        "sections": [_serialize_section(store, section) for section in page.get("sections", [])],
+    }
+    for extra in ("accent", "bento_widget_id", "logo_uri", "mini_logo_uri"):
+        if extra in page:
+            out[_camel(extra)] = page[extra]
     return out
 
 
@@ -1192,113 +1448,16 @@ def build_context(store, pages, initial_page=None, localization_script=None):
     nav = []
     for group in schema.nav_groups():
         items = [
-            {
-                "id": page["id"],
-                "title": page["title"],
-                "icon": icon_svg(page.get("icon")),
-                "simpleOnly": bool(page.get("simple_only")),
-                "showWhen": page.get("show_when"),
-            }
+            _nav_item(page)
             for page in pages
             if page.get("group") == group["id"]
         ]
         if items:
             nav.append({"id": group["id"], "title": group["title"], "items": items})
 
-    serialized_pages = []
-    for page in pages:
-        serialized_pages.append({
-            "id": page["id"],
-            "title": page["title"],
-            "description": page.get("description", ""),
-            # Used by the page itself, not only by the nav: the Games group
-            # fetches its live state the first time one of its pages is shown.
-            "group": page.get("group", ""),
-            "simpleOnly": bool(page.get("simple_only")),
-            "showWhen": page.get("show_when"),
-            # Optional compact segmented control mounted at the right of the
-            # page title (Fonts uses it for Simple/Advanced typography).
-            "headerFieldId": page.get("header_field_id", ""),
-            # Sub-menu navigation: sections become tabs and only the active one
-            # is mounted (settings.js renderTabbedPage).
-            "tabbed": bool(page.get("tabbed")),
-            "sections": [
-                {
-                    "id": section.get("id", ""),
-                    "title": section.get("title", ""),
-                    # Sub-caption under a section's own title (the Games pages
-                    # explain what a card does before its controls).
-                    "description": section.get("description", ""),
-                    "descriptionInTab": bool(section.get("description_in_tab")),
-                    # Only used by tabbed pages: the icon-only fallback the
-                    # sub-menu strip switches to when it runs out of width.
-                    "icon": icon_svg(section.get("icon")),
-                    # Picks a section-level renderer in settings.js; absent means
-                    # the default flat list of field rows.
-                    "layout": section.get("layout", ""),
-                    "role_key": section.get("role_key", ""),
-                    "fontRoles": section.get("font_roles", []),
-                    "fontMenuLabel": section.get("font_menu_label", ""),
-                    # Compact element-group picker used by dense palettes such
-                    # as the Reviewer bottom-bar button colors.
-                    "colorGroups": section.get("color_groups", []),
-                    "colorMenuLabel": section.get("color_menu_label", ""),
-                    # Organize Widgets mounts these ordinary fields in its
-                    # compact appearance panel above the widget grid.
-                    "compactFields": section.get("compact_fields", []),
-                    # Font-role previews use this when their selected font is
-                    # "sync", so the preview mirrors the inherited theme role.
-                    "fallback_role_key": section.get("fallback_role_key", ""),
-                    # Some whole cards only apply in a selected mode (for
-                    # example individual sidebar typography).
-                    "showWhen": section.get("show_when"),
-                    # Registers a field for the page header without leaving an
-                    # empty section behind in the scrolling content.
-                    "headerOnly": bool(section.get("header_only")),
-                    "advancedOnly": bool(section.get("advanced_only")),
-                    # A few self-contained cards intentionally retain the
-                    # same controls regardless of the global complexity mode.
-                    "modeParity": bool(section.get("mode_parity")),
-                    # Which PREVIEW_PAINTERS entry a "designer_preview" section
-                    # paints its stage with (background/widget_effect/... — see
-                    # settings_web/schema.py's _designer_preview_section).
-                    "preview_kind": section.get("preview_kind", ""),
-                    # Stage beside the controls (one column, schema order)
-                    # instead of above a two-column deck.
-                    "stage_side": bool(section.get("stage_side")),
-                    # Optional field whose value determines whether this
-                    # preview has a meaningful light/dark theme switch.
-                    "preview_dynamic_field": section.get("preview_dynamic_field", ""),
-                    # Companion colours shown under each icon tile as well as
-                    # inside the icon's popover.
-                    "icon_colors_inline": bool(section.get("icon_colors_inline")),
-                    "full_width_color_grid": bool(section.get("full_width_color_grid")),
-                    "subsections": section.get("subsections", []),
-                    "dynamic_keys": section.get("dynamic_keys", []),
-                    "hide_deck_when": section.get("hide_deck_when", {}),
-                    "sync_toggle_id": section.get("sync_toggle_id", ""),
-                    "sync_hidden_fields": section.get("sync_hidden_fields", []),
-                    # Pomodoro's compact setup surface: preset patches and the
-                    # value-chip groups rendered by renderPomodoroSetup.
-                    "presets": section.get("presets", []),
-                    "groups": section.get("groups", []),
-                    # Gallery's image browser: [{id, title}] of the folders it
-                    # lists (settings.js renderGalleryAssets).
-                    "folders": section.get("folders", []),
-                    # Markers: which colour/icon/name fields make up each card
-                    # (settings.js renderMarkers).
-                    "markers": section.get("markers", []),
-                    # Games launcher tiles (settings.js renderGamesGallery):
-                    # [{id, page, toggle, title, desc, image, accent}].
-                    "cards": section.get("cards", []),
-                    "fields": [
-                        _serialize_field(store, field, defer_game_reads=True)
-                        for field in section.get("fields", [])
-                    ],
-                }
-                for section in page.get("sections", [])
-            ],
-        })
+    serialized_pages = [serialize_page(store, page) for page in pages]
+
+    from . import bento_widgets as _bento_settings
 
     icon_assets = icon_assets_context()
     return {
@@ -1320,6 +1479,7 @@ def build_context(store, pages, initial_page=None, localization_script=None):
         "chipColors": restaurant_chip_colors_context(),
         "chipDefaults": chip_defaults_context(),
         "games": games_context(pages),
+        "bentoPlacement": _bento_settings.widget_placement_map(store.config),
         "galleries": gallery_context(pages),
         "fontGallery": schema._font_options(),
         "themeGallery": theme_gallery_context(),
@@ -1327,12 +1487,13 @@ def build_context(store, pages, initial_page=None, localization_script=None):
         "organizeCatalogue": organize_context(),
         "collectionDecks": collection_deck_names_context(),
         "iconAssets": icon_assets,
+        "heatmapStrokeAssets": heatmap_stroke_assets_context(),
         "iconPicker": pickable_icons_context(icon_assets=icon_assets),
         # The production heatmap renderer formats month/day labels with
         # Onigiri's selected language rather than Chromium's UI locale.  Its
         # settings preview runs that same renderer, so give it the same input.
         "heatmapLocale": current_language(),
-        "localization": {"locale": current_language(), "literals": literal_strings()},
+        "textDirection": text_direction(),
         "chromeIcons": {key: icon_svg(name) for key, name in CHROME_ICONS.items()},
     }
 
@@ -1346,71 +1507,32 @@ def build_localization_context(store, pages):
     nav = []
     for group in schema.nav_groups():
         items = [
-            {
-                "id": page["id"],
-                "title": page["title"],
-                "icon": icon_svg(page.get("icon")),
-                "ui_themes": page.get("ui_themes"),
-            }
+            _nav_item(page)
             for page in pages
             if page.get("group") == group["id"]
         ]
         if items:
             nav.append({"id": group["id"], "title": group["title"], "items": items})
 
-    serialized_pages = []
-    for page in pages:
-        serialized_pages.append({
-            "id": page["id"],
-            "title": page["title"],
-            "group": page.get("group", ""),
-            "ui_themes": page.get("ui_themes"),
-            "description": page.get("description", ""),
-            "tabbed": bool(page.get("tabbed")),
-            "tab_note": page.get("tab_note", ""),
-            "sections": [
-                {
-                    "id": section["id"],
-                    "title": section.get("title", ""),
-                    "description": section.get("description", ""),
-                    "kind": section.get("kind", "list"),
-                    "tab_icon": icon_svg(section.get("tab_icon")),
-                    "preview": section.get("preview", ""),
-                    "show_when": section.get("show_when"),
-                    "advanced": bool(section.get("advanced", False)),
-                    "simple_only": bool(section.get("simple_only", False)),
-                    "simple_hidden": bool(section.get("simple_hidden", False)),
-                    "toggle_id": section.get("toggle_id", ""),
-                    "hero": section.get("hero"),
-                    "reset_defaults": section.get("reset_defaults", {}),
-                    "mode_field": section.get("mode_field", ""),
-                    "mode_fields": section.get("mode_fields", {}),
-                    "hide_deck_when": section.get("hide_deck_when", {}),
-                    "sync_toggle_id": section.get("sync_toggle_id", ""),
-                    "sync_hidden_fields": section.get("sync_hidden_fields", []),
-                    "presets": section.get("presets", []),
-                    "groups": section.get("groups", []),
-                    "folders": section.get("folders", []),
-                    "markers": section.get("markers", []),
-                    "cards": section.get("cards", []),
-                    "fields": [
-                        _serialize_field(store, field, defer_game_reads=True)
-                        for field in section.get("fields", [])
-                    ],
-                }
-                for section in page.get("sections", [])
-            ],
-        })
+    serialized_pages = [serialize_page(store, page) for page in pages]
+
+    from . import bento_widgets as _bento_settings
 
     return {
         "strings": _strings(),
         "nav": nav,
         "pages": serialized_pages,
+        "bentoPlacement": _bento_settings.widget_placement_map(store.config),
         "organizeCatalogue": organize_context(),
         "thingsPreview": things_preview_stub(),
         "overviewPreview": overview_preview_context(),
         "heatmapLocale": current_language(),
-        "localization": {"locale": current_language(), "literals": literal_strings()},
+        "textDirection": text_direction(),
+        "localization": {
+            "locale": current_language(),
+            "dir": text_direction(),
+            "literals": literal_strings(),
+        },
     }
 
 
@@ -1478,18 +1600,31 @@ def _serialize_field(store, field, defer_game_reads=False):
         "fallback_light", "fallback_dark", "inherit_main_background",
         # Reorder-only button_order fields omit the archive bucket and eyes.
         "allow_archive", "more_bucket",
+        # App Icon studio metadata.
+        "groups", "badge", "default_label", "vectors", "custom_preview_path",
+        "dock_light_label", "dock_dark_label", "upload_formats",
     ):
         if key in field:
             out[_camel(key)] = field[key]
+    preview_file = out.pop("customPreviewPath", None)
+    if preview_file:
+        out["customPreview"] = media_data_uri(preview_file)
     if field.get("icon"):
         out["icon"] = icon_svg(field["icon"])
     # An option may name an icon file instead of relying on its label — the
     # page cannot read the icon directory, so inline the markup here.
     if out.get("options"):
-        out["options"] = [
-            dict(option, icon=icon_svg(option["icon"])) if option.get("icon") else option
-            for option in out["options"]
-        ]
+        enriched_options = []
+        for option in out["options"]:
+            entry = dict(option)
+            if entry.get("icon"):
+                entry["icon"] = icon_svg(entry["icon"])
+            preview_path = entry.pop("preview_path", None)
+            if preview_path:
+                mime = "image/svg+xml" if str(preview_path).lower().endswith(".svg") else "image/png"
+                entry["preview"] = _file_data_uri_cached(preview_path, mime, max_bytes=_FILE_DATA_URI_MAX_BYTES)
+            enriched_options.append(entry)
+        out["options"] = enriched_options
     return out
 
 
@@ -1552,23 +1687,56 @@ def real_widget_css():
     notifications_css = read_web_asset("notifications.css")
     if notifications_css:
         blocks.append(notifications_css.strip())
-    return "\n\n".join(blocks)
+    return _strip_css_cached("real_widget_css", "\n\n".join(blocks))
 
 
-def render(store, pages, initial_page=None):
+def render(
+    store,
+    pages,
+    initial_page=None,
+    *,
+    standalone=False,
+    base_html="",
+    extra_head="",
+    title="",
+):
     template = read_web_asset("settings.html")
     if not template:
         return "<html><body>" + tr("settings_assets_missing") + "</body></html>"
-    css = read_web_asset("settings.css") + "\n" + read_web_asset("reviewer_buttons_shared.css") + "\n" + read_web_asset("overview_micro.css")
+    dark = is_dark()
+    if standalone:
+        # stdHtml() wraps its argument inside <body>, which makes Chromium's
+        # HTML5 parser discard <html class="osw-booting osw-no-transitions">.
+        # Standalone mode emits a real top-level document so both guards apply
+        # from the first byte while skipping webview.css, jQuery, and foreign
+        # webview_will_set_content hooks.
+        html_classes = ("night-mode " if dark else "") + "osw-booting osw-no-transitions"
+        bs_theme = "dark" if dark else "light"
+        title_tag = f"<title>{title}</title>" if title else ""
+        lang = current_language()
+        direction = text_direction(lang)
+        template = template.replace(
+            '<html class="osw-booting osw-no-transitions">',
+            f'<html class="{html_classes}" lang="{lang}" dir="{direction}" data-bs-theme="{bs_theme}">',
+            1,
+        ).replace(
+            "<head>",
+            f"<head>\n{title_tag}{base_html}{extra_head}",
+            1,
+        )
+    css = _strip_css_cached(
+        "settings_css_bundle",
+        read_web_asset("settings.css") + "\n" + read_web_asset("reviewer_buttons_shared.css") + "\n" + read_web_asset("overview_micro.css"),
+    )
     js = read_web_asset("reviewer_dock.js") + "\n" + read_web_asset("settings.js")
     heatmap_js = read_web_asset("Particles.js") + "\n" + read_web_asset("heatmap.js")
     notifications_js = read_web_asset("notifications.js")
     loc_script = web_localization_script()
     context = build_context(store, pages, initial_page=initial_page, localization_script=loc_script)
-    boot_background = palette(is_dark()).get("outer", "#ffffff")
+    boot_background = palette(dark).get("outer", "#ffffff")
     return (
         template
-        .replace("</head>", loc_script + "</head>")
+        .replace("</head>", loc_script + "</head>", 1)
         .replace("/*__ONIGIRI_FONT_FACE__*/", font_face_css())
         .replace("/*__ONIGIRI_REAL_WIDGET_CSS__*/", real_widget_css())
         .replace("/*__ONIGIRI_SETTINGS_CSS__*/", css)

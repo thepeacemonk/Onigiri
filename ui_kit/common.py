@@ -290,40 +290,62 @@ def create_rounded_thumbnail_image(source_image, width, height, radius):
     painter.drawImage(0, 0, cropped_image)
     painter.end()
     return target_image
-def _font_popup_svg_icon(path, color_hex, size=16):
-    if not path or not os.path.exists(path):
-        return QIcon()
+_FONT_POPUP_SVG_CACHE = {}
+_FONT_POPUP_PIXMAP_CACHE = {}
+_FONT_POPUP_CACHE_MAX = 64
 
+
+def _read_font_popup_svg(path):
+    if not path:
+        return ""
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    cached = _FONT_POPUP_SVG_CACHE.get(path)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     try:
         with open(path, "r", encoding="utf-8") as f:
             svg_data = f.read()
-        if "currentColor" in svg_data:
-            svg_data = svg_data.replace("currentColor", color_hex)
-        else:
-            svg_data = svg_data.replace("<svg", f'<svg fill="{color_hex}"', 1)
+    except OSError:
+        return ""
+    if len(_FONT_POPUP_SVG_CACHE) >= _FONT_POPUP_CACHE_MAX:
+        _FONT_POPUP_SVG_CACHE.pop(next(iter(_FONT_POPUP_SVG_CACHE)))
+    _FONT_POPUP_SVG_CACHE[path] = (sig, svg_data)
+    return svg_data
 
-        renderer = QSvgRenderer(svg_data.encode("utf-8"))
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        renderer.render(painter)
-        painter.end()
-        return QIcon(pixmap)
-    except Exception:
-        return QIcon()
+
+def _font_popup_svg_icon(path, color_hex, size=16):
+    pixmap = _font_popup_svg_pixmap(path, color_hex, size=size, dpr=1.0)
+    return QIcon(pixmap) if not pixmap.isNull() else QIcon()
+
+
 def _font_popup_svg_pixmap(path, color_hex, size=16, dpr=1.0):
-    if not path or not os.path.exists(path):
+    if not path:
+        return QPixmap()
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return QPixmap()
+    scale = max(float(dpr), 1.0)
+    cache_key = (path, color_hex, size, round(scale, 2))
+    cached = _FONT_POPUP_PIXMAP_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
+    svg_data = _read_font_popup_svg(path)
+    if not svg_data:
         return QPixmap()
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            svg_data = f.read()
         if "currentColor" in svg_data:
             svg_data = svg_data.replace("currentColor", color_hex)
         else:
             svg_data = svg_data.replace("<svg", f'<svg fill="{color_hex}"', 1)
 
-        scale = max(float(dpr), 1.0)
         pixel_size = max(int(size * scale), size)
         renderer = QSvgRenderer(svg_data.encode("utf-8"))
         pixmap = QPixmap(pixel_size, pixel_size)
@@ -332,6 +354,9 @@ def _font_popup_svg_pixmap(path, color_hex, size=16, dpr=1.0):
         painter = QPainter(pixmap)
         renderer.render(painter, QRectF(0, 0, size, size))
         painter.end()
+        if len(_FONT_POPUP_PIXMAP_CACHE) >= _FONT_POPUP_CACHE_MAX:
+            _FONT_POPUP_PIXMAP_CACHE.pop(next(iter(_FONT_POPUP_PIXMAP_CACHE)))
+        _FONT_POPUP_PIXMAP_CACHE[cache_key] = (sig, pixmap)
         return pixmap
     except Exception:
         return QPixmap()

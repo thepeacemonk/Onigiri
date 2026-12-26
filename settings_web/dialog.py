@@ -6,13 +6,16 @@
 
 import json
 import re
+import sys
 
 from aqt import mw
 from aqt.qt import (
     QColor,
     QDialog,
+    QEasingCurve,
     QFileDialog,
     QLabel,
+    QPropertyAnimation,
     Qt,
     QTimer,
     QVBoxLayout,
@@ -99,7 +102,14 @@ class SettingsWebDialog(QDialog):
         self._field_to_hooks = self._build_field_hook_index()
         self._refresh_timer = None
         self._initial_page = self._resolve_initial_page(initial_page)
+        self._pending_section = None
         self._page_ready = False
+        self._reveal_started = False
+        self._reveal_done = False
+        self._boot_sized = False
+        self._reveal_fallback = None
+        self._reveal_poll_timer = None
+        self._reveal_anim = None
         self._startup_failed = False
         self._closed = False
         self._cleaned_up = False
@@ -148,6 +158,13 @@ class SettingsWebDialog(QDialog):
             mac_titlebar.apply(False, self)
 
         self._layout.addWidget(self.web, 1)
+        if not self._kioku_webview:
+            # Activate the layout before loading HTML so Chromium does not boot
+            # at Qt's default 100x30 child widget size (which triggers the mobile
+            # @media (max-width: 600px) rule and animates the rail from 100%
+            # down to 244px after show()).
+            self._layout.activate()
+            self.web.setGeometry(self.rect())
 
         # Register both channels before navigation begins. Qt's load signal owns
         # startup; Anki's pycmd bridge is intentionally not part of readiness,
@@ -155,9 +172,6 @@ class SettingsWebDialog(QDialog):
         self.web.set_bridge_command(self._on_bridge, self)
         self.web.loadFinished.connect(self._on_load_finished)
         self.finished.connect(self._cleanup_resources)
-        page_html = render.render(
-            self.store, self.pages, initial_page=self._initial_page
-        )
         # Do not leave a broken script as an invisible, apparently unresponsive
         # command. A native error surface is guaranteed to replace the webview if
         # the page does not complete its boot handshake.
@@ -166,10 +180,30 @@ class SettingsWebDialog(QDialog):
         self._load_watchdog.timeout.connect(self._show_load_error)
         self._load_watchdog.start(12000 if self._kioku_webview else 5000)
         if self._kioku_webview:
+            page_html = render.render(
+                self.store, self.pages, initial_page=self._initial_page
+            )
             # The platform WebView needs a visible host to acquire its geometry.
             # The page's boot guard keeps the controls hidden until they are ready.
             self.show()
-        self.web.stdHtml(page_html)
+            self.web.stdHtml(page_html)
+        else:
+            from html import escape
+            from aqt.mediasrv import PageContext
+
+            page_html = render.render(
+                self.store,
+                self.pages,
+                initial_page=self._initial_page,
+                standalone=True,
+                base_html=mw.baseHTML(),
+                extra_head=self.web.bundledScript("js/webview.js"),
+                title=escape(tr("settings_title")),
+            )
+            # Load as a standalone document instead of stdHtml() so <html> keeps
+            # osw-booting/osw-no-transitions and we skip webview.css, jQuery, and
+            # unrelated webview_will_set_content hooks.
+            self.web.setHtml(page_html, PageContext.UNKNOWN)
 
     # ─── window ────────────────────────────────────────────────────────────────
 
@@ -229,6 +263,8 @@ class SettingsWebDialog(QDialog):
             if not 0 <= initial_page < len(LEGACY_PAGE_ORDER):
                 return first
             initial_page = LEGACY_PAGE_ORDER[initial_page]
+        page_aliases = {"bento_games": "lofimon"}
+        initial_page = page_aliases.get(initial_page, initial_page)
         if initial_page in self._page_by_id:
             return initial_page
         for page in self.pages:
@@ -263,20 +299,43 @@ class SettingsWebDialog(QDialog):
             return
         # This callback is provided directly by QWebEnginePage. Unlike pycmd it
         # is available during startup and cannot lose a one-shot ready message.
-        self.web.page().runJavaScript(
-            "Boolean(document.documentElement.classList.contains('osw-ready') "
-            "&& window.onigiriSettings)",
-            self._on_boot_checked,
+        min_w, min_h = self._expected_viewport_floor()
+        script = (
+            "(function (minW, minH) {"
+            "  const ready = Boolean(document.documentElement.classList.contains('osw-ready') && window.onigiriSettings);"
+            "  if (!ready) return { ready: false };"
+            "  const w = window.innerWidth || 0;"
+            "  const h = window.innerHeight || 0;"
+            "  const sized = w >= minW && h >= minH;"
+            "  if (sized) {"
+            "    window.__oswRevealPrepared = true;"
+            "    window.__oswRevealW = w;"
+            "    window.__oswRevealH = h;"
+            "    window.__oswFrameReady = false;"
+            "    if (window.onigiriSettings.afterNativeShow) window.onigiriSettings.afterNativeShow();"
+            "  }"
+            "  return {"
+            "    ready: true,"
+            "    sized: sized,"
+            "    reducedMotion: Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)"
+            "  };"
+            "})(%d, %d)" % (min_w, min_h)
         )
+        self.web.page().runJavaScript(script, self._on_boot_checked)
 
-    def _on_boot_checked(self, ready):
+    def _on_boot_checked(self, state):
         if self._closed or self._page_ready or self._startup_failed:
             return
+        ready = bool(state.get("ready")) if isinstance(state, dict) else bool(state)
         if not ready:
             self._show_load_error()
             return
         self._page_ready = True
+        self._boot_sized = bool(state.get("sized")) if isinstance(state, dict) else False
+        self._boot_reduced_motion = bool(state.get("reducedMotion")) if isinstance(state, dict) else False
         self._load_watchdog.stop()
+        if self._pending_section is not None:
+            self.show_section(*self._pending_section)
         # Leave the JavaScript result callback before showing a top-level window.
         # Chromium has already completed the DOM build at this point.
         QTimer.singleShot(0, self._reveal)
@@ -284,15 +343,147 @@ class SettingsWebDialog(QDialog):
     def _reveal(self):
         if self._closed or not self._page_ready:
             return
+        if self._kioku_webview:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            self._eval_js(
+                "window.onigiriSettings && ("
+                "window.onigiriSettings.afterNativeShow && window.onigiriSettings.afterNativeShow(), "
+                "window.onigiriSettings.finishReveal && window.onigiriSettings.finishReveal()"
+                ");"
+            )
+            return
+        if self._reveal_done:
+            self.setWindowOpacity(1.0)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            self._eval_js(
+                "window.onigiriSettings && "
+                "window.onigiriSettings.afterNativeShow && "
+                "window.onigiriSettings.afterNativeShow();"
+            )
+            return
+        if self._reveal_started:
+            return
+        self._reveal_started = True
+        # Show invisibly first so Qt/macOS attaches the native surface and
+        # Chromium commits a full-size frame before anything is visible.
+        self.setWindowOpacity(0.0)
+        self._layout.activate()
+        self.web.setGeometry(self.rect())
         self.show()
-        self.raise_()
-        self.activateWindow()
-        # Measurements made while a WebView is hidden can be stale on some Qt
-        # builds. Re-run only the cheap layout measurements after the first show.
+        self._reveal_fallback = QTimer(self)
+        self._reveal_fallback.setSingleShot(True)
+        self._reveal_fallback.timeout.connect(
+            lambda: self._finish_reveal(reduced_motion=getattr(self, "_boot_reduced_motion", False))
+        )
+        self._reveal_fallback.start(140 if self._boot_sized else 280)
+        self._reveal_poll_timer = QTimer(self)
+        self._reveal_poll_timer.setSingleShot(True)
+        self._reveal_poll_timer.timeout.connect(self._poll_reveal_ready)
+        if self._boot_sized:
+            # afterNativeShow() already ran at full viewport size inside
+            # _on_load_finished; just wait for its double-rAF paint signal.
+            self._reveal_poll_timer.start(16)
+        else:
+            self._poll_reveal_ready()
+
+    def _expected_viewport_floor(self):
+        zoom = 1.0
+        try:
+            raw_zoom = float(self.web.zoomFactor())
+            if raw_zoom > 0:
+                zoom = raw_zoom
+        except Exception:
+            pass
+        css_w = self.width() / zoom
+        css_h = self.height() / zoom
+        min_w = max(1, int(css_w * 0.85))
+        if css_w > 600:
+            min_w = max(601, min_w)
+        min_h = max(1, min(100, int(css_h * 0.5)))
+        return min_w, min_h
+
+    def _poll_reveal_ready(self):
+        if self._closed or self._reveal_done:
+            return
+        min_w, min_h = self._expected_viewport_floor()
+        script = (
+            "(function (minW, minH) {"
+            "  const w = window.innerWidth || 0;"
+            "  const h = window.innerHeight || 0;"
+            "  if (w < minW || h < minH) {"
+            "    window.__oswFrameReady = false;"
+            "    return { ready: false };"
+            "  }"
+            "  if (!window.__oswRevealPrepared || window.__oswRevealW !== w || window.__oswRevealH !== h) {"
+            "    window.__oswRevealPrepared = true;"
+            "    window.__oswRevealW = w;"
+            "    window.__oswRevealH = h;"
+            "    window.__oswFrameReady = false;"
+            "    if (window.onigiriSettings && window.onigiriSettings.afterNativeShow) {"
+            "      window.onigiriSettings.afterNativeShow();"
+            "    }"
+            "    return { ready: false };"
+            "  }"
+            "  return {"
+            "    ready: Boolean(window.__oswFrameReady),"
+            "    reducedMotion: Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)"
+            "  };"
+            "})(%d, %d)" % (min_w, min_h)
+        )
+        try:
+            self.web.page().runJavaScript(script, self._on_reveal_polled)
+        except Exception:
+            self._finish_reveal(reduced_motion=True)
+
+    def _on_reveal_polled(self, state):
+        if self._closed or self._reveal_done:
+            return
+        if isinstance(state, dict) and state.get("ready"):
+            self._finish_reveal(reduced_motion=bool(state.get("reducedMotion")))
+            return
+        if self._reveal_poll_timer is not None:
+            self._reveal_poll_timer.start(16)
+
+    def _finish_reveal(self, reduced_motion=False):
+        if self._closed or self._reveal_done:
+            return
+        self._reveal_done = True
+        for timer in (self._reveal_fallback, self._reveal_poll_timer):
+            if timer is not None:
+                timer.stop()
         self._eval_js(
             "window.onigiriSettings && "
-            "window.onigiriSettings.afterNativeShow && "
-            "window.onigiriSettings.afterNativeShow();"
+            "window.onigiriSettings.finishReveal && "
+            "window.onigiriSettings.finishReveal();"
+        )
+        self.raise_()
+        self.activateWindow()
+        if reduced_motion:
+            self.setWindowOpacity(1.0)
+            return
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(100)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._reveal_anim = anim
+        anim.start()
+
+    def show_section(self, page_id, section_id):
+        page = self._page_by_id.get(page_id, {})
+        if not any(section.get("id") == section_id for section in page.get("sections", [])):
+            return
+        if not self._page_ready:
+            self._pending_section = (page_id, section_id)
+            return
+        self._pending_section = None
+        self._eval_js(
+            "window.onigiriSettings && window.onigiriSettings.showPage(%s, %s);"
+            % (json.dumps(page_id), json.dumps(section_id))
         )
 
     def bring_to_front(self, initial_page=None):
@@ -332,6 +523,7 @@ class SettingsWebDialog(QDialog):
             "}"
         )
         self._layout.addWidget(message, 1)
+        self.setWindowOpacity(1.0)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -374,12 +566,6 @@ class SettingsWebDialog(QDialog):
                 grid = self.store.config.get("onigiriWidgetLayout", {}).get("grid", {})
                 if "oneko" in grid:
                     schedule_ui_refresh(0)
-        elif is_profile_patch:
-            try:
-                from ..core.refresh import schedule_ui_refresh
-                schedule_ui_refresh(0)
-            except Exception:
-                self._schedule_refresh()
         else:
             self._schedule_refresh()
 
@@ -482,8 +668,8 @@ class SettingsWebDialog(QDialog):
         for name, error in failures:
             print(f"[Onigiri] settings_web: could not persist complexity ({name}): {error}")
         if not failures:
-            self._schedule_refresh()
-        return {"ok": not failures}
+            return {"ok": True}
+        return {"ok": False}
 
     # ─── Study Tools actions ────────────────────────────────────────────────
 
@@ -570,6 +756,59 @@ class SettingsWebDialog(QDialog):
         finally:
             self._release_picker_host(host)
 
+    def _cmd_bento_action(self, arg):
+        from . import bento_widgets as bento_settings
+
+        name, _, extra = (arg or "").partition(":")
+        if name == "hours_add_image":
+            host = self._picker_host()
+            try:
+                reply = bento_settings.run_action(name, parent=host, arg=extra)
+            finally:
+                self._release_picker_host(host)
+        else:
+            reply = bento_settings.run_action(name, parent=self, arg=extra)
+        if isinstance(reply, dict) and reply.get("reload_bento_page"):
+            self.store.reload()
+            page_id = reply["reload_bento_page"]
+            target_page = bento_settings.build_page(page_id)
+            if target_page:
+                for idx, existing in enumerate(self.pages):
+                    if existing.get("id") == page_id:
+                        self.pages[idx] = target_page
+                        break
+                self._page_by_id[page_id] = target_page
+                self._field_to_hooks = self._build_field_hook_index()
+                for _p, _s, field in schema.iter_fields([target_page]):
+                    self.store.register(field["id"], field.get("bind"), field.get("default"))
+                reply["bentoPage"] = render.serialize_page(self.store, target_page)
+        if isinstance(reply, dict) and "placement" in reply:
+            self.store.reload()
+            reply["bentoPlacement"] = bento_settings.widget_placement_map(self.store.config)
+        if isinstance(reply, dict) and "stickyState" in reply:
+            self.store.reload()
+        return reply
+
+    def _cmd_bento_preview(self, arg):
+        from .. import bento_widgets
+
+        try:
+            payload = json.loads(arg or "{}")
+        except ValueError:
+            return {"ok": False, "html": ""}
+        widget_id = str(payload.get("widget") or "")
+        variant = str(payload.get("variant") or "")
+        theme = "dark" if str(payload.get("theme") or "").lower() == "dark" else "light"
+        if widget_id not in bento_widgets.BUILTIN_WIDGET_IDS:
+            return {"ok": False, "html": ""}
+        try:
+            spec = bento_widgets.WIDGET_SPECS[widget_id]
+            cfg = dict((self.store.config or {}).get(spec["config_key"], {}) or {})
+            html_doc = bento_widgets.render_preview_document(widget_id, config=cfg, variant=variant, theme=theme)
+            return {"ok": True, "html": html_doc}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "html": ""}
+
     def _cmd_games_context(self, _arg):
         """The Games pages' live state, fetched when one of them is first
         opened. Kept off the initial render because reading it imports the game
@@ -651,6 +890,76 @@ class SettingsWebDialog(QDialog):
         if ok and chosen:
             self._push_value(field_id, _with_original_alpha(current, chosen))
         return "ok"
+
+    def _cmd_mac_app_icon_upload(self, _arg):
+        from ..integrations import mac_app_icon
+
+        if not mac_app_icon.is_supported():
+            return {"ok": False, "error": "Unsupported platform"}
+
+        host = self._picker_host()
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                host,
+                tr("mac_app_icon_upload_title", "Choose an app icon image"),
+                "",
+                "Images (*.png *.jpg *.jpeg *.webp *.svg *.ico *.icns)",
+            )
+        finally:
+            self._release_picker_host(host)
+
+        if not path:
+            return {"ok": False, "cancelled": True}
+
+        filename, error = mac_app_icon.import_user_image(path)
+        if error or not filename:
+            return {"ok": False, "error": error or "Could not import image."}
+
+        custom = self.store.config.setdefault("macAppIconCustom", {})
+        if not isinstance(custom, dict):
+            custom = {}
+            self.store.config["macAppIconCustom"] = custom
+        custom["image_file"] = filename
+        self.store.config["macAppIcon"] = mac_app_icon.CUSTOM_IMAGE_ID
+        self.store.write_config()
+        mac_app_icon.apply_from_settings(
+            mac_app_icon.CUSTOM_IMAGE_ID,
+            bool(self.store.config.get("macAppIconPersist", False)),
+            custom_cfg=custom,
+        )
+        preview_path = mac_app_icon.user_image_preview_path(filename)
+        preview = render.media_data_uri(preview_path) if preview_path else ""
+        return {
+            "ok": True,
+            "filename": filename,
+            "preview": preview,
+            "iconId": mac_app_icon.CUSTOM_IMAGE_ID,
+        }
+
+    def _cmd_mac_app_icon_clear_upload(self, _arg):
+        from ..integrations import mac_app_icon
+
+        if not mac_app_icon.is_supported():
+            return {"ok": False, "error": "Unsupported platform"}
+
+        custom = self.store.config.setdefault("macAppIconCustom", {})
+        if isinstance(custom, dict):
+            old_file = custom.get("image_file", "")
+            if old_file:
+                mac_app_icon.delete_user_image(old_file)
+            custom["image_file"] = ""
+        if self.store.config.get("macAppIcon") == mac_app_icon.CUSTOM_IMAGE_ID:
+            self.store.config["macAppIcon"] = mac_app_icon.DEFAULT_ICON_ID
+        self.store.write_config()
+        mac_app_icon.apply_from_settings(
+            self.store.config.get("macAppIcon", mac_app_icon.DEFAULT_ICON_ID),
+            bool(self.store.config.get("macAppIconPersist", False)),
+            custom_cfg=custom if isinstance(custom, dict) else {},
+        )
+        return {
+            "ok": True,
+            "iconId": self.store.config.get("macAppIcon", mac_app_icon.DEFAULT_ICON_ID),
+        }
 
     def _cmd_font(self, arg):
         field_id, _, current = arg.partition(":")
@@ -865,10 +1174,12 @@ class SettingsWebDialog(QDialog):
         for _page, _section, field in schema.iter_fields(self.pages):
             bind = field.get("bind") or {}
             key = bind.get("key")
-            if key is None:
-                path = bind.get("path")
-                key = path[-1] if path else None
-            if key in wanted:
+            if key is not None:
+                if key in wanted:
+                    out.append(field["id"])
+                continue
+            path = bind.get("path") or ()
+            if path and (path[-1] in wanted or path[0] in wanted):
                 out.append(field["id"])
         return out
 
@@ -894,25 +1205,33 @@ class SettingsWebDialog(QDialog):
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _theme_refresh_payload(self, touched_keys):
-        return {
-            field_id: self.store.read(field_id)
-            for field_id in self._field_ids_for_keys(touched_keys)
-        }
+    def _theme_refresh_payload(self, touched_keys, preview=None):
+        result = {}
+        for field_id in self._field_ids_for_keys(touched_keys):
+            if preview is not None and field_id in preview:
+                result[field_id] = preview[field_id]
+            else:
+                result[field_id] = self.store.read(field_id)
+        return result
 
     def _theme_preview_payload(self):
-        """Return a coherent snapshot for every Settings preview.
+        """Return a coherent snapshot for every non-game Settings preview.
 
         Applying a theme writes both add-on and collection config directly. A
         preview can depend on either store, so its fields are not necessarily
         among the raw keys reported as touched. Sending all bound fields
-        together prevents a preview from mixing values from two themes.
+        together prevents a preview from mixing values from two themes, while
+        skipping `kind == "game"` preserves lazy game module imports.
         """
-        return {
-            field["id"]: self.store.read(field["id"])
-            for _page, _section, field in schema.iter_fields(self.pages)
-            if field.get("bind")
-        }
+        out = {}
+        for _page, _section, field in schema.iter_fields(self.pages):
+            bind = field.get("bind")
+            if not bind:
+                continue
+            if isinstance(bind, dict) and bind.get("kind") == "game":
+                continue
+            out[field["id"]] = self.store.read(field["id"])
+        return out
 
     def _cmd_theme_apply(self, arg):
         payload = self._theme_arg(arg)
@@ -923,8 +1242,9 @@ class SettingsWebDialog(QDialog):
         self.store.reload()
         touched = theme_store.apply_theme(self.store, theme_data)
         self._schedule_refresh()
-        return {"ok": True, "name": name, "refresh": self._theme_refresh_payload(touched),
-                "preview": self._theme_preview_payload(),
+        preview = self._theme_preview_payload()
+        return {"ok": True, "name": name, "refresh": self._theme_refresh_payload(touched, preview=preview),
+                "preview": preview,
                 "accent": render.accent_color(),
                 "palettes": self.store.config.get("colors", {})}
 
@@ -932,8 +1252,9 @@ class SettingsWebDialog(QDialog):
         self.store.reload()
         touched = theme_store.reset_theme_to_default(self.store)
         self._schedule_refresh()
-        return {"ok": True, "refresh": self._theme_refresh_payload(touched),
-                "preview": self._theme_preview_payload(),
+        preview = self._theme_preview_payload()
+        return {"ok": True, "refresh": self._theme_refresh_payload(touched, preview=preview),
+                "preview": preview,
                 "accent": render.accent_color(),
                 "palettes": self.store.config.get("colors", {})}
 
@@ -988,6 +1309,13 @@ class SettingsWebDialog(QDialog):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         host.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if sys.platform == "win32":
+            # Windows passes mouse hits through fully alpha-0 layered windows,
+            # activating the WebEngine dialog behind the picker and causing
+            # z-order flicker. A 1/255 alpha backdrop is invisible while keeping
+            # hit-testing on the overlay host.
+            host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            host.setStyleSheet("background-color: rgba(0, 0, 0, 1);")
         host.setGeometry(self.frameGeometry())
         host.show()
         host.raise_()
@@ -1082,6 +1410,17 @@ class SettingsWebDialog(QDialog):
             self._load_watchdog.stop()
         except Exception as exc:  # noqa: BLE001
             print(f"[Onigiri] settings_web: could not stop load watchdog: {exc}")
+        for timer in (self._reveal_fallback, self._reveal_poll_timer):
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+        if self._reveal_anim is not None:
+            try:
+                self._reveal_anim.stop()
+            except Exception:
+                pass
         # A pending coalesced refresh must still land once the window is gone.
         if self._refresh_timer is not None and self._refresh_timer.isActive():
             self._refresh_timer.stop()

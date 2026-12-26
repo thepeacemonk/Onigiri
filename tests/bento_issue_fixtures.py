@@ -8,7 +8,7 @@ loc=runpy.run_path(str(root/'core/translations.py'));locales={}
 for code in loc['LANGUAGES'].values():
  aqt.mw.pm.profile['onigiri_language']=code
  literals=loc['literal_strings']()
- used=set(re.findall(r'onigiriText\("([^"]+)"\)',(root/'things_theme/web/sidebar.js').read_text())) | {'new','due','total','today','Due Today','New Cards','In Learning'}
+ used=set(re.findall(r'onigiriText\("([^"]+)"\)',(root/'kome_theme/web/sidebar.js').read_text())) | {'new','due','total','today','Due Today','New Cards','In Learning'}
  literals={key:value for key,value in literals.items() if key in used}
  locales[code]={'literals':literals,'labels':{'due':literals['Due Today'],'new':literals['New Cards'],'learn':literals['In Learning']}}
 fontenv={}

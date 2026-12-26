@@ -1,6 +1,21 @@
-"""Window positioning shared by the Donations and Credits dialogs."""
+"""Window positioning and theme detection for Onigiri information dialogs."""
 
 from aqt.qt import QApplication, QDialog, QTimer
+
+
+def effective_info_theme() -> str:
+    """Return 'dark' or 'light' matching Onigiri's effective theme mode."""
+    try:
+        from ..core import config
+
+        return "dark" if config.effective_night_mode() else "light"
+    except Exception:
+        try:
+            from aqt.theme import theme_manager
+
+            return "dark" if theme_manager.night_mode else "light"
+        except Exception:
+            return "light"
 
 
 class CenteredInfoDialog(QDialog):

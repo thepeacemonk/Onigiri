@@ -99,6 +99,17 @@ def _ready_to_go():
     return ready_to_go
 
 
+def _bento_widgets():
+    from .. import bento_widgets
+
+    return bento_widgets
+
+
+def _is_legacy_bento_hook_id(hook_id: str) -> bool:
+    """Whether *hook_id* belongs to one of the absorbed standalone Bento add-ons."""
+    return _bento_widgets().is_legacy_bento_hook_id(hook_id)
+
+
 def _is_deck_stats_widget_id(widget_id: str) -> bool:
     """Whether an Organize tile is the original or a copied Deck Stats widget."""
     widget_id = str(widget_id or "")
@@ -868,7 +879,7 @@ def _get_profile_pic_html(user_name: str, addon_package: str, css_class: str = "
     if profile_pic_filename and os.path.exists(os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile", profile_pic_filename)):
         pic_url = f"/_addons/{addon_package}/user_files/profile/{profile_pic_filename}"
     else:
-        default_pic = "onigiri-san.png"
+        default_pic = "onigiri-san.webp"
         pic_url = f"/_addons/{addon_package}/system_files/profile_default/{default_pic}"
 
     return f'<img src="{pic_url}" class="{css_class}">'
@@ -1221,7 +1232,7 @@ def _profile_gamification_summary_html(panel_conf):
 def _profile_study_summary_html(sidebar_conf):
     """Collection-backed details for the Profile Sidebar, in every theme.
 
-    Avoids eagerly importing the 5,000-line Kome (`things_theme`) module when
+    Avoids eagerly importing the 5,000-line Kome (`kome_theme`) module when
     Classic/Shima is active; reuses cached card-state counts, cached today
     stats, and heatmap's session-cached streak instead of running redundant
     full `revlog`/`cards` scans or a duplicate `deck_due_tree()`.
@@ -1229,14 +1240,17 @@ def _profile_study_summary_html(sidebar_conf):
     import sys
 
     pkg_root = (__package__ or "").rsplit(".", 1)[0]
-    things_theme = sys.modules.get(f"{pkg_root}.things_theme") if pkg_root else None
+    kome_theme = sys.modules.get(f"{pkg_root}.kome_theme") if pkg_root else None
     cache = globals().get("_DASHBOARD_STATS_CACHE")
 
     sections = []
     if sidebar_conf.get("show_active_cards", True):
-        if things_theme is not None and hasattr(things_theme, "_card_state_counts"):
-            states = things_theme._card_state_counts()
-        elif isinstance(cache, dict) and "card_state_counts" in cache:
+        if kome_theme is not None and hasattr(kome_theme, "_card_state_counts"):
+            states = kome_theme._card_state_counts()
+        elif isinstance(cache, dict) and cache.get("card_state_counts_key") == (
+            id(getattr(mw, "col", None)),
+            getattr(getattr(mw, "col", None), "mod", 0),
+        ) and "card_state_counts" in cache:
             states = cache["card_state_counts"]
         else:
             states = {"new": 0, "learning": 0, "relearning": 0, "young": 0, "mature": 0}
@@ -1262,6 +1276,7 @@ def _profile_study_summary_html(sidebar_conf):
                     pass
             if isinstance(cache, dict):
                 cache["card_state_counts"] = states
+                cache["card_state_counts_key"] = (id(col), getattr(col, "mod", 0))
         total = sum(states.values())
         palette = config.get_config_readonly().get("things_theme", {}).get("active_cards_colors", {})
         defaults = config.DEFAULTS["things_theme"]["active_cards_colors"]
@@ -1314,14 +1329,14 @@ def _profile_study_summary_html(sidebar_conf):
                 reviews, seconds = mw.col.db.first(
                     "select count(), coalesce(sum(time), 0)/1000.0 from revlog where type IN (0,1,2,3) and id > ?", cutoff
                 ) or (0, 0)
-            if things_theme is not None and hasattr(things_theme, "_standing"):
-                streak = things_theme._standing()["streak"]
+            if kome_theme is not None and hasattr(kome_theme, "_standing"):
+                streak = kome_theme._standing()["streak"]
             else:
                 streak = 0
                 try:
                     from . import heatmap as _heatmap
-                    hm_data = _heatmap.get_heatmap_data(config.get_config_readonly())
-                    streak = int((hm_data or {}).get("current_streak", 0) or 0)
+                    hm_data = _heatmap.get_heatmap_and_config()[0]
+                    streak = int((hm_data or {}).get("streak", 0) or 0)
                 except Exception:
                     streak = 0
             minutes = int(seconds or 0) // 60
@@ -1461,7 +1476,7 @@ def _profile_background_render_parts(addon_package, include_default_image=True):
         if bg_image_file and os.path.exists(os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile_bg", bg_image_file)):
             bg_url = f"/_addons/{addon_package}/user_files/profile_bg/{bg_image_file}"
         elif include_default_image:
-            bg_url = f"/_addons/{addon_package}/system_files/profile_default/onigiri-bg.png"
+            bg_url = f"/_addons/{addon_package}/system_files/profile_default/onigiri-bg.webp"
         else:
             bg_url = ""
         container_style = f"background-color: {bg_color} !important; --profile-image-overlay-bg: transparent;"
@@ -1470,11 +1485,15 @@ def _profile_background_render_parts(addon_package, include_default_image=True):
             opacity_value = _col_conf_get("modern_menu_profile_bg_opacity", 50)
             opacity = max(0, min(100, int(100 if opacity_value is None else opacity_value))) / 100.0
             blur_px = blur * 0.2
-            scale = 1.0 + (blur_px / 50.0) if blur_px > 0 else 1.0
+            blur_css = (
+                f"filter: blur({blur_px}px); transform: scale({1.0 + (blur_px / 50.0)});"
+                if blur_px > 0
+                else ""
+            )
             layer_style = (
                 f"background-image: url('{bg_url}'); background-size: cover; background-position: center; "
-                f"filter: blur({blur_px}px); opacity: {opacity}; transform: scale({scale});"
-            )
+                f"opacity: {opacity}; {blur_css}"
+            ).strip()
     elif bg_mode == "custom":
         container_style = f"background-color: {bg_color} !important;"
     else:
@@ -1784,6 +1803,8 @@ def _stats_widget_icon_url(widget_id: str) -> str:
         with open(path, "rb") as handle:
             encoded = base64.b64encode(handle.read()).decode("ascii")
         data_uri = f"data:image/svg+xml;base64,{encoded}"
+        if len(_STATS_WIDGET_ICON_CACHE) >= 64 and path not in _STATS_WIDGET_ICON_CACHE:
+            _STATS_WIDGET_ICON_CACHE.pop(next(iter(_STATS_WIDGET_ICON_CACHE)))
         _STATS_WIDGET_ICON_CACHE[path] = (mtime, data_uri)
         return data_uri
     except Exception:
@@ -2295,9 +2316,9 @@ def _get_onigiri_nook_level_html(orientation: str = "horizontal", row_span: int 
         """)
 
     # Navigation buttons with inline SVGs (using currentColor for --fg-subtle inheritance)
-    shop_svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="rl-nav-icon"><path fill="currentColor" d="M24,10a.988.988,0,0,0-.024-.217l-1.3-5.868A4.968,4.968,0,0,0,17.792,0H6.208a4.968,4.968,0,0,0-4.88,3.915L.024,9.783A.988.988,0,0,0,0,10v1a3.984,3.984,0,0,0,1,2.643V19a5.006,5.006,0,0,0,5,5H18a5.006,5.006,0,0,0,5-5V13.643A3.984,3.984,0,0,0,24,11ZM2,10.109l1.28-5.76A2.982,2.982,0,0,1,6.208,2H7V5A1,1,0,0,0,9,5V2h6V5a1,1,0,0,0,2,0V2h.792A2.982,2.982,0,0,1,20.72,4.349L22,10.109V11a2,2,0,0,1-2,2H19a2,2,0,0,1-2-2,1,1,0,0,0-2,0,2,2,0,0,1-2,2H11a2,2,0,0,1-2-2,1,1,0,0,0-2,0,2,2,0,0,1-2,2H4a2,2,0,0,1-2-2ZM18,22H6a3,3,0,0,1-3-3V14.873A3.978,3.978,0,0,0,4,15H5a3.99,3.99,0,0,0,3-1.357A3.99,3.99,0,0,0,11,15h2a3.99,3.99,0,0,0,3-1.357A3.99,3.99,0,0,0,19,15h1a3.978,3.978,0,0,0,1-.127V19A3,3,0,0,1,18,22Z"/></svg>'''
+    shop_svg = '''<svg xmlns="http://www.w3.org/2000/svg" class="rl-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.749a3.26 3.26 0 0 0 1.77-2.898c0-1.18-.22-2.351-.338-3.523-.124-1.243-.135-2.629-1.117-3.531-.997-.917-2.392-.791-3.659-.791H7.344c-1.267 0-2.662-.126-3.66.791-.98.902-.992 2.288-1.116 3.531-.117 1.172-.334 2.343-.334 3.523 0 1.261.717 2.355 1.766 2.895m16 .002a3.256 3.256 0 0 1-4.742-2.898 3.256 3.256 0 1 1-6.512 0A3.256 3.256 0 0 1 4 13.747m16 .002v4.858c0 .84 0 1.26-.163 1.58a1.5 1.5 0 0 1-.656.656c-.32.164-.74.164-1.581.164H6.4c-.84 0-1.26 0-1.581-.164a1.5 1.5 0 0 1-.656-.655C4 19.866 4 19.446 4 18.606v-4.86"/></svg>'''
     
-    restaurant_svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="rl-nav-icon"><path fill="currentColor" d="m21 6.424v-2.424c1.654 0 3-1.346 3-3 0-.552-.447-1-1-1s-1 .448-1 1-.448 1-1 1h-19v-1c0-.552-.447-1-1-1s-1 .448-1 1v22c0 .552.447 1 1 1s1-.448 1-1v-19h5v2.424c-1.763.774-3 2.531-3 4.576v8c0 2.757 2.243 5 5 5h10c2.757 0 5-2.243 5-5v-8c0-2.045-1.237-3.802-3-4.576zm-12-2.424h10v2h-10zm13 15c0 1.654-1.346 3-3 3h-10c-1.654 0-3-1.346-3-3v-8c0-1.654 1.346-3 3-3h10c1.654 0 3 1.346 3 3zm-3-2c0-2.414-1.721-4.434-4-4.899v-.101c0-.552-.447-1-1-1s-1 .448-1 1v.101c-2.279.465-4 2.484-4 4.899-.553 0-1 .448-1 1s.447 1 1 1h10c.553 0 1-.448 1-1s-.447-1-1-1zm-5-3c1.654 0 3 1.346 3 3h-6c0-1.654 1.346-3 3-3z"/></svg>'''
+    restaurant_svg = '''<svg xmlns="http://www.w3.org/2000/svg" class="rl-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.003 3 4.55 6.624a3.48 3.48 0 0 0 3.453 3.912m3-7.536.454 3.624a3.48 3.48 0 0 1-3.454 3.912m0 0V21m0-10.464V3m11 18v-4.926m0 0V3.83a.829.829 0 0 0-1.288-.69 4.15 4.15 0 0 0-1.83 3.106l-.492 5.9c-.052.621-.078.932-.055 1.19a3 3 0 0 0 2.476 2.693c.255.044.566.044 1.19.044Z"/></svg>'''
     
     nav_buttons_html = f"""
     <div class="rl-widget-nav-buttons onigiri-widget-head-aside">
@@ -2396,14 +2417,13 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         cards_today = _DASHBOARD_STATS_CACHE["cards_today"]
         time_today_seconds = _DASHBOARD_STATS_CACHE["time_today_seconds"]
     else:
-        # type IN (0,1,2,3) filters out manual operations (type 4 = manual rescheduling/resets)
-        cards_today, time_today_seconds = self.mw.col.db.first("select count(), sum(time)/1000 from revlog where type IN (0,1,2,3) and id > ?", (self.mw.col.sched.day_cutoff - 86400) * 1000) or (0, 0)
-        
-        # Update cache. The 7-day sparkline series and profile card-state counts
-        # ride the same TTL, so drop them here rather than letting them go stale.
+        # Invalidate the 7-day cache first, then compute the 7-day rollup once
+        # and read today's count/time (index 6) from the same SQL scan.
         _DASHBOARD_STATS_CACHE.pop("weekly_series", None)
         _DASHBOARD_STATS_CACHE.pop("today_retention_totals", None)
-        _DASHBOARD_STATS_CACHE.pop("card_state_counts", None)
+        weekly = _stats_widget_weekly_series()
+        cards_today = int((weekly.get("studied") or [0] * 7)[6] or 0)
+        time_today_seconds = float((weekly.get("time") or [0.0] * 7)[6] or 0.0) * 60.0
         _DASHBOARD_STATS_CACHE["cards_today"] = cards_today
         _DASHBOARD_STATS_CACHE["time_today_seconds"] = time_today_seconds
         _DASHBOARD_LAST_UPDATE = now
@@ -2447,6 +2467,11 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         "prep_station": lambda: _prep_station().render_widget_html(),
         "hashi_notes": lambda: _hashi_notes().render_widget_html(),
         "ready_to_go": lambda: _ready_to_go().render_widget_html(),
+        "berry": lambda rs=2, cs=1: _bento_widgets().render_widget_html("berry", row_span=rs, col_span=cs, conf=conf),
+        "global": lambda rs=2, cs=1: _bento_widgets().render_widget_html("global", row_span=rs, col_span=cs, conf=conf),
+        "hours": lambda rs=2, cs=1: _bento_widgets().render_widget_html("hours", row_span=rs, col_span=cs, conf=conf),
+        "power": lambda rs=2, cs=1: _bento_widgets().render_widget_html("power", row_span=rs, col_span=cs, conf=conf),
+        "sticky": lambda rs=2, cs=1: _bento_widgets().render_widget_html("sticky", row_span=rs, col_span=cs, conf=conf),
     }
 
     def render_widget_safely(widget_id, renderer):
@@ -2555,6 +2580,16 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
                             col_span=col_span,
                         ),
                     )
+                elif widget_id in ("berry", "global", "hours", "power", "sticky"):
+                    widget_html = render_widget_safely(
+                        widget_id,
+                        lambda: _bento_widgets().render_widget_html(
+                            widget_id,
+                            row_span=row_span,
+                            col_span=col_span,
+                            conf=conf,
+                        ),
+                    )
                 elif widget_id in ("studied", "time", "pace"):
                     widget_html = render_widget_safely(
                         widget_id,
@@ -2632,6 +2667,11 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
                 # empty generic card cannot add a second border or title.
                 if widget_id in ("onigimon", "hexagon_land", "oneko"):
                     onigiri_grid_html += widget_html
+                elif widget_id in ("berry", "global", "hours", "power", "sticky"):
+                    onigiri_grid_html += (
+                        f'<div class="onigiri-widget-container onigiri-bento-native-container" '
+                        f'data-bento-widget="{widget_id}" style="{style}">{widget_html}</div>'
+                    )
                 else:
                     onigiri_grid_html += (
                         f'<div class="onigiri-widget-container" '
@@ -2653,29 +2693,33 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
     external_widgets_data = {}
     grid_hook_ids = set(grid_config.keys())
     deckline_auto_embed = conf.get("onigiriDecklineAutoEmbed", True)
-    for hook in external_hooks:
-        hook_id = patcher._get_hook_name(hook)
-        # The native Ankimon team widget above replaces this legacy hook. Do
-        # not execute it: it emits a fixed-size ``.poke-grid`` plus a complete
-        # foreign stylesheet, which is exactly what breaks the unified grid.
-        if _is_ankimon_team_hook_id(hook_id):
-            continue
-        should_render_grid_hook = hook_id in grid_hook_ids
-        should_render_deckline_compat = (
-            deckline_auto_embed
-            and _is_deckline_hook_id(hook_id)
-            and hook_id not in grid_hook_ids
-            and hook_id not in archived_external_hook_ids
-        )
-        if not (should_render_grid_hook or should_render_deckline_compat):
-            continue
-        class TempContent: stats = ""
-        temp_content = TempContent()
-        try:
-            hook(self, temp_content)
-            external_widgets_data[hook_id] = temp_content.stats
-        except Exception as e:
-            external_widgets_data[hook_id] = f"<div style='color: red;'>Error in {hook_id}:<br>{e}</div>"
+    patcher.reset_synapsepro_render_cache()
+    try:
+        for hook in external_hooks:
+            hook_id = patcher._get_hook_name(hook)
+            # The native Ankimon team widget above replaces this legacy hook. Do
+            # not execute it: it emits a fixed-size ``.poke-grid`` plus a complete
+            # foreign stylesheet, which is exactly what breaks the unified grid.
+            if _is_ankimon_team_hook_id(hook_id) or _is_legacy_bento_hook_id(hook_id):
+                continue
+            should_render_grid_hook = hook_id in grid_hook_ids
+            should_render_deckline_compat = (
+                deckline_auto_embed
+                and _is_deckline_hook_id(hook_id)
+                and hook_id not in grid_hook_ids
+                and hook_id not in archived_external_hook_ids
+            )
+            if not (should_render_grid_hook or should_render_deckline_compat):
+                continue
+            class TempContent: stats = ""
+            temp_content = TempContent()
+            try:
+                hook(self, temp_content)
+                external_widgets_data[hook_id] = temp_content.stats
+            except Exception as e:
+                external_widgets_data[hook_id] = f"<div style='color: red;'>Error in {hook_id}:<br>{e}</div>"
+    finally:
+        patcher.reset_synapsepro_render_cache()
 
     if col_count > 0:
         for hook_id, widget_config in grid_config.items():
@@ -2919,6 +2963,13 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
             flex-direction: column;
             overflow: hidden;
             position: relative;
+        }}
+
+        .onigiri-bento-native-container {{
+            background: transparent;
+            border: none;
+            padding: 0;
+            margin: 0;
         }}
 
         .external-widget-container.shige-leaderboard-widget {{
@@ -4468,139 +4519,6 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
         sidebar_list_class = "is-decks-mode"
         sidebar_table_class = ""
     
-    # Add OnigiriEngine JavaScript
-    onigiri_engine_js = """
-    <script>
-    // Onigiri Performance Engine
-    window.OnigiriEngine = {
-        currentHoveredRow: null,
-
-        init: function() {
-            this.deckListContainer = document.getElementById('deck-list-container');
-            if (!this.deckListContainer) return;
-            this.bindEvents();
-            this.observeMutations();
-            console.log('OnigiriEngine initialized');
-        },
-
-        saveScrollPosition: function() {
-            const container = document.querySelector('.deck-list-scroll-container');
-            if (container) {
-                this.scrollPosition = container.scrollTop;
-            }
-        },
-
-        restoreScrollPosition: function() {
-            const container = document.querySelector('.deck-list-scroll-container');
-            if (container && typeof this.scrollPosition !== 'undefined') {
-                container.scrollTop = this.scrollPosition;
-            }
-        },
-
-        bindEvents: function() {
-            if (this.deckListContainer.dataset.engineBound) return;
-            this.deckListContainer.dataset.engineBound = 'true';
-
-            // Handle deck row hover
-            this.deckListContainer.addEventListener('mouseenter', (event) => {
-                const deckRow = event.target.closest('tr.deck');
-                if (deckRow) {
-                    this.currentHoveredRow = deckRow;
-                    deckRow.classList.add('is-hovered');
-                }
-            }, true);
-
-            this.deckListContainer.addEventListener('mouseleave', (event) => {
-                const deckRow = event.target.closest('tr.deck');
-                if (deckRow && deckRow === this.currentHoveredRow) {
-                    deckRow.classList.remove('is-hovered');
-                    this.currentHoveredRow = null;
-                }
-            }, true);
-
-            // Handle deck collapse/expand
-            this.deckListContainer.addEventListener('click', (event) => {
-                const collapseLink = event.target.closest('a.collapse');
-                if (collapseLink) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this.saveScrollPosition();
-                    
-                    const deckRow = event.target.closest('tr.deck');
-                    if (deckRow && deckRow.dataset.did) {
-                        pycmd(`onigiri_collapse:${deckRow.dataset.did}`);
-                    }
-                    return false;
-                }
-            });
-        },
-
-        observeMutations: function() {
-            const observer = new MutationObserver((mutations) => {
-                mutations.forEach(mutation => {
-                    if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-                        this.processNewNodes(mutation.addedNodes);
-                    }
-                });
-            });
-
-            observer.observe(this.deckListContainer, {
-                childList: true,
-                subtree: true,
-            });
-        },
-
-        processNewNodes: function(nodes) {
-            nodes.forEach(node => {
-                if (node.nodeType !== Node.ELEMENT_NODE) return;
-                
-                const elementsToProcess = [];
-                if (node.matches('a.collapse, tr.deck')) {
-                    elementsToProcess.push(node);
-                }
-                elementsToProcess.push(...node.querySelectorAll('a.collapse, tr.deck'));
-
-                elementsToProcess.forEach(this.classifyCollapseIcon.bind(this));
-            });
-        },
-
-        classifyCollapseIcon: function(el) {
-            if (el.matches('a.collapse')) {
-                if (el.classList.contains('state-closed')) {
-                    el.textContent = '+';
-                } else {
-                    el.textContent = '-';
-                }
-            }
-        },
-
-        // Update the deck tree with new HTML
-        updateDeckTree: function(html) {
-            const tbody = document.querySelector('#decktree > tbody');
-            if (tbody) {
-                tbody.innerHTML = html;
-                this.restoreScrollPosition();
-                
-                // Re-process any new collapse icons
-                this.processNewNodes([tbody]);
-                
-                // Trigger any layout updates
-                if (window.updateDeckLayouts) {
-                    window.updateDeckLayouts();
-                }
-            }
-        }
-    };
-
-    // Initialize the engine once the DOM is ready
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => OnigiriEngine.init());
-    } else {
-        OnigiriEngine.init();
-    }
-    </script>
-    """
-    
     # --- Part 5: Populate the Main Template ---
     is_collapsed = not kioku_layout and _col_conf_get("onigiri_sidebar_collapsed", False)
     try:
@@ -4903,8 +4821,10 @@ def render_onigiri_deck_browser(self: DeckBrowser, reuse: bool = False) -> None:
     # Get Sync Status
     sync_status = patcher.get_sync_status()
 
+    from ..core.translations import web_direction_script
     # Create JS Injection Script
     js_injection = f"""
+    {web_direction_script()}
     <script>
         window.ONIGIRI_CONFIG = {json.dumps(js_config)};
         window.ONIGIRI_SYNC_STATUS = "{sync_status}";

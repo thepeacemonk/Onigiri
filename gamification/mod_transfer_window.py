@@ -129,10 +129,7 @@ def show_transfer_window(source_dids_json: str) -> None:
     <head>
         <meta charset="UTF-8">
         <style>
-            @font-face {{ font-family: 'Poppins'; src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf'); font-weight: 400; }}
-            @font-face {{ font-family: 'Poppins'; src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Medium.ttf'); font-weight: 500; }}
-            @font-face {{ font-family: 'Poppins'; src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Bold.ttf'); font-weight: 700; }}
-            @font-face {{ font-family: 'Poppins'; src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Black.ttf'); font-weight: 900; }}
+            @font-face {{ font-family: 'Allo Variable'; src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype'); font-weight: 100 900; font-style: normal; }}
             :root {{
                 {light_css}
             }}
@@ -140,7 +137,7 @@ def show_transfer_window(source_dids_json: str) -> None:
                 {dark_css}
             }}
             body {{
-                font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+                font-family: 'Allo Variable', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
                 margin: 0;
                 padding: 0;
                 background-color: var(--canvas);
@@ -391,7 +388,8 @@ def show_transfer_window(source_dids_json: str) -> None:
     # Create and show the AnkiWebView
     web = _TransferWebView(title="AirDeck Control")
     web.setWindowTitle("AirDeck Control")
-    web.stdHtml(html_content)
+    from ..core.translations import web_direction_script
+    web.stdHtml(html_content, head=web_direction_script())
     web.resize(600, 800)  # Set width to 800px, height to 600px
     # Center the window on the screen
     window = web.window()

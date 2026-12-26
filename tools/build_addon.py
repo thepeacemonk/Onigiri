@@ -11,11 +11,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_DIRS = {
-    "api", "core", "decks", "dialogs", "gamification", "integrations",
-    "rendering", "settings_web", "study_tools", "system_files", "things_stats",
-    "things_theme", "ui_kit", "version_manager", "web",
+    "api", "bento_widgets", "core", "decks", "dialogs", "gamification",
+    "integrations", "rendering", "settings_web", "study_tools", "system_files",
+    "kome_stats", "kome_theme", "ui_kit", "version_manager", "web",
 }
 RELEASE_FILES = {"__init__.py", "sidebar_api.py", "LICENSE.txt", "README.md"}
+EXCLUDED_PREFIXES = ("integrations/apps_script/",)
 
 
 def build_addon(destination, root=ROOT):
@@ -40,13 +41,19 @@ def build_addon(destination, root=ROOT):
                 relative = source.relative_to(root)
                 if relative.parts[0] not in RELEASE_DIRS and relative.as_posix() not in RELEASE_FILES:
                     continue
-                if any(part.startswith(".") or part in {"__pycache__", "__MACOSX", "user_files"} for part in relative.parts):
+                rel_posix = relative.as_posix()
+                if any(rel_posix.startswith(prefix) for prefix in EXCLUDED_PREFIXES):
                     continue
-                if source.suffix in {".pyc", ".bak", ".log", ".corrupt", ".ankiaddon"} or ".tmp" in source.name:
+                if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
                     continue
-                archive.write(source, relative.as_posix())
-            # Anki preserves existing user_files without shipping that folder.
+                if source.suffix.lower() in {".pyc", ".bak", ".log", ".corrupt", ".ankiaddon", ".psd"} or ".tmp" in source.name:
+                    continue
+                archive.write(source, rel_posix)
+            # Distribute release metadata and an empty user-files template.
             archive.writestr("config.json", json.dumps({}))
+            archive.writestr("user_files/README.txt",
+                             "Onigiri stores your personal settings and imported files here.\n"
+                             "Anki preserves this folder when updating the same add-on.\n")
         temporary.replace(destination)
     except Exception:
         temporary.unlink(missing_ok=True)

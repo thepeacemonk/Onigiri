@@ -49,6 +49,8 @@ LANGUAGE_FLAGS = {
     "Français": "🇫🇷",
     "한국어": "🇰🇷",
     "Deutsch": "🇩🇪",
+    "עברית": "🇮🇱",
+    "العربية": "🇸🇦",
 }
 
 LANGUAGE_ORDER = [
@@ -60,6 +62,8 @@ LANGUAGE_ORDER = [
     "简体中文",
     "日本語",
     "한국어",
+    "עברית",
+    "العربية",
 ]
 
 # A greeting in each language's own script. The Languages page leads with this
@@ -74,6 +78,8 @@ LANGUAGE_GREETINGS = {
     "fr-FR": "Bonjour",
     "ko-KR": "안녕하세요",
     "de-DE": "Hallo",
+    "he": "שלום",
+    "ar": "مرحبا",
 }
 
 # Four strings the user will recognise from the UI, shown as English -> target
@@ -139,6 +145,15 @@ def _mac_titlebar_supported():
         from ..integrations import mac_titlebar
 
         return bool(mac_titlebar.is_supported())
+    except Exception:
+        return False
+
+
+def _mac_app_icon_supported():
+    try:
+        from ..integrations import mac_app_icon
+
+        return bool(mac_app_icon.is_supported())
     except Exception:
         return False
 
@@ -293,12 +308,10 @@ def _modes_page():
             "notes": [
                 tr("menu_bar_items_example", ""),
                 tr("windows_linux_only", ""),
-                tr("restart_anki_note", ""),
             ],
             "icon": "mode-full-window-maximize-regular.svg",
             "bind": {"kind": "config", "key": "fullHideMode"},
             "default": False,
-            "toast_on": tr("full_hide_restart_toast", "Restart Anki for Full Hide Mode to take effect"),
         },
     ]
 
@@ -1198,7 +1211,314 @@ def _profile_page():
     }
 
 
+def _mac_app_icon_page():
+    from ..integrations import mac_app_icon
+
+    plat = mac_app_icon.platform_name()
+    options = []
+    for item in mac_app_icon.ICON_DEFINITIONS:
+        options.append({
+            "value": item["id"],
+            "group": item["group"],
+            "label": tr(item["label_key"], item["label_fallback"]),
+            "preview_path": mac_app_icon.icon_svg_path(item["id"]),
+        })
+
+    custom_cfg = mac_app_icon.current_custom_config()
+    custom_preview_path = mac_app_icon.user_image_preview_path(
+        custom_cfg.get("image_file", "")
+    )
+
+    if plat == "windows":
+        page_desc = tr(
+            "app_icon_page_desc_win",
+            "Customize Anki’s icon in the Windows taskbar, title bar, and Alt+Tab switcher.",
+        )
+        field_desc = tr(
+            "app_icon_desc_win",
+            "Choose Anki’s icon in the taskbar, window title bar, and Alt+Tab while Anki is running.",
+        )
+        system_section_title = tr("app_icon_system_section_win", "Windows Integration")
+        persist_desc = tr(
+            "app_icon_persist_desc_win",
+            "Updates writable Anki shortcuts (Desktop, Start Menu, and pinned Taskbar) with the chosen icon so it persists after quitting.",
+        )
+        dock_light_label = tr("app_icon_dock_light_win", "Light Taskbar")
+        dock_dark_label = tr("app_icon_dock_dark_win", "Dark Taskbar")
+    elif plat == "linux":
+        page_desc = tr(
+            "app_icon_page_desc_linux",
+            "Customize Anki’s icon in the dock, panel, title bar, and application switcher.",
+        )
+        field_desc = tr(
+            "app_icon_desc_linux",
+            "Choose Anki’s icon in your dock, panel, and window switcher while Anki is running.",
+        )
+        system_section_title = tr("app_icon_system_section_linux", "Linux Integration")
+        persist_desc = tr(
+            "app_icon_persist_desc_linux",
+            "Updates your user Anki desktop entry (~/.local/share/applications) with the chosen icon so it persists in launchers and Wayland docks.",
+        )
+        dock_light_label = tr("mac_app_icon_dock_light", "Light Dock")
+        dock_dark_label = tr("mac_app_icon_dock_dark", "Dark Dock")
+    else:
+        page_desc = tr(
+            "mac_app_icon_page_desc",
+            "Customize Anki’s icon in the macOS Dock, App Switcher, and Finder.",
+        )
+        field_desc = tr(
+            "mac_app_icon_desc",
+            "Choose Anki’s icon in the macOS Dock and App Switcher while Anki is running.",
+        )
+        system_section_title = tr("mac_app_icon_system_section", "macOS Integration")
+        persist_desc = tr(
+            "mac_app_icon_persist_desc",
+            "Applies the chosen icon to Anki.app so it stays visible in Finder, Spotlight, and the Dock after quitting. Briefly refreshes the Dock when changed.",
+        )
+        dock_light_label = tr("mac_app_icon_dock_light", "Light Dock")
+        dock_dark_label = tr("mac_app_icon_dock_dark", "Dark Dock")
+
+    return {
+        "id": "app_icon",
+        "title": tr("mac_app_icon_title", "App Icon"),
+        "icon": "mac_app_icon.svg",
+        "group": "general",
+        "description": page_desc,
+        "sections": [
+            {
+                "id": "app_icon_studio",
+                "title": "",
+                "fields": [
+                    {
+                        "id": "macAppIcon",
+                        "type": "mac_app_icon",
+                        "label": "",
+                        "desc": field_desc,
+                        "default_label": tr("mac_app_icon_default", "Default Anki"),
+                        "dock_light_label": dock_light_label,
+                        "dock_dark_label": dock_dark_label,
+                        "upload_formats": tr(
+                            "app_icon_upload_formats_all",
+                            "PNG, JPG, WebP, SVG, ICO or ICNS",
+                        ),
+                        "groups": [
+                            {"id": "onigiri", "label": tr("mac_app_icon_group_onigiri", "Onigiri")},
+                            {"id": "anki", "label": tr("mac_app_icon_group_anki", "Anki")},
+                        ],
+                        "vectors": mac_app_icon.studio_vector_assets(),
+                        "custom_preview_path": custom_preview_path,
+                        "bind": {"kind": "config", "key": "macAppIcon"},
+                        "default": mac_app_icon.DEFAULT_ICON_ID,
+                        "options": options,
+                    },
+                    _hidden_config_field(
+                        "macAppIconShape",
+                        ["macAppIconCustom", "shape"],
+                        mac_app_icon.CUSTOM_DEFAULTS["shape"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconBgColor",
+                        ["macAppIconCustom", "bg_color"],
+                        mac_app_icon.CUSTOM_DEFAULTS["bg_color"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconPrimaryColor",
+                        ["macAppIconCustom", "primary_color"],
+                        mac_app_icon.CUSTOM_DEFAULTS["primary_color"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconSecondaryColor",
+                        ["macAppIconCustom", "secondary_color"],
+                        mac_app_icon.CUSTOM_DEFAULTS["secondary_color"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconAccentColor",
+                        ["macAppIconCustom", "accent_color"],
+                        mac_app_icon.CUSTOM_DEFAULTS["accent_color"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconImageFile",
+                        ["macAppIconCustom", "image_file"],
+                        mac_app_icon.CUSTOM_DEFAULTS["image_file"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconImageFit",
+                        ["macAppIconCustom", "image_fit"],
+                        mac_app_icon.CUSTOM_DEFAULTS["image_fit"],
+                    ),
+                    _hidden_config_field(
+                        "macAppIconImageBgColor",
+                        ["macAppIconCustom", "image_bg_color"],
+                        mac_app_icon.CUSTOM_DEFAULTS["image_bg_color"],
+                    ),
+                ],
+            },
+            {
+                "id": "app_icon_persistence",
+                "title": system_section_title,
+                "fields": [
+                    {
+                        "id": "macAppIconPersist",
+                        "type": "toggle",
+                        "label": tr("mac_app_icon_persist", "Keep icon when Anki is closed"),
+                        "desc": persist_desc,
+                        "bind": {"kind": "config", "key": "macAppIconPersist"},
+                        "default": False,
+                    },
+                ],
+            },
+        ],
+        "post_save": ["mac_app_icon"],
+    }
+
+
 def _themes_page():
+    sections = [
+        {
+            "id": "theme_style_selector",
+            "title": tr("theme_style", "Theme style"),
+            "layout": "theme_style",
+            "fields": [{
+                "id": "onigiri_ui_theme",
+                "type": "choice",
+                "label": tr("theme_style", "Theme style"),
+                "bind": {"kind": "config", "key": "onigiri_ui_theme"},
+                "default": "classic",
+                # Shima starts with quiet supporting UI: sidebar actions
+                # use the compact icon strip and reviewer notifications use
+                # their compact presentation. Notification size remains an
+                # ordinary editable control after the theme is selected.
+                "cascade": {
+                    "shima": {
+                        "sidebarActionsMode": "archived",
+                        "g_notification_mode": "mini",
+                    },
+                },
+                "options": [
+                    {
+                        "value": "classic",
+                        "label": tr("theme_classic", "Onigiri"),
+                        "sub": tr(
+                            "theme_classic_desc",
+                            "Onigiri's flexible widget dashboard",
+                        ),
+                    },
+                    {
+                        "value": "things3",
+                        "label": "Kome (米)",
+                        "sub": tr(
+                            "theme_things3_desc",
+                            "A calm, focused study ledger",
+                        ),
+                    },
+                    {
+                        "value": "shima",
+                        "label": "Shima (島)",
+                        "sub": tr(
+                            "theme_shima_desc",
+                            "A centered island for your decks",
+                        ),
+                    },
+                ],
+            }],
+        },
+        {
+            "id": "theme_color_mode",
+            "title": tr("theme_mode", "Color mode"),
+            "fields": [{
+                "id": "onigiri_theme_mode",
+                "type": "choice",
+                # The section heading already labels this control.
+                "label": "",
+                "desc": tr(
+                    "theme_mode_desc",
+                    "Follow Anki's light/dark mode or choose a fixed mode "
+                    "for Onigiri.",
+                ),
+                # One shared preference for every visual style. Keep the
+                # existing config key so saved Kome preferences carry over.
+                "bind": {"kind": "config", "key": "onigiriThemeMode"},
+                "default": "system",
+                "options": [
+                    {
+                        "value": "system",
+                        "label": tr("theme_mode_anki", "Sync with Anki"),
+                    },
+                    {
+                        "value": "light",
+                        "label": tr("theme_mode_light", "Force light mode"),
+                    },
+                    {
+                        "value": "dark",
+                        "label": tr("theme_mode_dark", "Force dark mode"),
+                    },
+                ],
+            }],
+        },
+        {
+            "id": "theme_gallery",
+            "title": "",
+            "layout": "themes",
+            # Shared palette values used as live fallbacks by colour
+            # controls that intentionally store an empty value to mean
+            # "inherit". The Themes renderer does not draw these fields.
+            "fields": [
+                _hidden_config_field(
+                    "theme_accent_light",
+                    ["colors", "light", "--accent-color"],
+                    config.DEFAULT_ACCENT_COLOR,
+                ),
+                _hidden_config_field(
+                    "theme_accent_dark",
+                    ["colors", "dark", "--accent-color"],
+                    config.DEFAULT_ACCENT_COLOR,
+                ),
+                _hidden_config_field(
+                    "theme_fg_light", ["colors", "light", "--fg"], "#212121"
+                ),
+                _hidden_config_field(
+                    "theme_fg_dark", ["colors", "dark", "--fg"], "#e0e0e0"
+                ),
+                _hidden_config_field(
+                    "theme_bg_light", ["colors", "light", "--bg"], "#f3f3f3"
+                ),
+                _hidden_config_field(
+                    "theme_bg_dark", ["colors", "dark", "--bg"], "#171717"
+                ),
+                _hidden_config_field(
+                    "theme_inset_light",
+                    ["colors", "light", "--canvas-inset"],
+                    "#ffffff",
+                ),
+                _hidden_config_field(
+                    "theme_inset_dark",
+                    ["colors", "dark", "--canvas-inset"],
+                    "#2c2c2c",
+                ),
+                _hidden_config_field(
+                    "theme_subtle_light",
+                    ["colors", "light", "--fg-subtle"],
+                    "#757575",
+                ),
+                _hidden_config_field(
+                    "theme_subtle_dark",
+                    ["colors", "dark", "--fg-subtle"],
+                    "#9e9e9e",
+                ),
+                _hidden_config_field(
+                    "theme_border_light",
+                    ["colors", "light", "--border"],
+                    "#e0e0e0",
+                ),
+                _hidden_config_field(
+                    "theme_border_dark",
+                    ["colors", "dark", "--border"],
+                    "#424242",
+                ),
+            ],
+        },
+    ]
+
     return {
         "id": "themes",
         "legacy_name": "Themes",
@@ -1209,155 +1529,11 @@ def _themes_page():
             "themes_description",
             "Choose the visual system for Onigiri, then tune its appearance.",
         ),
-        "sections": [
-            {
-                "id": "theme_style_selector",
-                "title": tr("theme_style", "Theme style"),
-                "layout": "theme_style",
-                "fields": [{
-                    "id": "onigiri_ui_theme",
-                    "type": "choice",
-                    "label": tr("theme_style", "Theme style"),
-                    "bind": {"kind": "config", "key": "onigiri_ui_theme"},
-                    "default": "classic",
-                    # Shima starts with quiet supporting UI: sidebar actions
-                    # use the compact icon strip and reviewer notifications use
-                    # their compact presentation. Notification size remains an
-                    # ordinary editable control after the theme is selected.
-                    "cascade": {
-                        "shima": {
-                            "sidebarActionsMode": "archived",
-                            "g_notification_mode": "mini",
-                        },
-                    },
-                    "options": [
-                        {
-                            "value": "classic",
-                            "label": tr("theme_classic", "Onigiri"),
-                            "sub": tr(
-                                "theme_classic_desc",
-                                "Onigiri's flexible widget dashboard",
-                            ),
-                        },
-                        {
-                            "value": "things3",
-                            "label": "Kome (米)",
-                            "sub": tr(
-                                "theme_things3_desc",
-                                "A calm, focused study ledger",
-                            ),
-                        },
-                        {
-                            "value": "shima",
-                            "label": "Shima (島)",
-                            "sub": tr(
-                                "theme_shima_desc",
-                                "A centered island for your decks",
-                            ),
-                        },
-                    ],
-                }],
-            },
-            {
-                "id": "theme_color_mode",
-                "title": tr("theme_mode", "Color mode"),
-                "fields": [{
-                    "id": "onigiri_theme_mode",
-                    "type": "choice",
-                    # The section heading already labels this control.
-                    "label": "",
-                    "desc": tr(
-                        "theme_mode_desc",
-                        "Follow Anki's light/dark mode or choose a fixed mode "
-                        "for Onigiri.",
-                    ),
-                    # One shared preference for every visual style. Keep the
-                    # existing config key so saved Kome preferences carry over.
-                    "bind": {"kind": "config", "key": "onigiriThemeMode"},
-                    "default": "system",
-                    "options": [
-                        {
-                            "value": "system",
-                            "label": tr("theme_mode_anki", "Sync with Anki"),
-                        },
-                        {
-                            "value": "light",
-                            "label": tr("theme_mode_light", "Force light mode"),
-                        },
-                        {
-                            "value": "dark",
-                            "label": tr("theme_mode_dark", "Force dark mode"),
-                        },
-                    ],
-                }],
-            },
-            {
-                "id": "theme_gallery",
-                "title": "",
-                "layout": "themes",
-                # Shared palette values used as live fallbacks by colour
-                # controls that intentionally store an empty value to mean
-                # "inherit". The Themes renderer does not draw these fields.
-                "fields": [
-                    _hidden_config_field(
-                        "theme_accent_light",
-                        ["colors", "light", "--accent-color"],
-                        config.DEFAULT_ACCENT_COLOR,
-                    ),
-                    _hidden_config_field(
-                        "theme_accent_dark",
-                        ["colors", "dark", "--accent-color"],
-                        config.DEFAULT_ACCENT_COLOR,
-                    ),
-                    _hidden_config_field(
-                        "theme_fg_light", ["colors", "light", "--fg"], "#212121"
-                    ),
-                    _hidden_config_field(
-                        "theme_fg_dark", ["colors", "dark", "--fg"], "#e0e0e0"
-                    ),
-                    _hidden_config_field(
-                        "theme_bg_light", ["colors", "light", "--bg"], "#f3f3f3"
-                    ),
-                    _hidden_config_field(
-                        "theme_bg_dark", ["colors", "dark", "--bg"], "#171717"
-                    ),
-                    _hidden_config_field(
-                        "theme_inset_light",
-                        ["colors", "light", "--canvas-inset"],
-                        "#ffffff",
-                    ),
-                    _hidden_config_field(
-                        "theme_inset_dark",
-                        ["colors", "dark", "--canvas-inset"],
-                        "#2c2c2c",
-                    ),
-                    _hidden_config_field(
-                        "theme_subtle_light",
-                        ["colors", "light", "--fg-subtle"],
-                        "#757575",
-                    ),
-                    _hidden_config_field(
-                        "theme_subtle_dark",
-                        ["colors", "dark", "--fg-subtle"],
-                        "#9e9e9e",
-                    ),
-                    _hidden_config_field(
-                        "theme_border_light",
-                        ["colors", "light", "--border"],
-                        "#e0e0e0",
-                    ),
-                    _hidden_config_field(
-                        "theme_border_dark",
-                        ["colors", "dark", "--border"],
-                        "#424242",
-                    ),
-                ],
-            },
-        ],
+        "sections": sections,
     }
 
 
-def _things_theme_section():
+def _kome_theme_section():
     """Focused Kome controls: visibility, surfaces, and chart palette."""
     def path(*parts):
         return {
@@ -1369,7 +1545,7 @@ def _things_theme_section():
         "id": "things3_appearance",
         "title": "Kome",
         "icon": "themes.svg",
-        "layout": "things_theme",
+        "layout": "kome_theme",
         "show_when": {
             "field": "onigiri_ui_theme",
             "values": ["things3"],
@@ -1628,11 +1804,11 @@ def _things_theme_section():
 def _things_sections_by_page():
     """Split Kome controls between focused Main Menu and Sidebar tabs.
 
-    The field definitions remain centralized in `_things_theme_section()` so
+    The field definitions remain centralized in `_kome_theme_section()` so
     bindings and defaults have one source of truth. This function only assigns
     each control to the surface it actually changes.
     """
-    source = _things_theme_section()
+    source = _kome_theme_section()
     fields = {field["id"]: field for field in source["fields"]}
     show_when = source["show_when"]
 
@@ -1645,7 +1821,7 @@ def _things_sections_by_page():
             "fields": [fields[field_id] for field_id in field_ids],
         }
         if preview:
-            result["layout"] = "things_theme"
+            result["layout"] = "kome_theme"
         if desc:
             result["description"] = desc
         return result
@@ -2162,6 +2338,7 @@ def _pomodoro_page():
                 "layout": "pomodoro_setup",
                 "presets": [
                     {
+                        "mode": "time",
                         "label": tr("pomodoro_preset_classic", "Classic"),
                         "sub": "25 / 5",
                         "values": {
@@ -2172,6 +2349,7 @@ def _pomodoro_page():
                         },
                     },
                     {
+                        "mode": "time",
                         "label": tr("pomodoro_preset_sprint", "Quick Sprint"),
                         "sub": "15 / 5",
                         "values": {
@@ -2182,6 +2360,7 @@ def _pomodoro_page():
                         },
                     },
                     {
+                        "mode": "time",
                         "label": tr("pomodoro_preset_deep", "Deep Focus"),
                         "sub": "50 / 10",
                         "values": {
@@ -2191,15 +2370,61 @@ def _pomodoro_page():
                             "pomodoro_cycle": 3,
                         },
                     },
+                    {
+                        "mode": "cards",
+                        "label": tr("pomodoro_preset_light", "Light"),
+                        "sub": "10 / 5m",
+                        "values": {
+                            "pomodoro_focus_cards": 10,
+                            "pomodoro_short_break": 5,
+                            "pomodoro_long_break": 10,
+                            "pomodoro_cycle": 4,
+                        },
+                    },
+                    {
+                        "mode": "cards",
+                        "label": tr("pomodoro_preset_steady", "Steady"),
+                        "sub": "20 / 5m",
+                        "values": {
+                            "pomodoro_focus_cards": 20,
+                            "pomodoro_short_break": 5,
+                            "pomodoro_long_break": 15,
+                            "pomodoro_cycle": 4,
+                        },
+                    },
+                    {
+                        "mode": "cards",
+                        "label": tr("pomodoro_preset_deep", "Deep Focus"),
+                        "sub": "40 / 10m",
+                        "values": {
+                            "pomodoro_focus_cards": 40,
+                            "pomodoro_short_break": 10,
+                            "pomodoro_long_break": 20,
+                            "pomodoro_cycle": 3,
+                        },
+                    },
                 ],
                 "groups": [
-                    {"field": "pomodoro_focus", "label": tr("pomodoro_focus", "Focus"), "unit": tr("pomodoro_unit_min", "min"), "options": [15, 25, 45, 50, 60]},
+                    {"mode": "time", "field": "pomodoro_focus", "label": tr("pomodoro_focus", "Focus"), "unit": tr("pomodoro_unit_min", "min"), "options": [15, 25, 45, 50, 60]},
+                    {"mode": "cards", "field": "pomodoro_focus_cards", "label": tr("pomodoro_focus", "Focus"), "unit": tr("pomodoro_unit_cards", "cards"), "options": [10, 15, 20, 30, 50]},
                     {"field": "pomodoro_short_break", "label": tr("pomodoro_short_break", "Short Break"), "unit": tr("pomodoro_unit_min", "min"), "options": [5, 10, 15, 20]},
                     {"field": "pomodoro_long_break", "label": tr("pomodoro_long_break", "Long Break"), "unit": tr("pomodoro_unit_min", "min"), "options": [10, 15, 20, 30]},
                     {"field": "pomodoro_cycle", "label": tr("pomodoro_sessions", "Sessions"), "unit": "", "options": [2, 3, 4, 5, 6, 8]},
                 ],
                 "fields": [
+                    {
+                        "id": "pomodoro_mode",
+                        "type": "choice",
+                        "label": tr("pomodoro_focus_mode", "Focus Mode"),
+                        "bind": path("focus_mode"),
+                        "default": "time",
+                        "options": [
+                            {"value": "time", "label": tr("pomodoro_mode_time", "Minutes")},
+                            {"value": "cards", "label": tr("pomodoro_mode_cards", "Cards")},
+                        ],
+                    },
                     {"id": "pomodoro_focus", "type": "number", "label": tr("pomodoro_focus", "Focus"), "bind": path("focus_minutes"), "default": 25, "min": 1, "max": 180, "suffix": tr("pomodoro_unit_min", "min")},
+                    {"id": "pomodoro_focus_cards", "type": "number", "label": tr("pomodoro_focus", "Focus"), "bind": path("focus_cards"), "default": 20, "min": 1, "max": 500, "suffix": tr("pomodoro_unit_cards", "cards")},
                     {"id": "pomodoro_short_break", "type": "number", "label": tr("pomodoro_short_break", "Short Break"), "bind": path("short_break_minutes"), "default": 5, "min": 1, "max": 60, "suffix": tr("pomodoro_unit_min", "min")},
                     {"id": "pomodoro_long_break", "type": "number", "label": tr("pomodoro_long_break", "Long Break"), "bind": path("long_break_minutes"), "default": 15, "min": 1, "max": 90, "suffix": tr("pomodoro_unit_min", "min")},
                     {"id": "pomodoro_cycle", "type": "number", "label": tr("pomodoro_sessions_until_long", "Sessions until Long Break"), "bind": path("sessions_until_long_break"), "default": 4, "min": 1, "max": 12, "suffix": tr("pomodoro_unit_sessions", "sessions")},
@@ -2359,7 +2584,7 @@ def _overview_background_section():
         "overview_background",
         "overview_background",
         title=tr("overviewer_background_section", "Overviewer Background"),
-        icon="paintbrush.svg",
+        icon="lucide-paintbrush.svg",
         dynamic_keys=[
             "overview_bg_color_theme_mode",
             "overview_bg_image_theme_mode",
@@ -2981,9 +3206,7 @@ def _reviewer_bottom_bar_section():
             "id": "bbar_show_answer_counts", "type": "toggle",
             "head": False,
             "label": tr("show_answer_counts_label", "Show counts on Show Answer"),
-            "bind": {"kind": "config", "key": "onigiri_reviewer_show_answer_counts"},
-            "default": True,
-            "show_when": {"field": "bbar_stattxt_mode", "values": ["fixed"]},
+            "bind": {"kind": "config", "key": "onigiri_reviewer_show_answer_counts"}, "default": True,
         },
         {
             "id": "bbar_timer_position", "type": "choice",
@@ -6169,6 +6392,8 @@ def build_pages():
             )
         )
 
+    from . import bento_widgets as bento_settings
+
     source_pages = [
         _profile_page(),
         _sync_page(),
@@ -6182,10 +6407,17 @@ def build_pages():
         _prep_station_page(),
         _hashi_notes_page(),
         _pomodoro_page(),
-    ] + game_pages
+    ] + bento_settings.build_pages() + games.build_bridge_pages() + game_pages
     _attach_font_colors(source_pages)
     gallery = _gallery_page(source_pages)
-    return source_pages[:5] + [gallery] + source_pages[5:]
+    pages = source_pages[:5] + [gallery] + source_pages[5:]
+    if _mac_app_icon_supported():
+        themes_idx = next(
+            (i for i, p in enumerate(pages) if p.get("id") == "themes"),
+            4,
+        )
+        pages.insert(themes_idx + 1, _mac_app_icon_page())
+    return pages
 
 
 NAV_GROUPS = [
@@ -6193,6 +6425,7 @@ NAV_GROUPS = [
     ("menu", lambda: tr("menu", "Menu")),
     ("study", lambda: tr("study_pages", "Study pages")),
     ("tools", lambda: tr("study_tools", "Study Tools")),
+    ("widgets", lambda: tr("widgets_and_bridges", "Widgets & Bridges")),
     ("games", lambda: tr("games", "Games")),
 ]
 

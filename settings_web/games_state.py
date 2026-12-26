@@ -361,9 +361,9 @@ def hexagon_context():
 
 BENTO_GAME_STYLE = {
     # add-on id -> (logo file under system_files/peace_logos, accent)
-    "516325516": ("Focumon.png", "#F2B705"),
+    "516325516": ("focumon.png", "#F2B705"),
     "1799253175": ("lofi_town.png", "#9EAC32"),
-    "585575504": ("Senchado.png", "#58A866"),
+    "585575504": ("senchado_mini_logo.svg", "#3F6D49"),
 }
 
 
@@ -390,6 +390,8 @@ def bento_games(asset_url):
             "detected": game is not None,
             "accent": accent,
             "logo": asset_url(f"system_files/peace_logos/{logo}") if logo else "",
+            "provider": str((game or {}).get("provider") or ""),
+            "hook_id": str((game or {}).get("hook_id") or ""),
             "has_settings": callable((game or {}).get("settings_callback")),
             "has_open": callable((game or {}).get("open_callback")),
         })
@@ -420,6 +422,46 @@ def _info(message):
     notify_info(message)
 
 
+def _restore_nook(parent):
+    from aqt import mw
+    from aqt.qt import QInputDialog
+    from ..core.refresh import schedule_ui_refresh
+    from ..gamification.gamification import get_gamification_manager
+
+    collection = mw.col
+    game = get_gamification_manager()
+    options = game.nook_restore_options()
+    if not options:
+        _info(tr("nook_no_backup"))
+        return {"ok": True}
+
+    labels = [
+        f"{i}. {date:%Y-%m-%d %H:%M}  ·  " + tr("nook_backup_summary").format(
+            level=save["level"], coins=save["taiyaki_coins"], count=len(save["owned_items"]) - 1,
+        )
+        for i, (date, save) in enumerate(options, 1)
+    ]
+    title = tr("nook_restore")
+    selected, ok = QInputDialog.getItem(parent, title, tr("nook_backups"), labels, 0, False)
+    if not ok or selected not in labels:
+        return {"ok": True, "cancelled": True}
+    if not _confirm(parent, title, selected + "\n\n" + tr("nook_restore_confirm")):
+        return {"ok": True, "cancelled": True}
+
+    # Both dialogs run a nested event loop. A profile switch must invalidate
+    # the choice, even if the new profile has a backup with the same label.
+    progress = options[labels.index(selected)][1]
+    if (collection is None or mw.col is not collection or get_gamification_manager() is not game
+            or not game.restore_nook(progress)):
+        return {"ok": False, "error": tr("nook_restore_failed")}
+    manager = _nook().manager
+    manager._xp_history.clear()
+    manager.invalidate_daily_cache()
+    schedule_ui_refresh()
+    _info(tr("nook_restore_done"))
+    return {"ok": True, "reload": True}
+
+
 def run_action(name, parent=None, arg=""):
     """Performs one page button. Returns a JSON-able reply for the page."""
     name = str(name or "")
@@ -444,6 +486,9 @@ def run_action(name, parent=None, arg=""):
 
         _nook().manager.force_resync_recipe_rush_async(_on_sync_done)
         return {"ok": True}
+
+    if name == "nook_restore":
+        return _restore_nook(parent)
 
     if name == "nook_reset_progress":
         if not _confirm(parent, tr("reset", "Reset"), tr("reset_restaurant_confirm", "")):

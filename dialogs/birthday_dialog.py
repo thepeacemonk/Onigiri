@@ -7,7 +7,7 @@ from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
 from aqt.webview import AnkiWebView
 from aqt.theme import theme_manager
 
-from ..core.translations import render_html_strings, tr
+from ..core.translations import render_html_strings, tr, web_direction_script
 from ..core import config
 
 def _use_stable_native_dialog() -> bool:
@@ -100,7 +100,7 @@ class BirthdayDialog(QDialog):
         html_content = html_content.replace("%%ICON_DATA%%", f"data:image/png;base64,{icon_data}")
 
         self._cleaned_up = False
-        self.web.stdHtml(html_content)
+        self.web.stdHtml(html_content, head=web_direction_script())
         
         # Bridge for the close button
         self.web.set_bridge_command(self._on_bridge_cmd, self)
@@ -150,7 +150,7 @@ class BirthdayDialog(QDialog):
         <head>
             <style>
                 body {
-                    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                    font-family: 'Allo Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
                     background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
                     min-height: 100vh;
                     display: flex;

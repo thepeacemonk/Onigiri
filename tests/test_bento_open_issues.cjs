@@ -30,7 +30,7 @@ function fn(name){const start=src.indexOf('  function '+name+'(');assert(start>=
     window.pycmd=()=>{};
    },{locale,selection});
    await page.addScriptTag({path:root+'/web/localization.js'});
-   await page.addScriptTag({path:root+'/things_theme/web/sidebar.js'});
+   await page.addScriptTag({path:root+'/kome_theme/web/sidebar.js'});
    if(!await page.locator('.ba-side-hero-n').count()) throw new Error(code+' '+selection+' '+JSON.stringify(errors));
    const result=await page.evaluate(()=>({key:document.querySelector('.ba-side-hero-n').dataset.x,label:document.querySelector('.ba-side-hero-label').textContent,value:document.querySelector('.ba-side-hero-n').textContent}));
    const key=['new','learn'].includes(selection)?selection:'due';

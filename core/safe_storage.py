@@ -22,6 +22,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 import zipfile
@@ -457,6 +458,22 @@ def _try_load(path):
         return None, False
 
 
+def recovery_candidates(path):
+    recoveries = [(path + ".bak", "backup file")]
+    recoveries.extend((snap, "dated snapshot") for snap in _snapshots_for(path))
+    mirrored = _mirror_path_for(path)
+    if mirrored:
+        recoveries.append((mirrored, "external backup"))
+    # The external mirror can hold the latest successful save while .bak is
+    # one edit older. Recover the freshest valid copy, including valid clears.
+    def modified(candidate):
+        try:
+            return os.stat(candidate[0]).st_mtime_ns
+        except OSError:
+            return -1
+    return sorted(recoveries, key=modified, reverse=True)
+
+
 def read_json(path, default=None, label=None, validator=None):
     """
     Load ``path``, falling back through ``.bak``, dated snapshots and the
@@ -489,21 +506,7 @@ def read_json(path, default=None, label=None, validator=None):
     if primary_ok and valid(primary_data):
         return primary_data
 
-    recoveries = [(path + ".bak", "backup file")]
-    recoveries.extend((snap, "dated snapshot") for snap in _snapshots_for(path))
-    mirrored = _mirror_path_for(path)
-    if mirrored:
-        recoveries.append((mirrored, "external backup"))
-    # The external mirror can hold the latest successful save while .bak is
-    # one edit older. Recover the freshest valid copy, including valid clears.
-    def modified(candidate):
-        try:
-            return os.stat(candidate[0]).st_mtime_ns
-        except OSError:
-            return -1
-    candidates = sorted(recoveries, key=modified, reverse=True)
-
-    for candidate, source in candidates:
+    for candidate, source in recovery_candidates(path):
         data, ok = _try_load(candidate)
         if not ok or not valid(data):
             continue
@@ -527,6 +530,105 @@ def read_json(path, default=None, label=None, validator=None):
             key="storage_damaged", label=label,
         )
     return copy.deepcopy(default) if default is not None else {}
+
+
+def _has_nook_fields(state):
+    if not isinstance(state, dict):
+        return False
+    # Older saves may have only a balance, including a valid zero.
+    if isinstance(state.get("owned_items"), list):
+        return True
+    for key in ("level", "total_xp", "taiyaki_coins"):
+        value = state.get(key)
+        if type(value) in (int, float) and (type(value) is int or value == value and abs(value) != float("inf")):
+            return True
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.lstrip("-").isdigit():
+                return True
+            try:
+                parsed = float(stripped)
+                if parsed == parsed and abs(parsed) != float("inf"):
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+def _has_nook_progress(state):
+    return bool(state and (
+        state.get("level") or state.get("total_xp") or state.get("taiyaki_coins")
+        or state.get("owned_items") not in (None, [], ["default"])
+    ))
+
+
+def nook_recovery_path(path):
+    return os.path.join(external_backup_dir(), "nook_recovery", os.path.basename(path))
+
+
+def _keep_nook_backup(path, source):
+    # A startup migration or repair can rotate the last useful .bak and
+    # replace the mirror before the learner can open Settings.
+    target = nook_recovery_path(path)
+    try:
+        if not os.path.exists(target) or os.path.getmtime(source) > os.path.getmtime(target):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(source, target + ".tmp")
+            os.replace(target + ".tmp", target)
+    except OSError as exc:
+        _cleanup(target + ".tmp")
+        print(f"Onigiri storage: could not preserve Nook backup: {exc}")
+
+
+def read_progress_json(path):
+    """Resolve profile recovery before a legacy settings or checksum write."""
+    if pending_payload(path) is None and not os.path.exists(path):
+        legacy = os.path.join(os.path.dirname(path), "gamification.json")
+        if os.path.isfile(legacy) and not any(os.path.isfile(p) for p, _ in recovery_candidates(path)):
+            # A shared save predates per-profile storage. Never seed over a
+            # profile backup, even when settings are loaded before the game.
+            data, ok = _try_load(legacy)
+            if ok and isinstance(data, dict):
+                if not atomic_write_json(path, data):
+                    return data
+    label = "Your Onigiri progress"
+    data = read_json(path, default={}, label=label)
+    state = data.get("restaurant_level")
+    damaged = bool(data) and not _has_nook_fields(state)
+    if not damaged and _has_nook_progress(state):
+        return data
+
+    # A parseable wrapper can hide a missing or damaged Nook. Recover only
+    # that section, retaining current achievements, specials and extensions.
+    # A real reset (including {}) must never be automatically reversed.
+    for source, kind in recovery_candidates(path):
+        backup, ok = _try_load(source)
+        previous = backup.get("restaurant_level") if ok and isinstance(backup, dict) else None
+        if not _has_nook_fields(previous):
+            continue
+        if damaged:
+            _keep_nook_backup(path, source)
+            _quarantine(path)
+            restored = dict(previous)
+            if isinstance(state, dict):
+                # Keep changes unrelated to the interrupted progress write.
+                for key, value in state.items():
+                    if key not in {"level", "total_xp", "taiyaki_coins", "owned_items",
+                                   "current_theme_id", "xp_multiplier", "migrated", "_security_token"}:
+                        restored[key] = value
+            data["restaurant_level"] = restored
+            if atomic_write_json(path, data):
+                _note(f"{label} was unreadable, so it was restored from the {kind}.",
+                      key="storage_restored", label=label, source=kind)
+            return data
+        if not _has_nook_progress(previous):
+            continue
+        _keep_nook_backup(path, source)
+        break
+    if not isinstance(state, dict) and "restaurant_level" in data:
+        # Preserve other sections when no usable copy exists.
+        data.pop("restaurant_level")
+    return data
 
 
 def _repair(path, source):
@@ -582,7 +684,9 @@ def _snapshots_for(path):
         entries = [
             os.path.join(directory, entry)
             for entry in os.listdir(directory)
-            if entry.startswith(name + ".") and entry.endswith(".json")
+            # A profile name can itself contain ".json.". Match the exact
+            # filename plus the timestamp that _snapshot writes.
+            if entry.startswith(name + ".") and re.fullmatch(r"\d{8}_\d{6}\.json", entry[len(name) + 1:])
         ]
     except OSError:
         return []

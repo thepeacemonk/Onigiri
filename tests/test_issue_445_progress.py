@@ -18,7 +18,7 @@ class Progress(unittest.TestCase):
   self.col.sched=types.SimpleNamespace(deck_due_tree=lambda:root);self.col.decks=types.SimpleNamespace(get_current_id=lambda:3,name=lambda did:str(did),get=lambda _: {})
   stats=self.env['collect_deck_card_progress'](self.col) if progress=='query' else progress
   env={'mw':types.SimpleNamespace(col=self.col),'_studied_today_by_deck':lambda:{2:970,3:13},'_deck_card_progress_by_deck':lambda:stats,'_custom_deck_icons':lambda:{},'_is_internal_ready_deck':lambda _:False,'_resolved_deck_icon':lambda *_:None}
-  extract('things_theme/__init__.py',{'_full_deck_tree_payload'},env)
+  extract('kome_theme/__init__.py',{'_full_deck_tree_payload'},env)
   return env['_full_deck_tree_payload']()
  def test_reported_general_chemistry_is_13_of_250_not_daily_100_percent(self):
   self.add(3,13,250);row=next(r for r in self.payload() if r['did']==3)

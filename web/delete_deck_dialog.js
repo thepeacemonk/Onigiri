@@ -109,7 +109,7 @@
             '.onigiri-delete-toast-text{min-width:0;flex:1;}',
             '.onigiri-undo-btn{flex:none;height:30px;padding:0 14px;border:none;border-radius:999px;cursor:pointer;',
             '  font-size:12px;font-weight:700;background:rgba(216,74,74,0.14);color:#d84a4a;',
-            '  font-family:var(--notification-font, "Poppins", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);}',
+            '  font-family:var(--notification-font, "Allo Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);}',
             '.onigiri-undo-btn:hover{background:rgba(216,74,74,0.24);}',
             // Pill-shaped countdown bar under the toast text.
             '.onigiri-undo-countdown{margin-top:9px;height:6px;border-radius:999px;overflow:hidden;background:rgba(127,127,127,0.18);}',

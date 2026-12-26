@@ -53,17 +53,15 @@
     layer.style.opacity = imageUrl ? String(opacity) : '0';
     layer.dataset.backgroundType = String(assets.backgroundMode || 'color');
   }
-  // Lucide 0.468.0. The SVGs keep their original square viewBox and strokes.
-  // See ../../vendor/lucide/LICENSE.
   const careIcons = {
-    health: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />',
-    happiness: '<circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" x2="9.01" y1="9" y2="9" /><line x1="15" x2="15.01" y1="9" y2="9" />',
-    hygiene: '<path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z" /><path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97" />',
-    training: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />',
-    hunger: '<path d="m2.37 11.223 8.372-6.777a2 2 0 0 1 2.516 0l8.371 6.777" /><path d="M21 15a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-5.25" /><path d="M3 15a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h9" /><path d="m6.67 15 6.13 4.6a2 2 0 0 0 2.8-.4l3.15-4.2" /><rect width="20" height="4" x="2" y="11" rx="1" />',
+    health: '<path d="M12 21c1 0 10-5.023 10-12.056 0-5.437-6.837-8.282-10-3.517C8.832.653 2 3.502 2 8.944 2 15.977 11 21 12 21Z"/>',
+    happiness: '<path d="M9 10v1m6.107.207L14.4 10.5l.707-.707M8.43 14.5A5 5 0 0 0 12 16a5 5 0 0 0 3.57-1.5M12 21.15a9.15 9.15 0 1 1 0-18.3 9.15 9.15 0 0 1 0 18.3Z"/>',
+    hygiene: '<path d="M17.5 11.67c6.262 5.704 2.752 9.333 0 9.333s-6.262-3.63 0-9.333Z"/><path d="M16.62 7.755C15.5 6.271 13.987 4.682 12 3-.083 13.224 5.36 19.992 10.775 20.896"/>',
+    training: '<path d="m6.054 8.38 5.756-4.513c1.638-1.284 2.457-1.926 3.018-1.863.485.055.912.366 1.136.828.26.533-.003 1.58-.53 3.673l-.44 1.753c-.211.838-.316 1.257-.244 1.62.064.32.221.611.45.83.259.249.652.361 1.438.585l.51.146c1.512.432 2.268.648 2.57 1.087.264.382.348.872.23 1.328-.137.526-.772 1.014-2.041 1.99l-5.652 4.342c-1.628 1.25-2.442 1.876-3 1.81a1.46 1.46 0 0 1-1.129-.831c-.257-.532.003-1.565.522-3.63l.394-1.568c.211-.838.316-1.257.244-1.621a1.6 1.6 0 0 0-.45-.83c-.259-.248-.652-.36-1.438-.585l-.568-.162c-1.496-.427-2.244-.64-2.546-1.077a1.63 1.63 0 0 1-.234-1.322c.132-.524.756-1.013 2.004-1.99Z"/>',
+    hunger: '<path d="M20.333 13.5c-.947.667-2.385.667-3.333 0-.947-.667-2.386-.667-3.333 0s-2.386.667-3.334 0c-.947-.667-2.385-.667-3.333 0-.947.667-2.386.667-3.333 0M4.36 10h15.278C20.391 10 21 9.443 21 8.757c0-6.342-18-6.342-18 0C3 9.443 3.61 10 4.36 10Zm-.76 7h16.8a.6.6 0 0 1 .6.6 2.4 2.4 0 0 1-2.4 2.4H5.4A2.4 2.4 0 0 1 3 17.6a.6.6 0 0 1 .6-.6Z"/>',
   };
   function careIcon(category) {
-    return `<svg viewBox="0 0 24 24" aria-hidden="true">${careIcons[category] || ''}</svg>`;
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${careIcons[category] || ''}</svg>`;
   }
   function renderStatuses() {
     const box = $('[data-bind="statuses"]');
@@ -128,7 +126,7 @@
         <span class="market-art"><img src="${esc(item.icon)}" alt=""></span>
         <strong>${esc(item.label)}</strong>
         <span class="market-card-meta"><small>×${item.amount}</small><span class="market-price"><img src="${esc(item.currencyIcon)}" alt="">${item.price}</span></span>
-        ${item.purchased ? `<span class="purchased-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Purchased</span>` : ''}
+        ${item.purchased ? `<span class="purchased-label"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 12.5 4.517 5.225.4-.701a28.6 28.6 0 0 1 8.7-9.42L20 7"/></svg>Purchased</span>` : ''}
       </button>`).join('');
   }
   function showGift(gift) {
@@ -306,5 +304,10 @@
   document.addEventListener('submit', event => { if(!event.target.matches('[data-action="redeem-form"]'))return;event.preventDefault();const input=$('[data-bind="redeem-code"]'),code=input?.value.trim();if(code){setModal('redeem',false);pycmd(`onigimon:redeem:${code}`);} });
   document.addEventListener('keydown', event => { if(event.key==='Escape'){setModal('redeem',false);setModal('gift',false);if(selected)closeCategory();} });
   window.onOnigimonData = (payload, notice={}) => { data=payload||{};busy=false;render();toast(notice); };
+  window.addEventListener('pagehide', () => {
+    clearTimeout(toastTimer);
+    clearTimeout(speechTimer);
+    clearTimeout(spriteTimer);
+  }, { once: true });
   document.addEventListener('DOMContentLoaded', render);
 })();

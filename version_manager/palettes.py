@@ -3,15 +3,18 @@
 Bento's colors mirror core.config.DEFAULTS['colors']; choosing a release only
 previews this dialog's palette and never changes any saved Onigiri theme.
 """
+_DEFAULT_PALETTE = {
+    "light": dict(background="#ffffff", field="#ffffff", ink="#202124", muted="#63666c",
+                  line="#e3e4e7", accent="#33AEBF", accent_hover="#42BBCB", on_accent="#123034",
+                  hover="#f7f7f6", switch_off="#858B94", knob="#FFFFFF"),
+    "dark": dict(background="#171717", field="#202020", ink="#f1f2f4", muted="#b0b3ba",
+                 line="#45464b", accent="#33AEBF", accent_hover="#42BBCB", on_accent="#123034",
+                 hover="#1d1d1d", switch_off="#62666F", knob="#FFFFFF"),
+}
 PALETTES = {
-    "2.0-Bento": {
-        "light": dict(background="#ffffff", field="#ffffff", ink="#202124", muted="#63666c",
-                      line="#e3e4e7", accent="#33AEBF", accent_hover="#42BBCB", on_accent="#123034",
-                      hover="#f7f7f6", switch_off="#858B94", knob="#FFFFFF"),
-        "dark": dict(background="#171717", field="#202020", ink="#f1f2f4", muted="#b0b3ba",
-                     line="#45464b", accent="#33AEBF", accent_hover="#42BBCB", on_accent="#123034",
-                     hover="#1d1d1d", switch_off="#62666F", knob="#FFFFFF"),
-    },
+    "2.1-Futomaki": _DEFAULT_PALETTE,
+    "2.0-Tamago": _DEFAULT_PALETTE,
+    "2.0-Bento": _DEFAULT_PALETTE,
     "1.0-Sake-Nigiri": {
         "light": dict(background="#FBF7F3", field="#FFFCF9", ink="#413530", muted="#75645B",
                       line="#E6DAD1", accent="#99634F", accent_hover="#88533F", on_accent="#FFFFFF",

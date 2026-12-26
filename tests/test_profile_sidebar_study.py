@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def renderer(states, reviews=42, seconds=3900, streak=3):
     source = ast.parse((ROOT / 'rendering/onigiri_renderer.py').read_text())
     function = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == '_profile_study_summary_html')
-    things = types.ModuleType('profile_fixture.things_theme')
+    things = types.ModuleType('profile_fixture.kome_theme')
     things._card_state_counts = lambda: states
     things._standing = lambda: {'streak': streak}
     query_calls = []
@@ -25,7 +25,7 @@ def renderer(states, reviews=42, seconds=3900, streak=3):
                      mw=types.SimpleNamespace(col=types.SimpleNamespace(sched=types.SimpleNamespace(day_cutoff=100000), db=types.SimpleNamespace(first=query))))
     exec(compile(ast.Module(body=[function], type_ignores=[]), 'profile_sidebar', 'exec'), namespace)
     def render(options):
-        with patch.dict(sys.modules, {'profile_fixture': types.ModuleType('profile_fixture'), 'profile_fixture.things_theme': things}):
+        with patch.dict(sys.modules, {'profile_fixture': types.ModuleType('profile_fixture'), 'profile_fixture.kome_theme': things}):
             return namespace['_profile_study_summary_html'](options)
     return render, query_calls
 

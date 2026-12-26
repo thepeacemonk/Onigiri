@@ -69,7 +69,7 @@ def small_title_font_css(dark: bool | None = None) -> str:
     """Section labels use Settings typography, not dashboard font roles."""
     register_poppins_qt(os.path.dirname(os.path.dirname(__file__)))
     return (
-        "font-family: 'Poppins'; font-size: 15px; "
+        "font-family: 'Allo Variable'; font-size: 15px; "
         f"color: {palette(dark)['fg']};"
     )
 
@@ -131,11 +131,11 @@ _CHECKMARK_URI = _checkmark_icon_path()
 def _chevron_icon_path(color: str, expanded: bool) -> str:
     """SVG expand/collapse chevron for the deck picker's row toggle label,
     matching the app's line weight instead of an OS-native arrow."""
-    path = "M3 4.5l3 3 3-3" if expanded else "M4.5 3l3 3-3 3"
+    path = "M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9" if expanded else "M9 18a30.6 30.6 0 0 0 5.817-5.49.8.8 0 0 0 0-1.02A30.6 30.6 0 0 0 9 6"
     svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
         f'<path d="{path}" fill="none" stroke="{color}" '
-        'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     )
     return _write_qss_icon(svg, f"chevron_{'open' if expanded else 'closed'}_{color.lstrip('#')}")
 
@@ -150,7 +150,7 @@ def build_qss(p: dict) -> str:
     register_poppins_qt(os.path.dirname(os.path.dirname(__file__)))
     accent = p["accent"]
     return f"""
-    QWidget {{ font-family: 'Poppins', -apple-system, 'Segoe UI', sans-serif; color: {p['fg']}; }}
+    QWidget {{ font-family: 'Allo Variable', -apple-system, 'Segoe UI', sans-serif; color: {p['fg']}; }}
     QLabel {{ background: transparent; }}
     QLineEdit, QTextEdit, QAbstractSpinBox {{
         background: {p['surface']};
@@ -317,7 +317,7 @@ def render_icon_pixmap(addon_path: str, icon_value: str, color: str, size: int) 
                 if renderer.isValid():
                     renderer.render(painter, svg_contain_rect(renderer, size))
             else:
-                font = QFont("Poppins")
+                font = QFont("Allo Variable")
                 font.setPointSize(max(8, int(size * 0.7)))
                 painter.setFont(font)
                 painter.setPen(QColor(color))
@@ -632,7 +632,7 @@ class WeeklyChart(QWidget):
 
         # Labels
         painter.setPen(QPen(self._label_color))
-        font = QFont("Poppins")
+        font = QFont("Allo Variable")
         font.setPointSize(8)
         painter.setFont(font)
         for i, pt in enumerate(points):
@@ -645,7 +645,7 @@ class WeeklyChart(QWidget):
             num_color = QColor(self._label_color)
             num_color.setAlpha(255)
             painter.setPen(QPen(num_color))
-            num_font = QFont("Poppins")
+            num_font = QFont("Allo Variable")
             num_font.setPointSize(8)
             num_font.setWeight(QFont.Weight.Medium)
             painter.setFont(num_font)
@@ -731,13 +731,13 @@ class _ChartHoverBubble(QWidget):
                 self._pal[k] = pal[k]
 
     def _value_font(self) -> QFont:
-        f = QFont("Poppins")
+        f = QFont("Allo Variable")
         f.setPointSize(10)
         f.setWeight(QFont.Weight.Medium)
         return f
 
     def _title_font(self) -> QFont:
-        f = QFont("Poppins")
+        f = QFont("Allo Variable")
         f.setPointSize(8)
         return f
 
@@ -1132,7 +1132,7 @@ class ExamCard(QWidget):
                 badge_text = tr("prep_days_left_badge").format(days_left)
             else:
                 badge_text = tr("prep_past_badge")
-            badge_font = QFont("Poppins"); badge_font.setPointSize(8); badge_font.setWeight(QFont.Weight.Medium)
+            badge_font = QFont("Allo Variable"); badge_font.setPointSize(8); badge_font.setWeight(QFont.Weight.Medium)
             painter.setFont(badge_font)
             fm = QFontMetrics(badge_font)
             bw = fm.horizontalAdvance(badge_text) + 18
@@ -1143,7 +1143,7 @@ class ExamCard(QWidget):
             painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
 
         # Plan name (bottom of band)
-        name_font = QFont("Poppins"); name_font.setPointSize(13); name_font.setWeight(QFont.Weight.Medium)
+        name_font = QFont("Allo Variable"); name_font.setPointSize(13); name_font.setWeight(QFont.Weight.Medium)
         painter.setFont(name_font)
         painter.setPen(QPen(QColor(fg_on_band)))
         fm = QFontMetrics(name_font)
@@ -1164,14 +1164,14 @@ class ExamCard(QWidget):
         else:
             big, small = f"{req:.0f}", tr("prep_cards_per_day_unit")
 
-        num_font = QFont("Poppins"); num_font.setPointSize(26); num_font.setWeight(QFont.Weight.Medium)
+        num_font = QFont("Allo Variable"); num_font.setPointSize(26); num_font.setWeight(QFont.Weight.Medium)
         painter.setFont(num_font)
         painter.setPen(QPen(QColor(resolve_plan_color(self.plan) or p["accent"])))
         painter.drawText(QRectF(rect.left() + 16, body_top + 12, rect.width() - 32, 36),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, big)
         fm_num = QFontMetrics(num_font)
         num_w = fm_num.horizontalAdvance(big)
-        unit_font = QFont("Poppins"); unit_font.setPointSize(9)
+        unit_font = QFont("Allo Variable"); unit_font.setPointSize(9)
         painter.setFont(unit_font)
         painter.setPen(QPen(QColor(p["fg3"])))
         painter.drawText(QRectF(rect.left() + 16 + num_w + 7, body_top + 12, rect.width() - 32 - num_w, 36),
@@ -1213,11 +1213,11 @@ class AddExamCard(QWidget):
         painter.setPen(pen)
         painter.drawPath(path)
         painter.setPen(QPen(accent))
-        plus_font = QFont("Poppins"); plus_font.setPointSize(30); plus_font.setWeight(QFont.Weight.Light)
+        plus_font = QFont("Allo Variable"); plus_font.setPointSize(30); plus_font.setWeight(QFont.Weight.Light)
         painter.setFont(plus_font)
         painter.drawText(QRectF(rect.left(), rect.center().y() - 34, rect.width(), 50),
                          Qt.AlignmentFlag.AlignCenter, "+")
-        label_font = QFont("Poppins"); label_font.setPointSize(10); label_font.setWeight(QFont.Weight.Medium)
+        label_font = QFont("Allo Variable"); label_font.setPointSize(10); label_font.setWeight(QFont.Weight.Medium)
         painter.setFont(label_font)
         painter.setPen(QPen(accent if self._hover else QColor(p["fg2"])))
         painter.drawText(QRectF(rect.left(), rect.center().y() + 14, rect.width(), 24),
@@ -1478,7 +1478,7 @@ class PlanDetailBanner(QFrame):
                 badge_text = tr("prep_days_left_badge").format(days_left)
             else:
                 badge_text = tr("prep_past_badge")
-            badge_font = QFont("Poppins"); badge_font.setPointSize(9); badge_font.setWeight(QFont.Weight.Medium)
+            badge_font = QFont("Allo Variable"); badge_font.setPointSize(9); badge_font.setWeight(QFont.Weight.Medium)
             painter.setFont(badge_font)
             fm = QFontMetrics(badge_font)
             bw = fm.horizontalAdvance(badge_text) + 20
@@ -1488,7 +1488,7 @@ class PlanDetailBanner(QFrame):
             painter.setPen(QPen(QColor(fg)))
             painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
 
-        name_font = QFont("Poppins"); name_font.setPointSize(17); name_font.setWeight(QFont.Weight.Medium)
+        name_font = QFont("Allo Variable"); name_font.setPointSize(17); name_font.setWeight(QFont.Weight.Medium)
         painter.setFont(name_font)
         painter.setPen(QPen(QColor(fg)))
         fm = QFontMetrics(name_font)
@@ -1498,7 +1498,7 @@ class PlanDetailBanner(QFrame):
 
         exam_date = self.plan.get("exam_date", "")
         if exam_date:
-            sub_font = QFont("Poppins"); sub_font.setPointSize(10)
+            sub_font = QFont("Allo Variable"); sub_font.setPointSize(10)
             painter.setFont(sub_font)
             painter.setPen(QPen(QColor(fg)))
             painter.drawText(QRectF(rect.left() + 20, rect.bottom() - 22, rect.width() - 40, 18),
@@ -2052,14 +2052,14 @@ class CalendarGrid(QWidget):
         cell_h = (self.height() - header_h) / max(rows, 1)
 
         # Weekday header
-        wd_font = QFont("Poppins"); wd_font.setPointSize(8); wd_font.setWeight(QFont.Weight.Medium)
+        wd_font = QFont("Allo Variable"); wd_font.setPointSize(8); wd_font.setWeight(QFont.Weight.Medium)
         painter.setFont(wd_font)
         painter.setPen(QPen(QColor(p["fg3"])))
         for i, letter in enumerate(weekday_letters()):
             painter.drawText(QRectF(i * cell_w, 0, cell_w, header_h), Qt.AlignmentFlag.AlignCenter, letter)
 
         today = date.today()
-        day_font = QFont("Poppins"); day_font.setPointSize(10)
+        day_font = QFont("Allo Variable"); day_font.setPointSize(10)
         for day in range(1, days_in_month + 1):
             idx = first_weekday + (day - 1)
             r, c = divmod(idx, 7)

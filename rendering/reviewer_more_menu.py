@@ -207,13 +207,13 @@ def bottom_bar_assets() -> str:
             svg.setAttribute('viewBox', '0 0 24 24');
             svg.setAttribute('fill', 'none');
             svg.setAttribute('stroke', 'currentColor');
-            svg.setAttribute('stroke-width', '2.1');
+            svg.setAttribute('stroke-width', '2');
             svg.setAttribute('stroke-linecap', 'round');
             svg.setAttribute('stroke-linejoin', 'round');
             svg.setAttribute('aria-hidden', 'true');
-            svg.setAttribute('class', 'lucide lucide-chevron-down onigiri-more-chevron');
+            svg.setAttribute('class', 'onigiri-more-chevron');
             const path = document.createElementNS(SVG_NS, 'path');
-            path.setAttribute('d', 'm6 9 6 6 6-6');
+            path.setAttribute('d', 'M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9');
             svg.appendChild(path);
             return svg;
         }

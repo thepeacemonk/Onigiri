@@ -4,8 +4,8 @@ from aqt import mw, utils
 from aqt.qt import QVBoxLayout, QTimer
 from aqt.webview import AnkiWebView
 
-from ..core.translations import tr, render_html_strings
-from .info_dialog import CenteredInfoDialog
+from ..core.translations import tr, render_html_strings, web_direction_script
+from .info_dialog import CenteredInfoDialog, effective_info_theme
 
 
 class DonationsDialog(CenteredInfoDialog):
@@ -31,9 +31,10 @@ class DonationsDialog(CenteredInfoDialog):
             html_content = f.read()
 
         html_content = html_content.replace("%%ADDON_PACKAGE%%", addon_package)
+        html_content = html_content.replace("%%THEME%%", effective_info_theme())
         html_content = render_html_strings(html_content)
         self._cleaned_up = False
-        self.web.stdHtml(html_content)
+        self.web.stdHtml(html_content, head=web_direction_script())
         self.web.set_bridge_command(self._on_bridge_cmd, self)
         self.finished.connect(self._cleanup)
 

@@ -110,29 +110,42 @@
     let drag = null;
     let suppressClickUntil = 0;
 
+    let lastInd = "";
+    let lastClip = "";
     const animator = createMotion([0, 0], ([left, right]) => {
       const minW = Math.max(22, activeWidth * 0.62);
       const width = Math.max(minW, right.x - left.x);
       const center = (left.x + right.x) / 2;
       const leftEdge = center - width / 2;
-      indicator.style.left = px(leftEdge);
-      indicator.style.width = px(width);
-
       const height = activeHeight * clamp(Math.sqrt(activeWidth / Math.max(1, width)), 0.68, 1.1);
       const top = activeTop + (activeHeight - height) / 2;
-      indicator.style.height = px(height);
-      indicator.style.top = px(top);
-      indicator.style.borderRadius = px(height / 2);
+      const rLeft = Math.round(leftEdge * 10) / 10;
+      const rWidth = Math.round(width * 10) / 10;
+      const rHeight = Math.round(height * 10) / 10;
+      const rTop = Math.round(top * 10) / 10;
+      const indKey = rLeft + "|" + rWidth + "|" + rHeight + "|" + rTop;
+      if (indKey !== lastInd) {
+        lastInd = indKey;
+        indicator.style.left = px(rLeft);
+        indicator.style.width = px(rWidth);
+        indicator.style.height = px(rHeight);
+        indicator.style.top = px(rTop);
+        indicator.style.borderRadius = px(rHeight / 2);
+      }
 
       if (inkWidth > 0 && inkHeight > 0) {
-        const rightInset = Math.max(0, inkWidth - leftEdge - width);
-        const bottomInset = Math.max(0, inkHeight - top - height);
-        const topInset = Math.max(0, top);
-        const leftInset = Math.max(0, leftEdge);
-        ink.style.clipPath =
+        const rightInset = Math.round(Math.max(0, inkWidth - rLeft - rWidth) * 10) / 10;
+        const bottomInset = Math.round(Math.max(0, inkHeight - rTop - rHeight) * 10) / 10;
+        const topInset = Math.round(Math.max(0, rTop) * 10) / 10;
+        const leftInset = Math.round(Math.max(0, rLeft) * 10) / 10;
+        const clip =
           "inset(" +
           [topInset, rightInset, bottomInset, leftInset].map(px).join(" ") +
           " round 999px)";
+        if (clip !== lastClip) {
+          lastClip = clip;
+          ink.style.clipPath = clip;
+        }
       }
     });
 
@@ -512,6 +525,9 @@
     let activeEntries = [];
     let hovered = false;
 
+    let lastSurfaceKey = "";
+    let lastNoticeRoom = -1;
+    let lastNoticeVis = -1;
     const islandSpring = createMotion([barW, barH], ([wAxis, hAxis]) => {
       const w = Math.max(barW, wAxis.x);
       const h = Math.max(barH, hAxis.x);
@@ -520,21 +536,34 @@
       const pillRadius = barH / 2;
       const radius = Math.max(18, pillRadius - (pillRadius - 18) * openFrac);
 
-      surface.style.width = px(w * (1 + give));
-      surface.style.height = px(h);
-      surface.style.borderRadius = px(radius);
-      shell.style.setProperty("--island-height", px(h));
+      const rw = Math.round(w * (1 + give) * 10) / 10;
+      const rh = Math.round(h * 10) / 10;
+      const rr = Math.round(radius * 10) / 10;
+      const surfaceKey = rw + "|" + rh + "|" + rr;
+      if (surfaceKey !== lastSurfaceKey) {
+        lastSurfaceKey = surfaceKey;
+        surface.style.width = px(rw);
+        surface.style.height = px(rh);
+        surface.style.borderRadius = px(rr);
+        shell.style.setProperty("--island-height", px(rh));
+      }
 
       const room = minimal ? h : Math.max(0, h - barH);
-      if (notice.classList.contains("has-message")) {
-        notice.style.setProperty("--notice-room", px(room));
+      const rRoom = Math.round(room * 10) / 10;
+      if (notice.classList.contains("has-message") && rRoom !== lastNoticeRoom) {
+        lastNoticeRoom = rRoom;
+        notice.style.setProperty("--notice-room", px(rRoom));
       }
       if (retracting) {
-        notice.style.setProperty(
-          "--notice-visibility",
-          String(clamp(room / Math.max(1, retractStartH), 0, 1))
-        );
+        const vis = clamp(room / Math.max(1, retractStartH), 0, 1);
+        const rVis = Math.round(vis * 1000) / 1000;
+        if (rVis !== lastNoticeVis) {
+          lastNoticeVis = rVis;
+          notice.style.setProperty("--notice-visibility", String(rVis));
+        }
         if (room < 0.6) {
+          lastNoticeRoom = -1;
+          lastNoticeVis = -1;
           finishClear();
         }
       }
@@ -838,7 +867,8 @@
 
     const oldHeader = headerRoot.getElementById("onigiri-reviewer-header") ||
       (!shadow && document.getElementById("onigiri-overview-header"));
-    const headerParent = (oldHeader && oldHeader.parentNode) || shadow || document.body;
+    const headerParent = (oldHeader && oldHeader.parentNode) || shadow ||
+      document.querySelector(".overview-center-container") || document.body;
     const headerAnchor = oldHeader ? oldHeader.nextSibling : null;
     if (oldHeader) oldHeader.remove();
 

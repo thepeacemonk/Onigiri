@@ -12,29 +12,29 @@ SETTINGS_RENDER = (ROOT / "settings_web" / "render.py").read_text(
     encoding="utf-8"
 )
 PATCHER = (ROOT / "rendering/patcher.py").read_text(encoding="utf-8")
-THINGS_INIT = (ROOT / "things_theme" / "__init__.py").read_text(
+THINGS_INIT = (ROOT / "kome_theme" / "__init__.py").read_text(
     encoding="utf-8"
 )
-THINGS_HOME_FILTER = (ROOT / "things_theme" / "web" / "homefilter.js").read_text(
+THINGS_HOME_FILTER = (ROOT / "kome_theme" / "web" / "homefilter.js").read_text(
     encoding="utf-8"
 )
-THINGS_DECKLIST = (ROOT / "things_theme" / "web" / "decklist.js").read_text(
+THINGS_DECKLIST = (ROOT / "kome_theme" / "web" / "decklist.js").read_text(
     encoding="utf-8"
 )
 THINGS_DECKLIST_CSS = (
-    ROOT / "things_theme" / "web" / "decklist.css"
+    ROOT / "kome_theme" / "web" / "decklist.css"
 ).read_text(encoding="utf-8")
-THINGS_DECKOPTS = (ROOT / "things_theme" / "web" / "deckopts.js").read_text(
+THINGS_DECKOPTS = (ROOT / "kome_theme" / "web" / "deckopts.js").read_text(
     encoding="utf-8"
 )
-THINGS_SIDEBAR = (ROOT / "things_theme" / "web" / "sidebar.js").read_text(
+THINGS_SIDEBAR = (ROOT / "kome_theme" / "web" / "sidebar.js").read_text(
     encoding="utf-8"
 )
 THINGS_SIDEBAR_CSS = (
-    ROOT / "things_theme" / "web" / "sidebar.css"
+    ROOT / "kome_theme" / "web" / "sidebar.css"
 ).read_text(encoding="utf-8")
 THINGS_THEME_CSS = (
-    ROOT / "things_theme" / "web" / "theme.css"
+    ROOT / "kome_theme" / "web" / "theme.css"
 ).read_text(encoding="utf-8")
 MAC_TITLEBAR = (ROOT / "integrations/mac_titlebar.py").read_text(encoding="utf-8")
 
@@ -42,7 +42,7 @@ MAC_TITLEBAR = (ROOT / "integrations/mac_titlebar.py").read_text(encoding="utf-8
 class ThingsThemeIntegrationTests(unittest.TestCase):
     def test_standalone_folder_became_an_internal_package(self):
         self.assertFalse((ROOT / "Things-theme").exists())
-        self.assertTrue((ROOT / "things_theme" / "web" / "theme.css").exists())
+        self.assertTrue((ROOT / "kome_theme" / "web" / "theme.css").exists())
         self.assertIn("EMBEDDED_IN_ONIGIRI = True", THINGS_INIT)
         self.assertNotIn("setWebExports", THINGS_INIT)
         self.assertIn('setWebExports(__name__, r"(.*)")', INIT)
@@ -53,7 +53,7 @@ class ThingsThemeIntegrationTests(unittest.TestCase):
 
     def test_deck_renderer_dispatches_by_selected_theme(self):
         self.assertIn("def _render_selected_deck_browser", INIT)
-        self.assertIn("def _load_things_theme", INIT)
+        self.assertIn("def _load_kome_theme", INIT)
         self.assertIn("return _anki_render_page", INIT)
         self.assertIn("return onigiri_renderer.render_onigiri_deck_browser", INIT)
         self.assertIn(".on_webview_will_set_content(web_content, context)", INIT)
@@ -61,7 +61,7 @@ class ThingsThemeIntegrationTests(unittest.TestCase):
     def test_settings_offer_visual_selector_and_small_customizer(self):
         self.assertIn('"layout": "theme_style"', SCHEMA)
         self.assertIn('"value": "things3"', SCHEMA)
-        self.assertIn('"layout": "things_theme"', SCHEMA)
+        self.assertIn('"layout": "kome_theme"', SCHEMA)
         for field_id in (
             "things_theme_mode",
             "things_show_due",
@@ -238,7 +238,7 @@ class ThingsThemeIntegrationTests(unittest.TestCase):
         self.assertIn('cfg["_palette_light"] = light', THINGS_INIT)
         self.assertIn("values.theme_accent_light", SCRIPT)
         gallery = SCHEMA.split('"id": "theme_gallery"', 1)[1].split(
-            "def _things_theme_section", 1
+            "def _kome_theme_section", 1
         )[0]
         self.assertNotIn('"show_when"', gallery)
 

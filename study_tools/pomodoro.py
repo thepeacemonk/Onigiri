@@ -19,7 +19,7 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from aqt import mw
+from aqt import gui_hooks, mw
 from aqt.qt import (
     QApplication,
     QDialog,
@@ -48,7 +48,7 @@ from ..integrations import kioku
 from ..core import safe_storage
 from ..ui_kit.fonts import register_poppins_qt
 from ..rendering.theme_palette import utility_chrome_palette
-from .pomodoro_tones import BUILTIN_SOUNDS
+from .pomodoro_tones import BUILTIN_SOUNDS, ensure_builtin_sound_path
 from ..ui_kit.onigiri_notifications import notify as tooltip
 from .prep_station_ui import WeeklyChart, render_icon_pixmap
 from ..core.translations import current_locale, tr
@@ -128,9 +128,14 @@ STYLE_PRESETS = {
     "dashboard": "medium",
 }
 DEFAULT_STYLE = "minimal"
+FOCUS_MODES = ("time", "cards")
+DEFAULT_FOCUS_MODE = "time"
+DEFAULT_FOCUS_CARDS = 20
 
 DEFAULT_SETTINGS = {
+    "focus_mode": DEFAULT_FOCUS_MODE,
     "focus_minutes": 25,
+    "focus_cards": DEFAULT_FOCUS_CARDS,
     "short_break_minutes": 5,
     "long_break_minutes": 15,
     "sessions_until_long_break": 4,
@@ -262,25 +267,51 @@ def shell_alpha_qcolor(hex_color, opacity_pct):
 def blur_pixmap(pixmap, radius):
     """Bakes a Gaussian blur into an offscreen copy of pixmap via a throwaway
     QGraphicsScene (QGraphicsBlurEffect only applies live to on-screen
-    widgets/items, not to a QPixmap directly)."""
+    widgets/items, not to a QPixmap directly). Downscales large pixmaps before
+    blurring so CPU blur cost drops sharply on HiDPI displays."""
     if pixmap is None or pixmap.isNull() or radius <= 0:
         return pixmap
+    dpr = pixmap.devicePixelRatio() or 1.0
+    scale_factor = 0.5 if (pixmap.width() >= 120 and pixmap.height() >= 120) else 1.0
+    if scale_factor < 1.0:
+        sw = max(1, int(pixmap.width() * scale_factor))
+        sh = max(1, int(pixmap.height() * scale_factor))
+        work = pixmap.scaled(
+            sw, sh,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        work.setDevicePixelRatio(1.0)
+        work_radius = max(1.0, radius * scale_factor)
+    else:
+        work = pixmap
+        work_radius = radius
+
     scene = QGraphicsScene()
-    item = QGraphicsPixmapItem(pixmap)
+    item = QGraphicsPixmapItem(work)
     effect = QGraphicsBlurEffect()
-    effect.setBlurRadius(radius)
+    effect.setBlurRadius(work_radius)
     item.setGraphicsEffect(effect)
     scene.addItem(item)
 
-    result = QPixmap(pixmap.size())
-    result.setDevicePixelRatio(pixmap.devicePixelRatio())
-    result.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(result)
+    blurred = QPixmap(work.size())
+    blurred.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(blurred)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    target_rect = QRectF(0, 0, pixmap.width(), pixmap.height())
-    scene.render(painter, target_rect, target_rect)
+    src_rect = QRectF(0, 0, work.width(), work.height())
+    scene.render(painter, src_rect, src_rect)
     painter.end()
-    return result
+
+    if scale_factor < 1.0:
+        result = blurred.scaled(
+            pixmap.size(),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        result.setDevicePixelRatio(dpr)
+        return result
+    blurred.setDevicePixelRatio(dpr)
+    return blurred
 
 
 def get_preset(settings):
@@ -306,7 +337,7 @@ def _clamp_int(value, default, minimum, maximum):
         return default
     try:
         parsed = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(minimum, min(maximum, parsed))
 
@@ -448,15 +479,14 @@ def _sounds_dir():
     return path
 
 
-def _default_chime_path():
-    return os.path.join(_addon_root(), "system_files", "sounds", "pomodoro_chime.wav")
-
-
 def _builtin_sound_path(sound_key):
     filename = BUILTIN_SOUNDS.get(sound_key)
     if not filename:
         return None
-    return os.path.join(_addon_root(), "system_files", "sounds", filename)
+    bundled = os.path.join(_addon_root(), "system_files", "sounds", filename)
+    if os.path.isfile(bundled):
+        return bundled
+    return ensure_builtin_sound_path(sound_key)
 
 
 def _resolve_sound_path(settings, event="end"):
@@ -679,6 +709,13 @@ def get_settings():
         if "end_sound" not in saved and saved.get("sound_file"):
             merged["end_sound"] = "custom"
 
+        if merged.get("focus_mode") not in FOCUS_MODES:
+            merged["focus_mode"] = DEFAULT_FOCUS_MODE
+        try:
+            merged["focus_cards"] = max(1, min(500, int(merged.get("focus_cards", DEFAULT_FOCUS_CARDS))))
+        except (TypeError, ValueError):
+            merged["focus_cards"] = DEFAULT_FOCUS_CARDS
+
         merged_colors = merged["colors"]
         saved_colors = saved.get("colors") or {}
         for mode in ("light", "dark"):
@@ -709,9 +746,9 @@ def get_sessions():
         return []
 
 
-def _log_session(started_at, planned_minutes, actual_minutes):
+def _log_session(started_at, planned_minutes, actual_minutes, mode="time", planned_cards=None, cards_completed=None):
     sessions = get_sessions()
-    sessions.append({
+    entry = {
         "id": str(uuid.uuid4()),
         "date": date.today().isoformat(),
         "started_at": started_at,
@@ -719,7 +756,12 @@ def _log_session(started_at, planned_minutes, actual_minutes):
         "planned_minutes": planned_minutes,
         "actual_minutes": round(actual_minutes, 2),
         "type": "focus",
-    })
+    }
+    if mode == "cards":
+        entry["mode"] = "cards"
+        entry["planned_cards"] = int(planned_cards or 0)
+        entry["cards_completed"] = int(cards_completed or 0)
+    sessions.append(entry)
     sessions = sessions[-MAX_HISTORY:]
     if not mw or not mw.col:
         return
@@ -769,11 +811,65 @@ class PomodoroTimer(QObject):
         )
         self._phase_started_at = None
         self.running = False
+        self._paused_by_user = False
         self._deadline = None
+        self.cards_completed = 0
+        self._elapsed_focus_seconds = 0.0
+        self._focus_run_started_at = None
         self.remaining_seconds = self.phase_length_seconds()
         self._qtimer = QTimer(self)
         self._qtimer.setInterval(1000)
         self._qtimer.timeout.connect(self._on_tick)
+        self._hooks_registered = False
+        self._register_hooks()
+
+    def _register_hooks(self):
+        if self._hooks_registered:
+            return
+        try:
+            gui_hooks.reviewer_did_answer_card.append(self._on_card_answered)
+        except Exception:
+            pass
+        try:
+            if hasattr(gui_hooks, "state_did_undo"):
+                gui_hooks.state_did_undo.append(self._on_undo)
+        except Exception:
+            pass
+        self._hooks_registered = True
+
+    def dispose(self):
+        if not self._hooks_registered:
+            return
+        self._hooks_registered = False
+        try:
+            gui_hooks.reviewer_did_answer_card.remove(self._on_card_answered)
+        except Exception:
+            pass
+        try:
+            if hasattr(gui_hooks, "state_did_undo"):
+                gui_hooks.state_did_undo.remove(self._on_undo)
+        except Exception:
+            pass
+
+    def is_card_mode(self):
+        return self.settings.get("focus_mode", DEFAULT_FOCUS_MODE) == "cards"
+
+    def is_card_focus(self):
+        return self.session_type == "focus" and self.is_card_mode()
+
+    def focus_cards_target(self):
+        try:
+            return max(1, min(500, int(self.settings.get("focus_cards", DEFAULT_FOCUS_CARDS))))
+        except (TypeError, ValueError):
+            return DEFAULT_FOCUS_CARDS
+
+    def cards_remaining(self):
+        return max(0, self.focus_cards_target() - self.cards_completed)
+
+    def _accum_focus_elapsed(self):
+        if self._focus_run_started_at is not None:
+            self._elapsed_focus_seconds += max(0.0, time.monotonic() - self._focus_run_started_at)
+            self._focus_run_started_at = None
 
     def sync_from_collection(self):
         """Hydrate settings and today's completed focus count from mw.col."""
@@ -811,41 +907,57 @@ class PomodoroTimer(QObject):
         }[self.session_type]
         return max(1, int(minutes)) * 60
 
-    def _sync_cycle_settings(self, prev_cycle):
-        """Normalize updated settings and keep in-cycle progress in bounds."""
-        self.refresh_day()
-        self.settings = normalize_cycle_settings(self.settings)
-        new_cycle = self.settings["sessions_until_long_break"]
-        if self.focus_count >= new_cycle:
-            self.focus_count = self.focus_count % new_cycle
-        elif (
-            prev_cycle != new_cycle
-            and not self.running
-            and self._phase_started_at is None
-            and self.session_type == "focus"
-        ):
-            self.focus_count = restore_focus_count(
-                get_sessions(), new_cycle, self._state_date
-            )
-
     def apply_settings(self, settings):
         """Update timer configuration and refresh idle duration immediately."""
-        prev_cycle = self.settings.get("sessions_until_long_break")
-        self.settings = settings
-        if hasattr(self, "_sync_cycle_settings"):
-            self._sync_cycle_settings(prev_cycle)
+        old_mode = self.settings.get("focus_mode", DEFAULT_FOCUS_MODE)
+        new_mode = settings.get("focus_mode", DEFAULT_FOCUS_MODE)
+        previous_cycle = self.settings["sessions_until_long_break"]
+        self.settings = normalize_cycle_settings(settings)
+        if not self.refresh_day() and previous_cycle != self.settings["sessions_until_long_break"]:
+            self.focus_count = restore_focus_count(
+                get_sessions(), self.settings["sessions_until_long_break"], self._state_date
+            )
         if not self.running and self._phase_started_at is None:
             self.remaining_seconds = self.phase_length_seconds()
+            self.cards_completed = 0
+            self._elapsed_focus_seconds = 0.0
+            self._focus_run_started_at = None
+        elif self.session_type == "focus" and old_mode != new_mode:
+            if new_mode == "cards":
+                self._qtimer.stop()
+                self._deadline = None
+                if self.running:
+                    self._focus_run_started_at = time.monotonic()
+            else:
+                self._accum_focus_elapsed()
+                self.remaining_seconds = self.phase_length_seconds()
+                if self.running:
+                    self._deadline = time.time() + self.remaining_seconds
+                    self._qtimer.start()
         self.tick.emit()
 
     def start(self):
         if self.running:
             return
         self.refresh_day()
+        if self.is_card_focus():
+            beginning_phase = self.cards_completed == 0 and self._phase_started_at is None
+            if self._phase_started_at is None:
+                self._phase_started_at = _now_iso()
+            self.running = True
+            self._paused_by_user = False
+            self._deadline = None
+            self._focus_run_started_at = time.monotonic()
+            self._qtimer.stop()
+            if beginning_phase:
+                _play_sound(self.settings, "start")
+            self.tick.emit()
+            return
         beginning_phase = self.remaining_seconds >= self.phase_length_seconds()
         if self.session_type == "focus" and self._phase_started_at is None:
             self._phase_started_at = _now_iso()
         self.running = True
+        self._paused_by_user = False
         # Wall time includes system suspension; QTimer only emits once on
         # wake even if hundreds of intervals elapsed while the laptop slept.
         self._deadline = time.time() + self.remaining_seconds
@@ -856,8 +968,12 @@ class PomodoroTimer(QObject):
 
     def pause(self):
         if self.running:
-            self._update_remaining()
+            if self.is_card_focus():
+                self._accum_focus_elapsed()
+            else:
+                self._update_remaining()
         self.running = False
+        self._paused_by_user = True
         self._deadline = None
         self._qtimer.stop()
         self.tick.emit()
@@ -865,9 +981,13 @@ class PomodoroTimer(QObject):
     def reset(self):
         self.refresh_day()
         self.running = False
+        self._paused_by_user = False
         self._deadline = None
         self._qtimer.stop()
         self.remaining_seconds = self.phase_length_seconds()
+        self.cards_completed = 0
+        self._elapsed_focus_seconds = 0.0
+        self._focus_run_started_at = None
         self._phase_started_at = None
         self.tick.emit()
 
@@ -876,12 +996,43 @@ class PomodoroTimer(QObject):
         # immediately regardless of the auto-start-next preference.
         self._advance(auto_start=True)
 
+    def _on_card_answered(self, reviewer=None, card=None, ease=None):
+        if not self.is_card_focus() or self._paused_by_user:
+            return
+        self.refresh_day()
+        if not self.running:
+            beginning_phase = self.cards_completed == 0 and self._phase_started_at is None
+            if self._phase_started_at is None:
+                self._phase_started_at = _now_iso()
+            self.running = True
+            self._deadline = None
+            self._focus_run_started_at = time.monotonic()
+            self._qtimer.stop()
+            if beginning_phase:
+                _play_sound(self.settings, "start")
+        self.cards_completed += 1
+        if self.cards_completed >= self.focus_cards_target():
+            self._complete_phase()
+        else:
+            self.tick.emit()
+
+    def _on_undo(self, changes=None):
+        if not self.is_card_focus() or self._paused_by_user:
+            return
+        if not mw or getattr(mw, "state", None) != "review":
+            return
+        if changes is not None and hasattr(changes, "study_queues") and not changes.study_queues:
+            return
+        if self.cards_completed > 0:
+            self.cards_completed -= 1
+            self.tick.emit()
+
     def _update_remaining(self):
         if self._deadline is not None:
             self.remaining_seconds = max(0, math.ceil(self._deadline - time.time()))
 
     def _on_tick(self):
-        if not self.running:
+        if not self.running or self.is_card_focus():
             return
         self.refresh_day()
         self._update_remaining()
@@ -891,16 +1042,31 @@ class PomodoroTimer(QObject):
             self.tick.emit()
 
     def _complete_phase(self):
+        self.refresh_day()
         # Stop before emitting signals/notifications so queued timeouts cannot
         # log or announce the same phase twice.
+        was_card_focus = self.is_card_focus()
+        if was_card_focus:
+            self._accum_focus_elapsed()
         self.running = False
         self._deadline = None
         self._qtimer.stop()
-        self.refresh_day()
         if self.session_type == "focus":
-            planned = self.settings["focus_minutes"]
-            _log_session(self._phase_started_at or _now_iso(), planned, planned)
-            tooltip(tr("pomodoro_focus_done", "Focus session complete! Time for a break."))
+            if was_card_focus:
+                actual_minutes = self._elapsed_focus_seconds / 60.0
+                _log_session(
+                    self._phase_started_at or _now_iso(),
+                    self.settings["focus_minutes"],
+                    actual_minutes,
+                    mode="cards",
+                    planned_cards=self.focus_cards_target(),
+                    cards_completed=self.cards_completed,
+                )
+                tooltip(tr("pomodoro_focus_cards_done", "Card goal complete! Time for a break."))
+            else:
+                planned = self.settings["focus_minutes"]
+                _log_session(self._phase_started_at or _now_iso(), planned, planned)
+                tooltip(tr("pomodoro_focus_done", "Focus session complete! Time for a break."))
         else:
             tooltip(tr("pomodoro_break_done", "Break's over. Ready to focus?"))
         _play_sound(self.settings, "end")
@@ -918,14 +1084,24 @@ class PomodoroTimer(QObject):
         else:
             self.session_type = "focus"
         self._phase_started_at = None
+        self._paused_by_user = False
+        self.cards_completed = 0
+        self._elapsed_focus_seconds = 0.0
+        self._focus_run_started_at = None
         self.remaining_seconds = self.phase_length_seconds()
         self.running = bool(auto_start)
-        self._deadline = time.time() + self.remaining_seconds if self.running else None
         if self.running:
             if self.session_type == "focus":
                 self._phase_started_at = _now_iso()
-            self._qtimer.start()
+            if self.is_card_focus():
+                self._deadline = None
+                self._focus_run_started_at = time.monotonic()
+                self._qtimer.stop()
+            else:
+                self._deadline = time.time() + self.remaining_seconds
+                self._qtimer.start()
         else:
+            self._deadline = None
             self._qtimer.stop()
         self.phase_changed.emit()
 
@@ -1043,6 +1219,9 @@ class PomodoroIslandView(_PomoShellFrame):
             "focus_count": 0,
             "cycle_total": 4,
             "running": False,
+            "focus_mode": DEFAULT_FOCUS_MODE,
+            "cards_completed": 0,
+            "cards_target": DEFAULT_FOCUS_CARDS,
         }
         self._outer = QVBoxLayout(self)
         self._outer.setContentsMargins(0, 0, 0, 0)
@@ -1060,7 +1239,7 @@ class PomodoroIslandView(_PomoShellFrame):
             self._body.deleteLater()
         preset = self.preset
         # New child widgets, so every refresh() cache is stale.
-        self._icon_sig = self._dots_sig = self._stats_sig = None
+        self._icon_sig = self._dots_sig = self._stats_sig = self._time_compact = None
         # No stylesheet on the body: a selector-less rule here ("background:
         # transparent") would cascade to every child and beat the shell's
         # QToolButton#pomoPlay / QFrame#pomoIslandTile backgrounds. A plain
@@ -1226,19 +1405,19 @@ class PomodoroIslandView(_PomoShellFrame):
         pal = self.pal
         preset = self.preset
         family = _resolve_font_family(self.settings.get("font_key", "system"))
-        # Poppins is the add-on default; use it unless a custom font is chosen.
-        digits_font = f"font-family: '{family}';" if family else "font-family: 'Poppins';"
+        # Allo Variable is the add-on default; use it unless a custom font is chosen.
+        digits_font = f"font-family: '{family}';" if family else "font-family: 'Allo Variable';"
         tile_bg = shell_alpha_color(pal["icon"], 10)
         return f"""
-            QWidget {{ font-family: 'Poppins'; color: {pal['fg']}; }}
-            QFrame#pomoTopbar {{ background: transparent; font-family: 'Poppins'; }}
+            QWidget {{ font-family: 'Allo Variable'; color: {pal['fg']}; }}
+            QFrame#pomoTopbar {{ background: transparent; font-family: 'Allo Variable'; }}
             QLabel#pomoPhase {{ color: {pal['icon']}; font-size: {preset['phase_px']}px; font-weight: 500;
-                letter-spacing: 1px; text-transform: uppercase; background: transparent; font-family: 'Poppins'; }}
+                letter-spacing: 1px; text-transform: uppercase; background: transparent; font-family: 'Allo Variable'; }}
             QLabel#pomoTime {{ color: {pal['digits']}; font-size: {preset['time_px']}px; font-weight: 500; background: transparent; {digits_font} }}
             QLabel#pomoMeta {{ color: {pal['icon']}; font-size: {max(9, preset['phase_px'] - 1)}px; font-weight: 500;
-                letter-spacing: 0.5px; background: transparent; font-family: 'Poppins'; }}
+                letter-spacing: 0.5px; background: transparent; font-family: 'Allo Variable'; }}
             QFrame#pomoIslandTile {{ background: {tile_bg}; border: 1px solid {shell_alpha_color(pal['icon'], 18)}; border-radius: 10px; }}
-            QLabel#pomoTileCaption {{ color: {pal['icon']}; font-size: 8px; font-weight: 500; letter-spacing: 1px; background: transparent; font-family: 'Poppins'; }}
+            QLabel#pomoTileCaption {{ color: {pal['icon']}; font-size: 8px; font-weight: 500; letter-spacing: 1px; background: transparent; font-family: 'Allo Variable'; }}
             QLabel#pomoTileValue {{ color: {pal['digits']}; font-size: 14px; font-weight: 500; background: transparent; {digits_font} }}
             QToolButton {{ background: transparent; border: none; border-radius: 8px; color: {pal['icon']}; font-size: {round(preset['btn'] / 2)}px; }}
             QToolButton:hover {{ background: {pal['hover']}; }}
@@ -1268,7 +1447,18 @@ class PomodoroIslandView(_PomoShellFrame):
 
     # ─── State ───────────────────────────────────────────────────────────
 
-    def set_state(self, phase, remaining, total, focus_count, cycle_total, running):
+    def set_state(
+        self,
+        phase,
+        remaining,
+        total,
+        focus_count,
+        cycle_total,
+        running,
+        focus_mode=DEFAULT_FOCUS_MODE,
+        cards_completed=0,
+        cards_target=DEFAULT_FOCUS_CARDS,
+    ):
         self._state = {
             "phase": phase,
             "remaining": remaining,
@@ -1276,6 +1466,9 @@ class PomodoroIslandView(_PomoShellFrame):
             "focus_count": focus_count,
             "cycle_total": max(1, cycle_total),
             "running": running,
+            "focus_mode": focus_mode if focus_mode in FOCUS_MODES else DEFAULT_FOCUS_MODE,
+            "cards_completed": max(0, int(cards_completed or 0)),
+            "cards_target": max(1, int(cards_target or DEFAULT_FOCUS_CARDS)),
         }
         self.refresh()
 
@@ -1315,12 +1508,35 @@ class PomodoroIslandView(_PomoShellFrame):
             self.topbar_icon.setPixmap(render_icon_pixmap(_addon_root(), icon_value, pal["accent"], self.preset["icon"]))
             self.stats_btn.setIcon(_tinted_icon(_system_icon_path("stats.svg"), pal["icon"], self.preset["icon"] - 2))
 
-        phase_text = self._phase_name(state["phase"])
+        is_card_focus = state["phase"] == "focus" and state.get("focus_mode") == "cards"
+        if is_card_focus:
+            completed = state.get("cards_completed", 0)
+            target = max(1, state.get("cards_target", DEFAULT_FOCUS_CARDS))
+            phase_text = tr("pomodoro_cards", "Cards")
+            time_text = f"{completed}/{target}"
+            progress_fraction = completed / float(target)
+            cards_left = max(0, target - completed)
+            time_tooltip = tr("pomodoro_cards_left", "{n} cards left").replace("{n}", str(cards_left))
+        else:
+            phase_text = self._phase_name(state["phase"])
+            time_text = self._format_time(state["remaining"])
+            progress_fraction = 1.0 - state["remaining"] / float(state["total"])
+            time_tooltip = ""
+
         if self.phase_label.text() != phase_text:
             self.phase_label.setText(phase_text)
-        time_text = self._format_time(state["remaining"])
         if self.time_label.text() != time_text:
             self.time_label.setText(time_text)
+        if self.time_label.toolTip() != time_tooltip:
+            self.time_label.setToolTip(time_tooltip)
+        compact_time = len(time_text) > 5
+        if compact_time != getattr(self, "_time_compact", None):
+            self._time_compact = compact_time
+            if compact_time:
+                px = max(24, round(self.preset["time_px"] * 0.76))
+                self.time_label.setStyleSheet(f"font-size: {px}px;")
+            else:
+                self.time_label.setStyleSheet("")
         play_text = "⏸" if state["running"] else "▶"
         if self.play_btn.text() != play_text:
             self.play_btn.setText(play_text)
@@ -1332,7 +1548,7 @@ class PomodoroIslandView(_PomoShellFrame):
             if bar_color_sig != getattr(self, "_bar_color_sig", None):
                 self._bar_color_sig = bar_color_sig
                 self.progress_bar.set_colors(shell_alpha_qcolor(pal["icon"], 22), pal["accent"])
-            self.progress_bar.set_fraction(1.0 - state["remaining"] / float(state["total"]))
+            self.progress_bar.set_fraction(progress_fraction)
 
         dots_sig = (icon_sig, state["focus_count"], state["cycle_total"])
         if dots_sig != getattr(self, "_dots_sig", None):
@@ -1559,6 +1775,9 @@ class PomodoroWidget(QDialog):
             timer.focus_count,
             max(1, timer.settings.get("sessions_until_long_break", 4)),
             timer.running,
+            timer.settings.get("focus_mode", DEFAULT_FOCUS_MODE),
+            timer.cards_completed,
+            timer.focus_cards_target(),
         )
 
     def _refresh_full(self):
@@ -1731,7 +1950,7 @@ class PomodoroStatsDialog(QDialog):
         self.resize(680, 640)
         self.setStyleSheet(
             f"QDialog {{ background: {pal['bg']}; }}"
-            f"QWidget {{ font-family: 'Poppins'; color: {pal['fg']}; }}"
+            f"QWidget {{ font-family: 'Allo Variable'; color: {pal['fg']}; }}"
             "QLabel { background: transparent; }"
         )
 
@@ -1879,6 +2098,10 @@ class PomodoroStatsDialog(QDialog):
         except Exception:
             when = entry.get("date", "")
         minutes = entry.get("actual_minutes", entry.get("planned_minutes", 0))
+        if entry.get("mode") == "cards" or "cards_completed" in entry:
+            cards = int(entry.get("cards_completed", entry.get("planned_cards", 0)))
+            cards_unit = tr("pomodoro_unit_cards", "cards")
+            return f"{when}   ·   {tr('pomodoro_focus', 'Focus')}   ·   {cards} {cards_unit} ({int(round(minutes))} min)"
         return f"{when}   ·   {tr('pomodoro_focus', 'Focus')}   ·   {int(round(minutes))} min"
 
     def _cleanup(self, *_args):
@@ -1969,6 +2192,7 @@ def cleanup_on_profile_close():
         try:
             _timer.running = False
             _timer._qtimer.stop()
+            _timer.dispose()
             _timer.deleteLater()
         except Exception:
             pass

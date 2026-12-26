@@ -1820,7 +1820,7 @@ class HexagonLandManager:
     def on_state_did_change(self, state_str: str, old_state: str) -> None:
         if state_str in ("deckBrowser", "overview"):
             self.sync_today_reviews()
-            state = self.load()
+            state = self.load(copy_state=False)
             pending_coins = getattr(state, "pending_hex_coins", 0)
             pending_mats = getattr(state, "pending_materials", {})
             if pending_coins > 0 or pending_mats:
@@ -2315,13 +2315,9 @@ class HexagonLandManager:
 
     def payload(self, include_static: bool = True) -> Dict[str, Any]:
         self.sync_today_reviews()
-        state = self.load()
+        state = self.load(copy_state=False)
         trees, flowers = self.nature_counts(state)
-
-        # Read the count straight from revlog so the UI never shows a stale
-        # cached total; fall back to the stored counter if the DB is unavailable.
-        live_reviews = self._anki_today_review_count()
-        today_reviews = int(state.today_reviews if live_reviews is None else live_reviews)
+        today_reviews = int(state.today_reviews or 0)
 
         risk_tile = None
         survival_mode = bool(self.config().get("survival_mode", False))
@@ -2385,7 +2381,7 @@ class HexagonLandManager:
         return assets
 
     def preview_layers(self, limit: int = 99999) -> Tuple[List[str], int, int]:
-        state = self.load()
+        state = self.load(copy_state=False)
         items: List[Tuple[int, str]] = []
         coords = [_parse_coord(key) for key in state.tiles.keys()]
         if not coords:
@@ -2542,7 +2538,7 @@ def _stat_row_html(label: str, value: int, icon_html: str) -> str:
 
 
 def render_widget_html(grid_style: str = "") -> str:
-    state = manager.load()
+    state = manager.load(copy_state=False)
     if not manager.is_enabled():
         # Render a visible disabled placeholder (matching how the Onigimon and
         # Nook Level widgets behave when their feature is off) instead of an
@@ -2700,8 +2696,10 @@ class HexagonLandDialog(QDialog):
         self.render_page()
 
     def render_page(self) -> None:
+        from ..core.translations import web_direction_script
         self.web.stdHtml(
             _dialog_html(manager.payload(), open_redeem=self._open_redeem),
+            head=web_direction_script(),
             context=self,
         )
         self._open_redeem = False
@@ -2903,20 +2901,11 @@ def _dialog_html(payload: Dict[str, Any], open_redeem: bool = False) -> str:
 .risk-tile {
     animation: riskBlink 4s ease-in-out infinite;
 }
-/* Mirrors POPPINS_WEIGHTS in fonts.py: typography is capped at Medium (500),
-   so Medium claims the whole 500-900 range. Anything asking for a heavier
-   weight then matches a real face and renders Medium instead of falling back
-   to synthetic bolding. Poppins-Bold.ttf is deliberately not declared, and
-   Poppins-Black.ttf does not ship at all. Do not add either. */
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-Light.ttf'); font-weight: 300; font-style: normal; }
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-LightItalic.ttf'); font-weight: 300; font-style: italic; }
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf'); font-weight: 400; font-style: normal; }
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-Italic.ttf'); font-weight: 400; font-style: italic; }
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-Medium.ttf'); font-weight: 500 900; font-style: normal; }
-@font-face { font-family: 'Poppins'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/Poppins/Poppins-MediumItalic.ttf'); font-weight: 500 900; font-style: italic; }
+/* Allo Variable is the add-on's default variable font (wght 100-900). */
+@font-face { font-family: 'Allo Variable'; src: url('/_addons/__ADDON__/system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype'); font-weight: 100 900; font-style: normal; font-display: swap; }
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 body {
-    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: 'Allo Variable', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     background: var(--ocean-bottom);
     color: #21313a;
 }
@@ -4138,7 +4127,7 @@ body.nightMode .ui-icon:not(.gold-icon) { filter: brightness(0) invert(1); }
 
 /* ---------------------------------------------------------------------------
    TYPE SCALE — single source of truth.
-   One family (Poppins), two weights: 400 for everything, 500 for the few things
+   One family (Allo Variable), two weights: 400 for everything, 500 for the few things
    that lead a block. Nothing here may exceed 500: heavier values have no real
    face behind them and get synthesised, which is what made the panel look like
    several fonts at once. Sizes are fixed px, not rem: Anki sets

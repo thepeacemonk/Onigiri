@@ -40,6 +40,7 @@ _NS_TITLEBAR_SEPARATOR_NONE = 1
 
 _objc = None
 _objc_failed = False
+_touched_windows = set()
 
 
 _POINTER_RESULT = object()
@@ -242,6 +243,14 @@ def apply(enabled: bool, widget=None) -> bool:
     if not is_supported():
         return False
     target = widget if widget is not None else mw
+    if target is None:
+        return False
+    target_id = id(target)
+    # Never mutate AppKit titlebar / safe-area properties when Seamless mode
+    # has never been enabled on this window; touching them on startup can leave
+    # a titlebar artifact in the top-left corner on macOS/Anki 26.x.
+    if not enabled and target_id not in _touched_windows:
+        return False
     window = _nswindow(target)
     if window is None:
         return False
@@ -285,6 +294,10 @@ def apply(enabled: bool, widget=None) -> bool:
                   argtypes=[ctypes.c_long], restype=None)
         _set_titlebar_decoration_hidden(window, enabled)
         _set_safe_area_respected(target, not enabled)
+        if enabled:
+            _touched_windows.add(target_id)
+        else:
+            _touched_windows.discard(target_id)
         return True
     except Exception as exc:
         print(f"[Onigiri] macOS title bar: could not update the window: {exc}")

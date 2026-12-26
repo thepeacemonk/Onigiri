@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import Dict, List, Optional, Any
@@ -69,6 +68,10 @@ class GamificationData:
         # writes to the file that was loaded, regardless of later profile
         # switches or renames.
         self._profile_name: str = self._resolve_profile_name()
+        self._load_failed: bool = False
+        self._last_saved_path: Optional[str] = None
+        self._last_saved_data: Optional[Dict[str, Any]] = None
+        self._last_saved_stat: Optional[tuple] = None
         self._load()
 
     @staticmethod
@@ -90,19 +93,30 @@ class GamificationData:
     def _safe_int(value: Any, default: int = 0) -> int:
         if value is None or isinstance(value, bool):
             return default
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            if value != value or abs(value) == float("inf"):
+                return default
+            return int(value)
         try:
             return int(value)
         except (TypeError, ValueError):
-            return default
+            try:
+                parsed = float(str(value).strip())
+                if parsed != parsed or abs(parsed) == float("inf"):
+                    return default
+                return int(parsed)
+            except (TypeError, ValueError):
+                return default
 
     @staticmethod
-    def _has_existing_or_backup(data_path: str) -> bool:
-        if os.path.exists(data_path) or safe_storage.pending_payload(data_path) is not None:
-            return True
-        if os.path.exists(data_path + '.bak') or safe_storage._snapshots_for(data_path):
-            return True
-        mirrored = safe_storage._mirror_path_for(data_path)
-        return bool(mirrored and os.path.exists(mirrored))
+    def _file_stat(path: str) -> Optional[tuple]:
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
 
     def _load(self) -> None:
         """Load data from JSON file if it exists."""
@@ -110,26 +124,24 @@ class GamificationData:
         self.achievements = {}
         self.daily_specials = []
         self.restaurant_data = RestaurantLevelData(daily_special={})
+        self._load_failed = False
+        self._last_saved_path = None
+        self._last_saved_data = None
+        self._last_saved_stat = None
         data_path = self._get_data_path()
-        
-        # Migration: Check for legacy file only when this profile has neither
-        # a primary save nor any recoverable backup/mirror.
-        legacy_path = os.path.join(os.path.dirname(data_path), 'gamification.json')
-        if os.path.exists(legacy_path) and not self._has_existing_or_backup(data_path):
-            try:
-                shutil.copy2(legacy_path, data_path)
-                print(f"Migrated gamification data to {data_path}")
-            except Exception as e:
-                print(f"Error migrating gamification data: {e}")
+        file_stat = self._file_stat(data_path)
+        has_nonempty_file = file_stat is not None and file_stat[1] > 2
 
         try:
-            data = safe_storage.read_json(
-                data_path, default={}, label="Your Onigiri progress"
-            )
+            data = safe_storage.read_progress_json(data_path)
             if not isinstance(data, dict) or not data:
+                if has_nonempty_file and safe_storage.pending_payload(data_path) is None:
+                    self._load_failed = True
                 return
         except Exception as e:
             print(f"Error loading gamification data: {e}")
+            if has_nonempty_file:
+                self._load_failed = True
             return
 
         # Load restaurant level data independently so a malformed achievement
@@ -181,11 +193,21 @@ class GamificationData:
 
         if data.get('last_updated'):
             self.last_updated = data['last_updated']
+
     def reload(self) -> None:
         """Reload data from disk."""
         self._last_saved_path = None
         self._last_saved_data = None
         self._load()
+
+    @staticmethod
+    def _refresh_coin_token(state):
+        if '_security_token' in state:
+            import hashlib
+            state['_security_token'] = hashlib.sha256(
+                f"{state['taiyaki_coins']}:onigiri_secret_salt_2024".encode()
+            ).hexdigest()
+
     def save(self, immediate: bool = False) -> bool:
         """Save data to JSON file.
 
@@ -211,15 +233,33 @@ class GamificationData:
             new_data['restaurant_level'].pop('xp_multiplier')
 
         data_path = self._get_data_path()
+        pending = safe_storage.pending_payload(data_path)
+        current_stat = self._file_stat(data_path)
+        if (
+            self._load_failed
+            and not isinstance(pending, dict)
+            and current_stat is not None
+            and current_stat[1] > 2
+        ):
+            print(
+                f"Onigiri: refusing to overwrite {data_path} after failed load "
+                "to protect saved progress."
+            )
+            return False
+
         final_data = {}
 
         # Try to read existing data to preserve other keys. Reuse our cached
-        # in-memory baseline or queued payload so answering cards does not
-        # synchronously re-read and JSON-parse gamification.json after every flush.
-        pending = safe_storage.pending_payload(data_path)
+        # in-memory baseline only while the file on disk has not changed, so
+        # updates from other writers are never clobbered.
         if isinstance(pending, dict):
             final_data = dict(pending)
-        elif getattr(self, "_last_saved_path", None) == data_path and isinstance(getattr(self, "_last_saved_data", None), dict):
+        elif (
+            getattr(self, "_last_saved_path", None) == data_path
+            and isinstance(getattr(self, "_last_saved_data", None), dict)
+            and getattr(self, "_last_saved_stat", None) is not None
+            and current_stat == self._last_saved_stat
+        ):
             final_data = dict(self._last_saved_data)
         elif os.path.exists(data_path):
             final_data = safe_storage.read_json(
@@ -233,11 +273,7 @@ class GamificationData:
         if isinstance(previous_restaurant, dict):
             merged_restaurant = dict(previous_restaurant)
             merged_restaurant.update(new_data['restaurant_level'])
-            if '_security_token' in merged_restaurant:
-                import hashlib
-                merged_restaurant['_security_token'] = hashlib.sha256(
-                    f"{merged_restaurant['taiyaki_coins']}:onigiri_secret_salt_2024".encode()
-                ).hexdigest()
+            self._refresh_coin_token(merged_restaurant)
             new_data['restaurant_level'] = merged_restaurant
 
         # Update with our managed data
@@ -247,10 +283,13 @@ class GamificationData:
 
         if immediate:
             if safe_storage.atomic_write_json(data_path, final_data):
+                self._last_saved_stat = self._file_stat(data_path)
                 return True
+            self._last_saved_stat = None
             # Transient file lock (e.g. antivirus/cloud sync): queue a retry so
             # redeemed/earned coins are never silently dropped on disk.
             return safe_storage.schedule_write_json(data_path, final_data)
+        self._last_saved_stat = None
         return safe_storage.schedule_write_json(data_path, final_data)
 
     def update_achievement(
@@ -346,30 +385,101 @@ class GamificationData:
         """Return restaurant data as a dictionary."""
         return asdict(self.restaurant_data)
 
-    def progression_backups(self):
-        """Read this profile's recovery evidence without restoring whole files."""
+    def _before_restore_path(self):
+        return os.path.join(safe_storage.external_backup_dir(), 'before_nook_restore',
+                            os.path.basename(self._get_data_path()))
+
+    def _dated_backups(self, manual=False):
+        """Only read the active profile's exact filename, including in archives."""
+        import zipfile
         path = self._get_data_path()
-        sources = [path + '.bak', *safe_storage._snapshots_for(path)]
-        mirrored = safe_storage._mirror_path_for(path)
-        if mirrored:
-            sources.append(mirrored)
+        sources = [source for source, _ in safe_storage.recovery_candidates(path)]
+        if manual:
+            sources.extend([safe_storage.nook_recovery_path(path), self._before_restore_path(),
+                            path + '.corrupt'])
         for source in sources:
             try:
                 with open(source, encoding='utf-8') as handle:
                     data = json.load(handle)
                 if isinstance(data, dict) and isinstance(data.get('restaurant_level'), dict):
-                    yield data['restaurant_level']
-            except (OSError, ValueError):
+                    yield datetime.fromtimestamp(os.path.getmtime(source)), data['restaurant_level']
+            except (OSError, ValueError, OverflowError):
                 continue
-        import zipfile
-        archive_path = os.path.join(safe_storage.external_backup_dir(), 'before_progress_upgrade_v2.zip')
-        try:
-            with zipfile.ZipFile(archive_path) as archive:
-                data = json.loads(archive.read('user_files/' + os.path.basename(path)))
-                if isinstance(data, dict) and isinstance(data.get('restaurant_level'), dict):
-                    yield data['restaurant_level']
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-            pass
+        for version in ('v2', 'v1') if manual else ('v2',):
+            archive_path = os.path.join(safe_storage.external_backup_dir(),
+                                        f'before_progress_upgrade_{version}.zip')
+            try:
+                with zipfile.ZipFile(archive_path) as archive:
+                    for suffix in ('', '.bak') if manual else ('',):
+                        try:
+                            info = archive.getinfo('user_files/' + os.path.basename(path) + suffix)
+                            data = json.loads(archive.read(info))
+                        except (ValueError, KeyError, zipfile.BadZipFile):
+                            continue
+                        if isinstance(data, dict) and isinstance(data.get('restaurant_level'), dict):
+                            yield datetime(*info.date_time), data['restaurant_level']
+            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+                continue
+
+    def progression_backups(self):
+        """Read this profile's recovery evidence without restoring whole files."""
+        for _, state in self._dated_backups():
+            yield state
+
+    @staticmethod
+    def _nook_progress(state):
+        """Whitelist the fields restored together. Never infer coins from XP."""
+        progress = {}
+        for key in ('level', 'total_xp', 'taiyaki_coins'):
+            value = state.get(key)
+            if type(value) is not int or value < 0:
+                return None
+            progress[key] = value
+        owned = state.get('owned_items')
+        if not isinstance(owned, list) or not all(isinstance(item, str) for item in owned):
+            return None
+        theme = state.get('current_theme_id')
+        progress['owned_items'] = list(dict.fromkeys(['default', *owned]))
+        progress['current_theme_id'] = theme if theme in owned else 'default'
+        multiplier = state.get('xp_multiplier')
+        progress['xp_multiplier'] = multiplier if type(multiplier) is int and multiplier > 0 else None
+        return progress
+
+    def nook_restore_options(self):
+        current = self._nook_progress(self.get_restaurant_data())
+        options = []
+        for date, state in sorted(self._dated_backups(manual=True), key=lambda row: row[0], reverse=True):
+            progress = self._nook_progress(state)
+            if not progress or progress == current or any(progress == other for _, other in options):
+                continue
+            if not (progress['total_xp'] or progress['taiyaki_coins'] or len(progress['owned_items']) > 1):
+                continue
+            options.append((date, progress))
+        return options
+
+    def restore_nook(self, progress):
+        """Commit once, then reload. A failed restore must never queue a retry."""
+        path = self._get_data_path()
+        if (self._profile_name != self._resolve_profile_name() or not isinstance(progress, dict)
+                or self._nook_progress(progress) != progress or not safe_storage.flush_pending(path)):
+            return False
+        data, ok = safe_storage._try_load(path)
+        if not ok or not isinstance(data, dict):
+            return False
+        if not safe_storage.atomic_write_json(self._before_restore_path(), data, mirror=False):
+            return False
+        state = data.get('restaurant_level')
+        if not isinstance(state, dict):
+            state = data['restaurant_level'] = {}
+        state.update(progress, migrated=True)
+        if state['xp_multiplier'] is None:
+            state.pop('xp_multiplier')
+        self._refresh_coin_token(state)
+        data['last_updated'] = datetime.now().isoformat()
+        if not safe_storage.atomic_write_json(path, data):
+            return False
+        self.reload()
+        return True
 
 # Singleton instance
 _gamification_data = None

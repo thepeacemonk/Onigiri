@@ -8,6 +8,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from aqt import mw
@@ -214,13 +215,37 @@ class SyncManager:
                 self._device_id = state["device"]
         return self._device_id
 
-    @staticmethod
-    def _file_hash(path):
+    _FILE_HASH_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+    _FILE_HASH_CACHE_MAX = 2048
+    _PRECOMPRESSED_EXTS = frozenset({
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
+        ".mp3", ".mp4", ".m4a", ".ogg", ".opus", ".wav", ".flac", ".webm",
+        ".woff", ".woff2", ".zip", ".gz", ".bz2", ".xz",
+    })
+
+    @classmethod
+    def _file_hash(cls, path):
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if sig is not None:
+            cached = cls._FILE_HASH_CACHE.get(path)
+            if cached is not None and cached[0] == sig:
+                cls._FILE_HASH_CACHE.move_to_end(path)
+                return cached[1]
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
-        return digest.hexdigest()
+        result = digest.hexdigest()
+        if sig is not None:
+            cls._FILE_HASH_CACHE[path] = (sig, result)
+            cls._FILE_HASH_CACHE.move_to_end(path)
+            while len(cls._FILE_HASH_CACHE) > cls._FILE_HASH_CACHE_MAX:
+                cls._FILE_HASH_CACHE.popitem(last=False)
+        return result
 
     def _save_state(self, versions, signature):
         state = self._load_state()
@@ -438,7 +463,9 @@ class SyncManager:
             with zipfile.ZipFile(temp_zip, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr(SYNC_MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=2))
                 for relative, source in self._files_for_profile(enabled):
-                    archive.write(source, relative)
+                    ext = os.path.splitext(source)[1].lower()
+                    compress_type = zipfile.ZIP_STORED if ext in self._PRECOMPRESSED_EXTS else zipfile.ZIP_DEFLATED
+                    archive.write(source, relative, compress_type=compress_type)
             os.replace(temp_zip, sync_path)
             self._save_state(versions, local_signature)
             return True

@@ -234,9 +234,11 @@ class CommunicationsDialog(QDialog):
             ensure_ascii=False,
         ).replace("</", "<\\/")
         font_css = poppins_font_face_css(_addon_package())
+        from ..core.translations import web_direction_script
         head = (
-            f"<style>{font_css}</style>"
-            f"<script>window.ONIGIRI_COMMUNICATIONS_DATA={data};</script>"
+            web_direction_script()
+            + f"<style>{font_css}</style>"
+            + f"<script>window.ONIGIRI_COMMUNICATIONS_DATA={data};</script>"
         )
         html_root = os.path.dirname(html_path)
         css = [f"/_addons/{_addon_package()}/web/gamification/communications/communications.css"]
@@ -312,6 +314,8 @@ class CommunicationsDialog(QDialog):
             return payload
 
         def done(future) -> None:
+            if getattr(self, "_cleaned_up", False):
+                return
             self._is_syncing = False
             try:
                 payload = future.result()

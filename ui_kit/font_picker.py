@@ -236,13 +236,13 @@ class FontPickerDialog(QDialog):
 
         self._add_group_label(tr("official_fonts", "Official Fonts"))
         for key in official:
-            self.content_layout.addWidget(self._font_cell(key, all_fonts[key], deletable=False))
+            self.content_layout.addWidget(self._font_cell(key, all_fonts[key], deletable=False, all_fonts=all_fonts))
 
         user_title = tr("your_fonts", "Your Fonts")
         self._add_group_label(user_title)
         if user:
             for key in user:
-                self.content_layout.addWidget(self._font_cell(key, all_fonts[key], deletable=True))
+                self.content_layout.addWidget(self._font_cell(key, all_fonts[key], deletable=True, all_fonts=all_fonts))
         else:
             hint = QLabel(tr("no_user_fonts", "No custom fonts yet. Use “Add Your Own Font” below."))
             hint.setWordWrap(True)
@@ -272,7 +272,7 @@ class FontPickerDialog(QDialog):
             f" QFrame#FontCardCell:hover {{ border-color: {self._accent}; }}"
         )
 
-    def _font_cell(self, key, info, deletable):
+    def _font_cell(self, key, info, deletable, all_fonts=None):
         cell = _FontCardCell(key, self._select_font, self._delete_user_font if deletable else None)
         cell.setObjectName("FontCardCell")
         cell.setStyleSheet(self._cell_style(key == self.current_key))
@@ -290,7 +290,7 @@ class FontPickerDialog(QDialog):
         name_label.setStyleSheet(f"background: transparent; border: none; color: {self._muted}; font-size: 11px; font-weight: 700;")
         sample_label = QLabel(self.sample_text)
         sample_label.setStyleSheet(f"background: transparent; border: none; color: {self._fg};")
-        sample_font = self._sample_font(key)
+        sample_font = self._sample_font(key, all_fonts=all_fonts)
         sample_label.setFont(sample_font)
         text_col.addWidget(name_label)
         text_col.addWidget(sample_label)
@@ -301,12 +301,10 @@ class FontPickerDialog(QDialog):
         check.setAlignment(Qt.AlignmentFlag.AlignCenter)
         check.setStyleSheet("background: transparent; border: none;")
         if key == self.current_key:
-            check_icon = _font_popup_svg_pixmap(
-                system_icon_path("check-simple.svg"), self._accent, 18,
-                self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0,
-            )
+            check_icon = self._check_pixmap()
             if not check_icon.isNull():
                 check.setPixmap(check_icon)
+        cell._check_label = check
         row.addWidget(check, 0, Qt.AlignmentFlag.AlignVCenter)
 
         if deletable:
@@ -332,8 +330,14 @@ class FontPickerDialog(QDialog):
         self._cell_widgets[key] = cell
         return cell
 
-    def _sample_font(self, key):
-        family = self._family_for_key(key)
+    def _check_pixmap(self):
+        return _font_popup_svg_pixmap(
+            system_icon_path("check-simple.svg"), self._accent, 18,
+            self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0,
+        )
+
+    def _sample_font(self, key, all_fonts=None):
+        family = self._family_for_key(key, all_fonts=all_fonts)
         font = QFont()
         if family:
             font.setFamily(family)
@@ -341,12 +345,16 @@ class FontPickerDialog(QDialog):
         font.setBold(True)
         return font
 
-    def _family_for_key(self, key):
+    def _family_for_key(self, key, all_fonts=None):
         if key == "system":
-            return ""
+            from .fonts import DEFAULT_FONT_FAMILY, DEFAULT_FONT_FILE, DEFAULT_FONT_SUBDIR
+            path = os.path.join(self.addon_path, *DEFAULT_FONT_SUBDIR, DEFAULT_FONT_FILE)
+            families = register_application_font(path) if os.path.exists(path) else []
+            return families[0] if families else DEFAULT_FONT_FAMILY
         if key in self._family_cache:
             return self._family_cache[key]
-        info = get_all_fonts(self.addon_path).get(key, {})
+        fonts = all_fonts if all_fonts is not None else get_all_fonts(self.addon_path)
+        info = fonts.get(key, {})
         font_file = info.get("file")
         if not font_file:
             family = info.get("family", "")
@@ -376,10 +384,23 @@ class FontPickerDialog(QDialog):
             try:
                 if sip is None or not sip.isdeleted(old_cell):
                     old_cell.setStyleSheet(self._cell_style(False))
+                    check = getattr(old_cell, "_check_label", None)
+                    if check is not None:
+                        check.clear()
             except Exception:
                 pass
-        # Re-render so the checkmark moves to the freshly selected card.
-        self._render_gallery()
+        new_cell = self._cell_widgets.get(key) or cell
+        if new_cell is not None:
+            try:
+                if sip is None or not sip.isdeleted(new_cell):
+                    new_cell.setStyleSheet(self._cell_style(True))
+                    check = getattr(new_cell, "_check_label", None)
+                    if check is not None:
+                        check_icon = self._check_pixmap()
+                        if not check_icon.isNull():
+                            check.setPixmap(check_icon)
+            except Exception:
+                pass
 
     def _save_and_close(self):
         self.fontSelected.emit(self.current_key or "system")

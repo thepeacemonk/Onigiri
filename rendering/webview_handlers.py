@@ -10,7 +10,7 @@ from ..decks import drag_drop as deck_drag_drop
 from ..decks import merge as deck_merge
 from ..decks import move as move_deck
 from ..ui_kit.onigiri_notifications import notify as tooltip
-from ..ui_kit.system_icons import pickable_system_icons
+from ..ui_kit.system_icons import pickable_system_icons, system_icon_group
 from aqt import mw
 from aqt.operations import CollectionOp
 from aqt.qt import QApplication, QFileDialog, QInputDialog, QWidget, Qt
@@ -366,6 +366,7 @@ def _icon_payload(deck_id: str) -> dict:
             "label": _icon_label(name),
             "url": f"/_addons/{addon_package}/system_files/system_icons/available_for_users/{name}",
             "system": True,
+            "group": system_icon_group(os.path.join(system_dir, name)),
         })
 
     images = []
@@ -456,7 +457,6 @@ def _open_rename_modal(context, deck_id: str) -> None:
     })
     context.web.eval(
         f"if(window.OnigiriRenameDialog){{OnigiriRenameDialog.open({payload});}}"
-        f"else if(window.OnigiriRenameDeckModal){{OnigiriRenameDeckModal.open({payload});}}"
     )
 
 

@@ -6,7 +6,7 @@ KEYS = ("title", "installed", "choose", "intro", "automatic", "updates_help", "s
 COPY = {
     "en": (
         "Versions & Updates", "Installed version: {version}", "Choose a version",
-        "Switch between Bento, Sake Nigiri and legacy. Your personal files are preserved and a full backup is kept. Features introduced in newer versions may be unavailable in older versions.",
+        "Switch between Futomaki, Tamago, Bento, Sake Nigiri and legacy. Your personal files are preserved and a full backup is kept. Features introduced in newer versions may be unavailable in older versions.",
         "Automatic updates", "Allow Anki’s automatic update prompts for Onigiri. You can still update manually. Switching versions turns this off; you can turn it back on here.",
         "Switch version…", "Close", "Switch to {version}?", "Onigiri will download the selected release and install it when Anki closes. Automatic updates will be turned off. Restart Anki to use the selected version.",
         "Downloading and verifying the release…", "{version} is ready. Restart Anki to apply it. Automatic updates are off.",
@@ -14,7 +14,7 @@ COPY = {
         "Choose an older release or turn automatic updates on or off.", "Manage versions…"),
     "pt-BR": (
         "Versões e Atualizações", "Versão instalada: {version}", "Escolha uma versão",
-        "Alterne entre Bento, Sake Nigiri e legacy. Seus arquivos pessoais são preservados e um backup completo é mantido. Recursos de versões mais novas podem não estar disponíveis nas versões antigas.",
+        "Alterne entre Futomaki, Tamago, Bento, Sake Nigiri e legacy. Seus arquivos pessoais são preservados e um backup completo é mantido. Recursos de versões mais novas podem não estar disponíveis nas versões antigas.",
         "Atualizações automáticas", "Permita os avisos automáticos de atualização do Anki para o Onigiri. Você ainda pode atualizar manualmente. Trocar de versão desativa esta opção; você pode reativá-la aqui.",
         "Trocar de versão…", "Fechar", "Trocar para {version}?", "O Onigiri baixará a versão escolhida e a instalará quando o Anki fechar. As atualizações automáticas serão desativadas. Reinicie o Anki para usar a versão escolhida.",
         "Baixando e verificando a versão…", "{version} está pronta. Reinicie o Anki para aplicá-la. As atualizações automáticas estão desativadas.",
@@ -22,7 +22,7 @@ COPY = {
         "Escolha uma versão anterior ou ative e desative as atualizações automáticas.", "Gerenciar versões…"),
     "es-ES": (
         "Versiones y Actualizaciones", "Versión instalada: {version}", "Elige una versión",
-        "Cambia entre Bento, Sake Nigiri y legacy. Se conservan tus archivos personales y una copia de seguridad completa. Las funciones de versiones nuevas pueden no estar disponibles en versiones anteriores.",
+        "Cambia entre Futomaki, Tamago, Bento, Sake Nigiri y legacy. Se conservan tus archivos personales y una copia de seguridad completa. Las funciones de versiones nuevas pueden no estar disponibles en versiones anteriores.",
         "Actualizaciones automáticas", "Permite los avisos automáticos de actualización de Anki para Onigiri. Puedes seguir actualizando manualmente. Cambiar de versión desactiva esta opción; puedes reactivarla aquí.",
         "Cambiar de versión…", "Cerrar", "¿Cambiar a {version}?", "Onigiri descargará la versión elegida y la instalará cuando Anki se cierre. Se desactivarán las actualizaciones automáticas. Reinicia Anki para usar la versión elegida.",
         "Descargando y verificando la versión…", "{version} está lista. Reinicia Anki para aplicarla. Las actualizaciones automáticas están desactivadas.",
@@ -30,7 +30,7 @@ COPY = {
         "Elige una versión anterior o activa y desactiva las actualizaciones automáticas.", "Gestionar versiones…"),
     "fr-FR": (
         "Versions et Mises à jour", "Version installée : {version}", "Choisir une version",
-        "Passez de Bento à Sake Nigiri ou à Legacy. Vos fichiers personnels sont conservés et une sauvegarde complète est gardée. Les fonctions récentes peuvent être indisponibles dans les anciennes versions.",
+        "Passez de Futomaki à Tamago, Bento, Sake Nigiri ou Legacy. Vos fichiers personnels sont conservés et une sauvegarde complète est gardée. Les fonctions récentes peuvent être indisponibles dans les anciennes versions.",
         "Mises à jour automatiques", "Autoriser les notifications de mise à jour automatiques d’Anki pour Onigiri. Les mises à jour manuelles restent possibles. Changer de version désactive cette option ; vous pouvez la réactiver ici.",
         "Changer de version…", "Fermer", "Passer à {version} ?", "Onigiri téléchargera la version choisie et l’installera à la fermeture d’Anki. Les mises à jour automatiques seront désactivées. Redémarrez Anki pour utiliser la version choisie.",
         "Téléchargement et vérification de la version…", "{version} est prête. Redémarrez Anki pour l’appliquer. Les mises à jour automatiques sont désactivées.",
@@ -38,7 +38,7 @@ COPY = {
         "Choisissez une ancienne version ou activez et désactivez les mises à jour automatiques.", "Gérer les versions…"),
     "de-DE": (
         "Versionen und Updates", "Installierte Version: {version}", "Version auswählen",
-        "Wechseln Sie zwischen Bento, Sake Nigiri und Legacy. Ihre persönlichen Dateien und eine vollständige Sicherung bleiben erhalten. Neuere Funktionen sind in älteren Versionen möglicherweise nicht verfügbar.",
+        "Wechseln Sie zwischen Futomaki, Tamago, Bento, Sake Nigiri und Legacy. Ihre persönlichen Dateien und eine vollständige Sicherung bleiben erhalten. Neuere Funktionen sind in älteren Versionen möglicherweise nicht verfügbar.",
         "Automatische Updates", "Automatische Update-Hinweise von Anki für Onigiri erlauben. Manuelle Updates bleiben möglich. Ein Versionswechsel schaltet diese Option aus; Sie können sie hier wieder aktivieren.",
         "Version wechseln…", "Schließen", "Zu {version} wechseln?", "Onigiri lädt die gewählte Version herunter und installiert sie beim Beenden von Anki. Automatische Updates werden ausgeschaltet. Starten Sie Anki neu, um die gewählte Version zu verwenden.",
         "Version wird heruntergeladen und überprüft…", "{version} ist bereit. Starten Sie Anki neu, um sie anzuwenden. Automatische Updates sind ausgeschaltet.",
@@ -46,7 +46,7 @@ COPY = {
         "Eine ältere Version wählen oder automatische Updates ein- und ausschalten.", "Versionen verwalten…"),
     "zh-CN": (
         "版本与更新", "已安装版本：{version}", "选择版本",
-        "在 Bento、Sake Nigiri 和 legacy 之间切换。您的个人文件会被保留，并保存完整备份。新版本的功能可能无法在旧版本中使用。",
+        "在 Futomaki、Tamago、Bento、Sake Nigiri 和 legacy 之间切换。您的个人文件会被保留，并保存完整备份。新版本的功能可能无法在旧版本中使用。",
         "自动更新", "允许 Anki 显示 Onigiri 的自动更新提示。您仍可手动更新。切换版本会关闭此选项，您可在此重新开启。",
         "切换版本…", "关闭", "切换到 {version}？", "Onigiri 将下载所选版本，并在 Anki 关闭时安装。自动更新将关闭。请重启 Anki 以使用所选版本。",
         "正在下载并验证版本…", "{version} 已准备就绪。请重启 Anki 以应用。自动更新已关闭。",
@@ -54,7 +54,7 @@ COPY = {
         "选择旧版本，或开启和关闭自动更新。", "管理版本…"),
     "ja-JP": (
         "バージョンと更新", "インストール済み：{version}", "バージョンを選択",
-        "Bento、Sake Nigiri、legacy を切り替えられます。個人ファイルは保持され、完全なバックアップが保存されます。新しい機能は旧バージョンでは利用できない場合があります。",
+        "Futomaki、Tamago、Bento、Sake Nigiri、legacy を切り替えられます。個人ファイルは保持され、完全なバックアップが保存されます。新しい機能は旧バージョンでは利用できない場合があります。",
         "自動更新", "Anki による Onigiri の自動更新通知を許可します。手動更新は引き続き可能です。バージョンを切り替えるとオフになりますが、ここで再度オンにできます。",
         "バージョンを切り替える…", "閉じる", "{version} に切り替えますか？", "選択したバージョンをダウンロードし、Anki の終了時にインストールします。自動更新はオフになります。選択したバージョンを使うには Anki を再起動してください。",
         "バージョンをダウンロードして検証中…", "{version} の準備ができました。適用するには Anki を再起動してください。自動更新はオフです。",
@@ -62,24 +62,42 @@ COPY = {
         "旧バージョンを選択するか、自動更新をオンまたはオフにします。", "バージョンを管理…"),
     "ko-KR": (
         "버전 및 업데이트", "설치된 버전: {version}", "버전 선택",
-        "Bento, Sake Nigiri, legacy 사이를 전환합니다. 개인 파일이 보존되며 전체 백업이 저장됩니다. 새 버전의 기능은 이전 버전에서 사용할 수 없을 수 있습니다.",
+        "Futomaki, Tamago, Bento, Sake Nigiri, legacy 사이를 전환합니다. 개인 파일이 보존되며 전체 백업이 저장됩니다. 새 버전의 기능은 이전 버전에서 사용할 수 없을 수 있습니다.",
         "자동 업데이트", "Anki의 Onigiri 자동 업데이트 알림을 허용합니다. 수동 업데이트는 계속 가능합니다. 버전을 전환하면 이 옵션이 꺼지며 여기에서 다시 켤 수 있습니다.",
         "버전 전환…", "닫기", "{version}(으)로 전환할까요?", "Onigiri가 선택한 버전을 다운로드하고 Anki를 종료할 때 설치합니다. 자동 업데이트가 꺼집니다. 선택한 버전을 사용하려면 Anki를 다시 시작하세요.",
         "버전을 다운로드하고 확인하는 중…", "{version} 준비가 완료되었습니다. 적용하려면 Anki를 다시 시작하세요. 자동 업데이트가 꺼져 있습니다.",
         "적용하려면 Anki 종료", "버전 전환 취소", "버전을 전환할 수 없습니다. {error}", "버전 전환이 취소되었습니다. 설치된 버전은 변경되지 않았습니다.",
         "이전 버전을 선택하거나 자동 업데이트를 켜고 끕니다.", "버전 관리…"),
+    "he": (
+        "גרסאות ועדכונים", "גרסה מותקנת: {version}", "בחירת גרסה",
+        "החליפו בין Futomaki, Tamago, Bento, Sake Nigiri ו-legacy. הקבצים האישיים שלכם נשמרים וגיבוי מלא נותר שמור. תכונות שהתווספו בגרסאות חדשות עשויות שלא להיות זמינות בגרסאות ישנות יותר.",
+        "עדכונים אוטומטיים", "אפשרו את התראות העדכון האוטומטיות של Anki עבור Onigiri. עדיין ניתן לעדכן ידנית. החלפת גרסה מכבה אפשרות זו; תוכלו להפעיל אותה שוב כאן.",
+        "החלפת גרסה…", "סגירה", "להחליף ל-{version}?", "Onigiri יוריד את הגרסה שנבחרה ויתקין אותה כשתסגרו את Anki. העדכונים האוטומטיים יכובו. הפעילו מחדש את Anki כדי להשתמש בגרסה שנבחרה.",
+        "מוריד ומאמת את הגרסה…", "{version} מוכנה. הפעילו מחדש את Anki כדי להחיל אותה. העדכונים האוטומטיים כבויים.",
+        "סגירת Anki להחלה", "ביטול החלפת גרסה", "לא ניתן היה להחליף גרסה. {error}", "החלפת הגרסה בוטלה. הגרסה המותקנת לא השתנתה.",
+        "בחרו גרסה ישנה יותר או הפעילו וכבו עדכונים אוטומטיים.", "ניהול גרסאות…"),
+    "ar": (
+        "الإصدارات والتحديثات", "الإصدار المثبّت: {version}", "اختيار إصدار",
+        "بدّل بين Futomaki وTamago وBento وSake Nigiri وlegacy. يتم الاحتفاظ بملفاتك الشخصية وبنسخة احتياطية كاملة. قد لا تتوفر الميزات المضافة في الإصدارات الأحدث ضمن الإصدارات الأقدم.",
+        "التحديثات التلقائية", "السماح بتنبيهات التحديث التلقائي من Anki لإضافة Onigiri. لا يزال بإمكانك التحديث يدويًا. يؤدي تبديل الإصدار إلى إيقاف هذا الخيار؛ ويمكنك إعادة تفعيله هنا.",
+        "تبديل الإصدار…", "إغلاق", "هل تريد التبديل إلى {version}؟", "سيقوم Onigiri بتنزيل الإصدار المحدد وتثبيته عند إغلاق Anki. سيتم إيقاف التحديثات التلقائية. أعد تشغيل Anki لاستخدام الإصدار المحدد.",
+        "جارٍ تنزيل الإصدار والتحقق منه…", "{version} جاهز. أعد تشغيل Anki لتطبيقه. التحديثات التلقائية متوقفة.",
+        "إغلاق Anki للتطبيق", "إلغاء تبديل الإصدار", "تعذّر تبديل الإصدار. {error}", "تم إلغاء تبديل الإصدار. لم يتغيّر الإصدار المثبّت.",
+        "اختر إصدارًا أقدم أو فعّل التحديثات التلقائية وأوقفها.", "إدارة الإصدارات…"),
 }
-LANGUAGES = {"English (Default)": "en", "Português (Brasil)": "pt-BR", "Español (España)": "es-ES", "Français": "fr-FR", "Deutsch": "de-DE", "简体中文": "zh-CN", "日本語": "ja-JP", "한국어": "ko-KR"}
+LANGUAGES = {"English (Default)": "en", "Português (Brasil)": "pt-BR", "Español (España)": "es-ES", "Français": "fr-FR", "Deutsch": "de-DE", "简体中文": "zh-CN", "日本語": "ja-JP", "한국어": "ko-KR", "עברית": "he", "العربية": "ar"}
 MENU_LABELS = {
     "en": "Select version", "pt-BR": "Selecionar versão",
     "es-ES": "Seleccionar versión", "fr-FR": "Choisir une version",
     "de-DE": "Version auswählen", "zh-CN": "选择版本",
     "ja-JP": "バージョンを選択", "ko-KR": "버전 선택",
+    "he": "בחירת גרסה", "ar": "اختيار إصدار",
 }
 LATEST_LABELS = {
     "en": "latest", "pt-BR": "mais recente", "es-ES": "más reciente",
     "fr-FR": "dernière", "de-DE": "aktuellste", "zh-CN": "最新",
     "ja-JP": "最新", "ko-KR": "최신",
+    "he": "האחרונה", "ar": "الأحدث",
 }
 UPDATE_KEYS = ("updates_on", "updates_on_detail", "updates_off", "updates_off_detail",
                "updates_unknown", "updates_unknown_detail", "updates_failed")
@@ -148,6 +166,22 @@ UPDATE_MESSAGES = {
         "업데이트 설정을 확인할 수 없습니다",
         "이 화면을 다시 열어 저장된 업데이트 설정을 확인하세요.",
         "업데이트 설정을 저장할 수 없습니다. {error}"),
+    "he": (
+        "עדכונים אוטומטיים מופעלים",
+        "תקבלו התראות עדכון אוטומטיות כאשר גרסה חדשה של Onigiri תהיה זמינה. החלפת גרסה מכבה אפשרות זו. ניתן גם לעדכן ידנית.",
+        "עדכונים אוטומטיים כבויים",
+        "לא תקבלו התראות עדכון אוטומטיות עבור Onigiri. הגרסה שלכם תישאר מותקנת עד שתעדכנו או תחליפו גרסה ידנית.",
+        "לא ניתן היה לאשר את העדפת העדכון",
+        "פתחו מחדש חלונית זו כדי לבדוק את העדפת העדכון השמורה שלכם.",
+        "לא ניתן היה לשמור את העדפת העדכון. {error}"),
+    "ar": (
+        "التحديثات التلقائية مفعّلة",
+        "ستتلقى تنبيهات تحديث تلقائية عند توفر إصدار جديد من Onigiri. يؤدي تبديل الإصدار إلى إيقاف هذا الخيار. يمكنك أيضًا التحديث يدويًا.",
+        "التحديثات التلقائية متوقفة",
+        "لن تتلقى تنبيهات تحديث تلقائية لإضافة Onigiri. سيبقى إصدارك مثبّتًا حتى تحدّثه أو تبدّله يدويًا.",
+        "تعذّر تأكيد تفضيل التحديث",
+        "أعد فتح هذه اللوحة للتحقق من تفضيل التحديث المحفوظ لديك.",
+        "تعذّر حفظ تفضيل التحديث. {error}"),
 }
 
 

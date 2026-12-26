@@ -1,7 +1,7 @@
 /* Onigimon Reviewer HUD — minimal, battle, and war modes with free positioning and quick items */
 
 :host {
-  --oh-font: 'Poppins', ui-sans-serif, -apple-system, "SF Pro Text", system-ui, sans-serif;
+  --oh-font: 'Allo Variable', ui-sans-serif, -apple-system, "SF Pro Text", system-ui, sans-serif;
   --oh-surface: rgba(255, 255, 255, 0.88);
   --oh-surface-solid: #ffffff;
   --oh-surface-hover: rgba(255, 255, 255, 0.96);
@@ -773,7 +773,7 @@
 .oh-tools {
   position: absolute;
   top: -11px;
-  right: 10px;
+  inset-inline-end: 10px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -927,7 +927,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .oh-currency-pill {
@@ -979,7 +979,7 @@
   gap: 6px;
   max-height: 204px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-inline-end: 2px;
 }
 
 .oh-bag-item {
@@ -995,7 +995,7 @@
   background: var(--oh-surface-subtle);
   color: var(--oh-ink);
   font-family: var(--oh-font);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: border-color 130ms ease, background-color 130ms ease;
 }

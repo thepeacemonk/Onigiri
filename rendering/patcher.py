@@ -346,7 +346,7 @@ def apply_menu_styling():
         border-radius: 12px;
         padding: 5px;
         color: {text_color};
-        font-family: 'Poppins', -apple-system, sans-serif;
+        font-family: 'Allo Variable', -apple-system, sans-serif;
     }}
     QMenu::item {{
         background-color: transparent;
@@ -457,7 +457,12 @@ _SYNAPSEPRO_OVERVIEW_WIDGET = {
 }
 
 _synapsepro_split_hook_cache = {}
-_synapsepro_overview_original_bodies = {}
+_synapsepro_render_pass_cache = {}
+_synapsepro_overview_original_bodies = __import__("weakref").WeakKeyDictionary()
+
+
+def reset_synapsepro_render_cache():
+    _synapsepro_render_pass_cache.clear()
 _synapsepro_overview_hooks = []
 _synapsepro_theme_hook_wrappers = {}
 _synapsepro_overview_bridge_installed = False
@@ -747,18 +752,24 @@ def is_synapsepro_identified() -> bool:
 
 
 def _make_synapsepro_split_hook(original_hook, spec):
-    def split_hook(deck_browser, content):
-        class TempContent:
-            stats = ""
-            tree = ""
-            body = ""
+    original_id = _get_hook_name(original_hook)
 
-        temp_content = TempContent()
-        original_hook(deck_browser, temp_content)
-        combined_html = "".join(
-            str(getattr(temp_content, attr, "") or "")
-            for attr in ("stats", "tree", "body")
-        )
+    def split_hook(deck_browser, content):
+        cache_key = (id(deck_browser), original_id)
+        combined_html = _synapsepro_render_pass_cache.get(cache_key)
+        if combined_html is None:
+            class TempContent:
+                stats = ""
+                tree = ""
+                body = ""
+
+            temp_content = TempContent()
+            original_hook(deck_browser, temp_content)
+            combined_html = "".join(
+                str(getattr(temp_content, attr, "") or "")
+                for attr in ("stats", "tree", "body")
+            )
+            _synapsepro_render_pass_cache[cache_key] = combined_html
         content.stats = _extract_html_by_classes(combined_html, spec["classes"])
 
     split_hook.__name__ = f"onigiri_synapsepro_{spec['suffix']}"
@@ -982,7 +993,7 @@ def inject_synapsepro_overview_widget(web_content, context):
     # same hook while Qt is dispatching it can leave duplicate callbacks behind
     # and eventually terminate Anki after repeated deck transitions.
     if not _synapsepro_overview_hooks:
-        _synapsepro_overview_original_bodies.pop(id(context), None)
+        _synapsepro_overview_original_bodies.pop(context, None)
         return
 
     addon_path = os.path.dirname(os.path.dirname(__file__))
@@ -1007,7 +1018,7 @@ def inject_synapsepro_overview_widget(web_content, context):
     """
     )
     _strip_synapsepro_overview_assets(web_content)
-    body = _synapsepro_overview_original_bodies.pop(id(context), None)
+    body = _synapsepro_overview_original_bodies.pop(context, None)
     if not body:
         body = getattr(web_content, "body", "") or ""
         if "custom-dashboard" in body or "SynapsePro" in body:
@@ -1019,7 +1030,7 @@ def capture_onigiri_overview_body(web_content, context):
     if not synapsepro_addon_installed():
         return
     if isinstance(context, Overview):
-        _synapsepro_overview_original_bodies[id(context)] = getattr(web_content, "body", "") or ""
+        _synapsepro_overview_original_bodies[context] = getattr(web_content, "body", "") or ""
 
 
 _synapsepro_installed_cache = None
@@ -1087,6 +1098,8 @@ def apply_synapsepro_sidebar_visibility(conf=None):
     conf = conf or config.get_config_readonly()
     if not conf.get("hideSynapseProSidebar", False):
         return
+    if not synapsepro_addon_installed():
+        return
     try:
         dock = mw.findChild(QDockWidget, "MobesaLauncherSidebarDock_v2")
         if dock:
@@ -1096,35 +1109,43 @@ def apply_synapsepro_sidebar_visibility(conf=None):
         print(f"Onigiri: failed to hide SynapsePro sidebar: {exc}")
 
 
+_sync_status_cache_key = None
+_sync_status_cache_value = "none"
+
+
+def invalidate_sync_status_cache():
+    global _sync_status_cache_key
+    _sync_status_cache_key = None
+
+
 def get_sync_status():
     """
     Determines the current sync status of the collection.
     Returns 'sync' if any sync is needed, 'none' if no sync needed.
     """
+    global _sync_status_cache_key, _sync_status_cache_value
     try:
-        # Check if collection is available
-        if not mw.col:
+        col = mw.col
+        if not col:
             return 'none'
-        
-        # Get last sync timestamp and modification time from database
+
+        mod = col.mod if hasattr(col, 'mod') else 0
+        cache_key = (id(col), mod)
+        if cache_key == _sync_status_cache_key:
+            return _sync_status_cache_value
+
+        result = 'none'
         try:
-            # Get last sync timestamp from database
-            ls = mw.col.db.scalar("select ls from col")
-            mod = mw.col.mod if hasattr(mw.col, 'mod') else 0
-            
-            # If ls is None or 0, we've never synced - no indicator needed yet
-            if ls is None or ls == 0:
-                return 'none'
-            
-            # Show sync needed if mod > ls (changes since last sync)
-            if mod > ls:
-                return 'sync'
-        except:
+            ls = col.db.scalar("select ls from col")
+            if ls is not None and ls != 0 and mod > ls:
+                result = 'sync'
+        except Exception:
             pass
-        
-        # No sync needed
-        return 'none'
-    except:
+
+        _sync_status_cache_key = cache_key
+        _sync_status_cache_value = result
+        return result
+    except Exception:
         return 'none'
 
 
@@ -1193,7 +1214,7 @@ def _get_profile_pic_html(user_name: str, addon_package: str, css_class: str = "
     if profile_pic_filename and os.path.exists(os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile", profile_pic_filename)):
         pic_url = _addon_media_url(addon_package, "profile", profile_pic_filename)
     else:
-        default_pic = "onigiri-san.png"
+        default_pic = "onigiri-san.webp"
         pic_url = f"/_addons/{addon_package}/system_files/profile_default/{default_pic}"
 
     return f'<img src="{pic_url}" class="{css_class}">'
@@ -1534,7 +1555,9 @@ def _render_body_slideshow_background_css(style_id, image_urls, interval_seconds
             if (images.length > 1) {{
                 const key = '__onigiriSlideshow_' + {json.dumps(after_id)};
                 if (window[key]) window[key]();
-                const timer = setInterval(updateBackground, interval);
+                const timer = setInterval(() => {{
+                    if (!document.hidden) updateBackground();
+                }}, interval);
                 const stop = () => {{
                     clearInterval(timer);
                     clearTimeout(fadeTimer);
@@ -2021,7 +2044,7 @@ def _profile_background_render_parts(addon_package, include_default_image=True):
             bg_url = _addon_media_url(addon_package, "profile_bg", bg_image_file)
         elif include_default_image:
             # Use default background image when none is selected or file doesn't exist
-            bg_url = f"/_addons/{addon_package}/system_files/profile_default/onigiri-bg.png"
+            bg_url = f"/_addons/{addon_package}/system_files/profile_default/onigiri-bg.webp"
         else:
             bg_url = ""
         container_style = f"background-color: {bg_color} !important; --profile-image-overlay-bg: transparent;"
@@ -2167,6 +2190,14 @@ def _dispatch_webview_js_message(handled, message, context):
 
             settings_web.open_settings("onigimon")
             return (True, None)
+        if cmd.startswith("bento_global:"):
+            from ..bento_widgets import global_weather
+
+            return (True, global_weather.handle_js_command(cmd))
+        if cmd.startswith("bento_sticky:"):
+            from ..bento_widgets import sticky as _sticky_widget
+
+            return (True, _sticky_widget.handle_js_command(cmd))
         if cmd == "shared":
             QDesktopServices.openUrl(QUrl("https://ankiweb.net/shared/decks"))
             return (True, None)
@@ -2362,8 +2393,10 @@ def patch_overview():
 			version = 0
 		return f'<script src="/_addons/{addon_package}/web/{filename}?v={version}"></script>'
 
+	from ..core.translations import web_direction_script
 	overview_component_css = (
-		overview_asset_link("overview.css")
+		web_direction_script()
+		+ overview_asset_link("overview.css")
 		+ overview_asset_link("overview_actions.css")
 		+ overview_asset_link("overview_micro.css")
 		+ overview_asset_link("overview_stats.css")
@@ -2933,7 +2966,9 @@ def patch_congrats_page():
         """
         
         # 5. Generate Head Content (CSS)
-        head_html = generate_dynamic_css(conf)
+        from ..core.translations import web_direction_script
+        head_html = web_direction_script()
+        head_html += generate_dynamic_css(conf)
         head_html += generate_box_effect_button_vars_css(conf)
         head_html += generate_overview_background_css(addon_path)
         head_html += dock_css
@@ -3224,6 +3259,12 @@ def generate_deck_browser_backgrounds(addon_path):
         if side_mode == "color" or side_mode == "accent":
             alpha = side_opacity_alpha
             backdrop_blur_px = side_blur * 0.2
+            backdrop_css = (
+                f"backdrop-filter: blur({backdrop_blur_px}px);"
+                f" -webkit-backdrop-filter: blur({backdrop_blur_px}px);"
+                if backdrop_blur_px > 0
+                else ""
+            )
             
             if side_mode == "accent":
                  sidebar_css = f"""<style id='modern-menu-sidebar-background-style'>
@@ -3231,8 +3272,7 @@ def generate_deck_browser_backgrounds(addon_path):
                         position: relative;
                         background: transparent !important;
                         isolation: isolate;
-                        backdrop-filter: blur({backdrop_blur_px}px);
-                        -webkit-backdrop-filter: blur({backdrop_blur_px}px);
+                        {backdrop_css}
                     }}
                     .sidebar-left::before {{
                         content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
@@ -3251,8 +3291,7 @@ def generate_deck_browser_backgrounds(addon_path):
                 sidebar_css = f"""<style id='modern-menu-sidebar-background-style'>
                     .sidebar-left {{
                         background-color: {light_rgba} !important;
-                        backdrop-filter: blur({backdrop_blur_px}px);
-                        -webkit-backdrop-filter: blur({backdrop_blur_px}px);
+                        {backdrop_css}
                     }}
                     .night-mode .sidebar-left {{ background-color: {dark_rgba} !important; }}
                 </style>"""
@@ -3276,12 +3315,13 @@ def generate_deck_browser_backgrounds(addon_path):
                 side_light_img, side_dark_img, side_blur, addon_path,
                 "modern-menu-sidebar-background-style", side_opacity_percent
             )
-            sidebar_css += f"""<style>
-                .sidebar-left {{
-                    backdrop-filter: blur({side_blur * 0.2}px);
-                    -webkit-backdrop-filter: blur({side_blur * 0.2}px);
-                }}
-            </style>"""
+            if side_blur > 0:
+                sidebar_css += f"""<style>
+                    .sidebar-left {{
+                        backdrop-filter: blur({side_blur * 0.2}px);
+                        -webkit-backdrop-filter: blur({side_blur * 0.2}px);
+                    }}
+                </style>"""
 
         elif side_mode == "slideshow":
             slideshow_images = mw.col.conf.get("modern_menu_sidebar_slideshow_images", [])
@@ -3290,6 +3330,17 @@ def generate_deck_browser_backgrounds(addon_path):
                 image_urls = [_addon_media_url(addon_name, "sidebar_bg", img) for img in slideshow_images]
                 blur_px = side_blur * 0.2
                 scale = 1.0 + (blur_px / 50.0) if blur_px > 0 else 1.0
+                backdrop_css = (
+                    f"backdrop-filter: blur({blur_px}px); -webkit-backdrop-filter: blur({blur_px}px);"
+                    if blur_px > 0
+                    else ""
+                )
+                layer_filter_css = f"filter: blur({blur_px}px);" if blur_px > 0 else ""
+                layer_transform_css = (
+                    f"transform: translate(-50%, -50%) scale({scale});"
+                    if blur_px > 0
+                    else "transform: translate(-50%, -50%);"
+                )
                 opacity_float = side_opacity_alpha
                 first_image_url = image_urls[0]
                 sidebar_css = f"""
@@ -3299,8 +3350,7 @@ def generate_deck_browser_backgrounds(addon_path):
                         z-index: 1;
                         overflow: hidden;
                         background-color: {_hex_to_rgba(side_light_color, side_opacity_alpha)} !important;
-                        backdrop-filter: blur({blur_px}px);
-                        -webkit-backdrop-filter: blur({blur_px}px);
+                        {backdrop_css}
                     }}
                     .night-mode .sidebar-left {{
                         background-color: {_hex_to_rgba(side_dark_color, side_opacity_alpha)} !important;
@@ -3312,12 +3362,12 @@ def generate_deck_browser_backgrounds(addon_path):
                         left: 50%;
                         width: 100%;
                         height: 100%;
-                        transform: translate(-50%, -50%) scale({scale});
+                        {layer_transform_css}
                         background-image: url('{first_image_url}');
                         background-size: cover;
                         background-position: center;
                         background-repeat: no-repeat;
-                        filter: blur({blur_px}px);
+                        {layer_filter_css}
                         opacity: {opacity_float};
                         z-index: 0;
                     }}
@@ -3328,11 +3378,11 @@ def generate_deck_browser_backgrounds(addon_path):
                         left: 50%;
                         width: 100%;
                         height: 100%;
-                        transform: translate(-50%, -50%) scale({scale});
+                        {layer_transform_css}
                         background-size: cover;
                         background-position: center;
                         background-repeat: no-repeat;
-                        filter: blur({blur_px}px);
+                        {layer_filter_css}
                         opacity: 0;
                         z-index: 1;
                         transition: opacity 1.2s cubic-bezier(0.4, 0, 0.2, 1);
@@ -3415,12 +3465,16 @@ def generate_deck_browser_backgrounds(addon_path):
             alpha = (intensity / 100.0) * 0.3
             main_tint = ("#FFFFFF", "#000000", alpha)
 
+            backdrop_css = (
+                f"backdrop-filter: blur({blur_px}px); -webkit-backdrop-filter: blur({blur_px}px);"
+                if blur_px > 0
+                else ""
+            )
             sidebar_css = f"""
             <style id='modern-menu-sidebar-background-style'>
                 .sidebar-left {{
                     background-color: rgba(255, 255, 255, {alpha}) !important;
-                    backdrop-filter: blur({blur_px}px);
-                    -webkit-backdrop-filter: blur({blur_px}px);
+                    {backdrop_css}
                 }}
                 .night-mode .sidebar-left {{
                     background-color: rgba(0, 0, 0, {alpha}) !important;
@@ -3555,8 +3609,10 @@ def generate_deck_browser_backgrounds(addon_path):
             border: {sidebar_stroke}px solid var(--border) !important;
             margin: {sidebar_margin}px !important;
         }}
-        .container.modern-main-menu.onigiri-cycle-stacked .sidebar-left,
-        .container.modern-main-menu.onigiri-sidebar-center .sidebar-left {{
+        .container.modern-main-menu.onigiri-cycle-stacked .sidebar-left:not(.sidebar-collapsed),
+        .container.modern-main-menu.onigiri-sidebar-center .sidebar-left:not(.sidebar-collapsed) {{
+            border-radius: {sidebar_radius}px !important;
+            border: {sidebar_stroke}px solid var(--border) !important;
             margin: {sidebar_margin}px auto !important;
         }}
         .sidebar-left::before,
@@ -5019,7 +5075,7 @@ def generate_reviewer_top_bar_html_and_css(include_overview_class=True, css_only
             show_restaurant_chip = bool(restaurant_chip_html.strip())
 
             # Register the hook if not already registered
-            if show_restaurant_chip and not hasattr(mw, '_onigiri_restaurant_hook_registered'):
+            if show_restaurant_chip and not getattr(mw, '_onigiri_restaurant_hook_registered', False):
                 from aqt import gui_hooks
                 gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
                 mw._onigiri_restaurant_hook_registered = True
@@ -5407,40 +5463,105 @@ def _stop_bottom_web_height_animation(bottom_web):
             pass  # Qt may already have deleted a finished animation.
 
 
+def _should_hide_native_bars_for_state(state: str, conf=None) -> bool:
+    """True when Onigiri owns and hides native top/bottom bars on this state."""
+    if (
+        state == "deckBrowser"
+        and getattr(getattr(mw, "deckBrowser", None), "_onigiri_native_fallback", False)
+    ):
+        return False
+    if conf is None:
+        conf = config.get_config_readonly()
+    return bool(
+        conf.get("hideNativeHeaderAndBottomBar", False)
+        or (
+            conf.get("onigiri_ui_theme", "classic") == "shima"
+            and state == "deckBrowser"
+        )
+    )
+
+
 def install_reviewer_bottom_bar_height_guard():
-    """Keep native hide/reflow callbacks from collapsing Onigiri's controls."""
+    """Keep native hide/reflow callbacks from collapsing or resurfacing bottomWeb."""
     try:
         from aqt.toolbar import BottomWebView
     except ImportError:
         return
 
     original = getattr(BottomWebView, "animate_height", None)
-    if not callable(original):
-        return  # Alternate webview hosts do not implement Qt height animation.
-    if getattr(original, "_onigiri_height_guard", False):
-        return
-
-    def animate_height(web, height):
-        try:
-            conf = config.get_config_readonly()
-        except Exception:
+    if callable(original) and not getattr(original, "_onigiri_height_guard", False):
+        def animate_height(web, height):
+            try:
+                conf = config.get_config_readonly()
+            except Exception:
+                return original(web, height)
+            state = getattr(web.mw, "state", None)
+            if state == "review" and conf.get("hideNativeHeaderAndBottomBar", False):
+                # BottomWebView.hide_if_allowed() calls animate_height(1), while
+                # show() schedules another measured height after 50 ms. Both can
+                # arrive after state_did_change has applied our desired height.
+                target = 0 if conf.get("maxHide", False) else _reviewer_bottom_bar_height_px(conf)
+                _stop_bottom_web_height_animation(web)
+                web.web_height = target
+                web.hidden = bool(conf.get("maxHide", False))
+                web.setFixedHeight(target)
+                web.updateGeometry()
+                return
+            if state in ("deckBrowser", "overview") and _should_hide_native_bars_for_state(state, conf):
+                _stop_bottom_web_height_animation(web)
+                web.hidden = True
+                _set_web_visible(web, False)
+                return
             return original(web, height)
-        if (getattr(web.mw, "state", None) == "review"
-                and conf.get("hideNativeHeaderAndBottomBar", False)):
-            # BottomWebView.hide_if_allowed() calls animate_height(1), while
-            # show() schedules another measured height after 50 ms. Both can
-            # arrive after state_did_change has applied our desired height.
-            target = 0 if conf.get("maxHide", False) else _reviewer_bottom_bar_height_px(conf)
-            _stop_bottom_web_height_animation(web)
-            web.web_height = target
-            web.hidden = bool(conf.get("maxHide", False))
-            web.setFixedHeight(target)
-            web.updateGeometry()
-            return
-        return original(web, height)
 
-    animate_height._onigiri_height_guard = True
-    BottomWebView.animate_height = animate_height
+        animate_height._onigiri_height_guard = True
+        BottomWebView.animate_height = animate_height
+
+    original_show = getattr(BottomWebView, "show", None)
+    if callable(original_show) and not getattr(original_show, "_onigiri_show_guard", False):
+        def guarded_show(web):
+            try:
+                state = getattr(web.mw, "state", None)
+                if state in ("deckBrowser", "overview") and _should_hide_native_bars_for_state(state):
+                    _stop_bottom_web_height_animation(web)
+                    web.hidden = True
+                    _set_web_visible(web, False)
+                    return
+            except Exception:
+                pass
+            return original_show(web)
+
+        guarded_show._onigiri_show_guard = True
+        BottomWebView.show = guarded_show
+
+    original_set_visible = getattr(BottomWebView, "setVisible", None)
+    if callable(original_set_visible) and not getattr(original_set_visible, "_onigiri_set_visible_guard", False):
+        def guarded_set_visible(web, visible):
+            try:
+                if visible:
+                    state = getattr(getattr(web, "mw", None), "state", None)
+                    if state in ("deckBrowser", "overview") and _should_hide_native_bars_for_state(state):
+                        _stop_bottom_web_height_animation(web)
+                        web.hidden = True
+                        return original_set_visible(web, False)
+            except Exception:
+                pass
+            return original_set_visible(web, visible)
+
+        guarded_set_visible._onigiri_set_visible_guard = True
+        BottomWebView.setVisible = guarded_set_visible
+
+
+def install_main_webview_event_filter_guard():
+    """Stop Anki's native Leave/Enter hover logic from resurfacing hidden bars."""
+    global _original_MainWebView_eventFilter
+    current = getattr(MainWebView, "eventFilter", None)
+    if not callable(current) or getattr(current, "_onigiri_event_filter_guard", False):
+        return
+    if _original_MainWebView_eventFilter is None:
+        _original_MainWebView_eventFilter = current
+    _new_MainWebView_eventFilter._onigiri_event_filter_guard = True
+    MainWebView.eventFilter = _new_MainWebView_eventFilter
 
 
 def apply_reviewer_bottom_bar_height(conf=None):
@@ -6409,7 +6530,7 @@ def generate_icon_css(addon_package, conf):
     
     .deck-table a.deck {{
         padding: 0 !important;
-        margin-left: 0 !important;
+        margin-inline-start: 0 !important;
         display: flex !important;
         align-items: center !important;
         gap: 6px !important;
@@ -6782,13 +6903,23 @@ def generate_font_css(addon_package):
         all_fonts = FONTS
     else:
         all_fonts = get_all_fonts(os.path.dirname(os.path.dirname(__file__)))
-    main_font_info = all_fonts.get(main_font_key)
-    subtle_font_info = all_fonts.get(subtle_font_key)
-    small_title_font_info = all_fonts.get(small_title_font_key)
+    main_font_info = all_fonts.get(main_font_key) or FONTS["system"]
+    subtle_font_info = all_fonts.get(subtle_font_key) or FONTS["system"]
+    small_title_font_info = all_fonts.get(small_title_font_key) or FONTS["system"]
+    if main_font_key not in all_fonts:
+        main_font_key = "system"
+    if subtle_font_key not in all_fonts:
+        subtle_font_key = "system"
+    if small_title_font_key not in all_fonts:
+        small_title_font_key = "system"
     # <<< END MODIFIED >>>
 
-    if not main_font_info or not subtle_font_info or not small_title_font_info:
-        return ""
+    def _css_font_var_value(font_key, font_info):
+        family = (font_info or {}).get("family") or FONTS["system"]["family"]
+        if font_key == "system":
+            return family
+        escaped = str(family).replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
 
     simple_font_roles = {
         "main": (main_font_key, main_font_info, main_font_size),
@@ -6909,25 +7040,28 @@ def generate_font_css(addon_package):
         f" font-size: {menu_title_size}px !important; }}"
     )
 
-    # Poppins is the add-on default (the "system" key resolves to it), so its
+    # Allo Variable is the add-on default (the "system" key resolves to it), so its
     # @font-face must always be present regardless of which keys are selected.
     font_faces = poppins_font_face_css(addon_package)
     # Use a set to avoid generating duplicate @font-face rules
     fonts_to_load = {main_font_key, subtle_font_key, small_title_font_key} | extra_font_keys
     
     # <<< MODIFIED: Loop through all fonts to generate @font-face rules >>>
+    from urllib.parse import quote as _quote_url
+
     for font_key in fonts_to_load:
         font_info = all_fonts.get(font_key)
         if font_info and font_info.get("file"):
+            encoded_file = _quote_url(str(font_info["file"]), safe="")
             # Handle different paths for user vs system fonts
             if font_info.get("user"):
-                font_url = f"/_addons/{addon_package}/user_files/fonts/{font_info['file']}"
+                font_url = f"/_addons/{addon_package}/user_files/fonts/{encoded_file}"
             else:
-                font_url = f"/_addons/{addon_package}/system_files/fonts/system_fonts/{font_info['file']}"
-            
+                font_url = f"/_addons/{addon_package}/system_files/fonts/system_fonts/{encoded_file}"
+            escaped_family = str(font_info["family"]).replace("\\", "\\\\").replace("'", "\\'")
             font_faces += f"""
                 @font-face {{
-                    font-family: '{font_info['family']}';
+                    font-family: '{escaped_family}';
                     src: url('{font_url}');
                 }}
             """
@@ -7119,9 +7253,9 @@ def generate_font_css(addon_package):
     <style id="onigiri-font-styles">
         {font_faces}
         :root {{
-            --font-main: {main_font_info['family']};
-            --font-subtle: {subtle_font_info['family']};
-            --font-small-title: {small_title_font_info['family']};
+            --font-main: {_css_font_var_value(main_font_key, main_font_info)};
+            --font-subtle: {_css_font_var_value(subtle_font_key, subtle_font_info)};
+            --font-small-title: {_css_font_var_value(small_title_font_key, small_title_font_info)};
             --font-size-main: {main_font_size}px;
             --font-size-subtle: {subtle_font_size}px;
             --font-size-small-title: {small_title_font_size}px;
@@ -7309,34 +7443,41 @@ def generate_box_effect_button_vars_css(conf=None, selector=":root", night_selec
 def generate_scoped_main_font_css(addon_package, selector):
 	main_font_key = config.get_collection_config("onigiri_font_main", "system")
 	main_font_size = config.get_collection_config("onigiri_font_size_main", 14)
-	from ..ui_kit.fonts import FONTS, get_all_fonts
+	from urllib.parse import quote as _quote_url
+	from ..ui_kit.fonts import FONTS, get_all_fonts, poppins_font_face_css
 
 	all_fonts = FONTS if main_font_key in FONTS else get_all_fonts(os.path.dirname(os.path.dirname(__file__)))
-	main_font_info = all_fonts.get(main_font_key)
-	if not main_font_info:
-		return ""
+	main_font_info = all_fonts.get(main_font_key) or FONTS["system"]
+	if main_font_key not in all_fonts:
+		main_font_key = "system"
 
-	from ..ui_kit.fonts import poppins_font_face_css
-	# Poppins backs the default ("system") font stack, so its faces must be
+	# Allo Variable backs the default ("system") font stack, so its faces must be
 	# available in this scoped webview even when no dedicated file is selected.
 	font_face = poppins_font_face_css(addon_package)
 	if main_font_info.get("file"):
+		encoded_file = _quote_url(str(main_font_info["file"]), safe="")
 		if main_font_info.get("user"):
-			font_url = f"/_addons/{addon_package}/user_files/fonts/{main_font_info['file']}"
+			font_url = f"/_addons/{addon_package}/user_files/fonts/{encoded_file}"
 		else:
-			font_url = f"/_addons/{addon_package}/system_files/fonts/system_fonts/{main_font_info['file']}"
+			font_url = f"/_addons/{addon_package}/system_files/fonts/system_fonts/{encoded_file}"
+		escaped_family = str(main_font_info["family"]).replace("\\", "\\\\").replace("'", "\\'")
 		font_face += f"""
         @font-face {{
-            font-family: '{main_font_info['family']}';
+            font-family: '{escaped_family}';
             src: url('{font_url}');
         }}
         """
 
+	family_val = (
+		main_font_info["family"]
+		if main_font_key == "system"
+		else "'" + str(main_font_info["family"]).replace("\\", "\\\\").replace("'", "\\'") + "'"
+	)
 	return f"""
     <style id="onigiri-scoped-main-font">
         {font_face}
         {selector} {{
-            --font-main: {main_font_info['family']};
+            --font-main: {family_val};
             --font-size-main: {int(main_font_size)}px;
         }}
     </style>
@@ -8090,8 +8231,13 @@ def generate_dynamic_css(conf, include_font_css=True):
 	glass_style_block = ""
 	if box_effect_blur > 0:
 		blur_px = (box_effect_blur / 100.0) * 20
-		# --- FIX: Added heatmap container IDs to the selectors ---
-		glass_selectors = ".stat-card, #onigiri-heatmap-container, #onigiri-profile-heatmap-container, .onigiri-ready-widget"
+		# Include Nook Level (.onigiri-restaurant-level-widget) and Favorites so
+		# their blur and opacity match the heatmap and stat cards.
+		glass_selectors = (
+			".stat-card, #onigiri-heatmap-container, #onigiri-profile-heatmap-container, "
+			".onigiri-favorites-widget, .onigiri-ready-widget, "
+			".onigiri-restaurant-level-widget:not(.expanded-view)"
+		)
 		glass_style_block = f"""
         <style id="onigiri-glass-effect">
         {glass_selectors} {{
@@ -8101,12 +8247,50 @@ def generate_dynamic_css(conf, include_font_css=True):
         </style>
         """
 
-	box_selectors = ".stat-card, #onigiri-heatmap-container, #onigiri-profile-heatmap-container, .onigiri-favorites-widget, .onigiri-ready-widget"
+	box_selectors = (
+		".stat-card, #onigiri-heatmap-container, #onigiri-profile-heatmap-container, "
+		".onigiri-favorites-widget, .onigiri-ready-widget, "
+		".onigiri-restaurant-level-widget:not(.expanded-view)"
+	)
 	box_shape_style_block = f"""
         <style id="onigiri-box-shape-effect">
         {box_selectors} {{
             border: {box_effect_stroke}px solid var(--border, rgba(128, 128, 128, 0.24)) !important;
             border-radius: {box_effect_radius}px !important;
+        }}
+        </style>
+        """
+
+	# Explicitly turn off backdrop-filter when a surface's blur is 0 so
+	# Chromium/QtWebEngine skips creating costly backdrop readback layers.
+	no_blur_selectors = []
+	if overview_blur <= 0:
+		no_blur_selectors.extend([
+			".stats-container",
+			".mini-overview .stats-container",
+			".congrats-card",
+			".onigiri-micro-island-group",
+		])
+	if study_btn_blur_px <= 0:
+		no_blur_selectors.extend([
+			"#study.add-button-dashed",
+			".overview-center-container .add-button-dashed",
+		])
+	if deck_stats_blur <= 0:
+		no_blur_selectors.append(".learner-stats-widget")
+	if sw_blur <= 0:
+		no_blur_selectors.append(".stat-card.onigiri-stat-card")
+	if pw_blur <= 0:
+		no_blur_selectors.append(".prep-station-widget")
+	if hw_blur <= 0:
+		no_blur_selectors.append(".hashi-notes-widget")
+	no_blur_style_block = ""
+	if no_blur_selectors:
+		no_blur_style_block = f"""
+        <style id="onigiri-no-blur-effect">
+        {", ".join(no_blur_selectors)} {{
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }}
         </style>
         """
@@ -8155,6 +8339,7 @@ def generate_dynamic_css(conf, include_font_css=True):
     }}
     </style>
     {glass_style_block}
+    {no_blur_style_block}
     {box_shape_style_block}
     """
 
@@ -8188,27 +8373,23 @@ def _new_MainWebView_eventFilter(self: MainWebView, obj: QObject, evt: QEvent) -
 	"""Prevents Anki's default hover-to-show-toolbar behavior."""
 	# Runs for every Qt event on the main webview (including each mouse move),
 	# so it must never rebuild the config.
-	conf = config.get_config_readonly()
-	should_hide_setting = conf.get("hideNativeHeaderAndBottomBar", False) or (
-		conf.get("onigiri_ui_theme", "classic") == "shima"
-		and mw.state == "deckBrowser"
+	should_interfere = (
+		mw.state in ("deckBrowser", "overview", "review")
+		and _should_hide_native_bars_for_state(mw.state)
 	)
 
-	screens_to_interfere = ["deckBrowser", "overview", "review"]
-	
-	should_interfere = should_hide_setting and mw.state in screens_to_interfere
-
 	if should_interfere:
-		# On deck browser/overview, prevent Anki's native hover logic from showing toolbars
+		# On deck browser/overview/review, prevent Anki's native hover logic from showing toolbars
 		if super(MainWebView, self).eventFilter(obj, evt):
 			return True
-		if evt.type() == QEvent.Type.Leave and self.mw.fullscreen:
-			self.mw.show_menubar()
+		if evt is not None and evt.type() == QEvent.Type.Leave and getattr(self.mw, "fullscreen", False):
+			if hasattr(self.mw, "show_menubar"):
+				self.mw.show_menubar()
 			return True
 		# Block other events from reaching the original handler, which would show the toolbars.
 		return False
 	else:
-		# On all other screens (like reviewer), or if the setting is off, use Anki's original logic.
+		# On all other screens, native fallback, or if Focus mode is off, use Anki's original logic.
 		if _original_MainWebView_eventFilter:
 			return _original_MainWebView_eventFilter(self, obj, evt)
 		return super(MainWebView, self).eventFilter(obj, evt)
@@ -8228,6 +8409,52 @@ def _set_web_visible(web, visible: bool) -> None:
     web.setVisible(visible)
 
 
+# Entering review: Anki draws the (fast) bottom bar before the (slower) card
+# page, so the reviewer's Show Answer bar briefly flashes under the still-visible
+# overview. Hold mw.bottomWeb hidden until the first card page finishes drawing.
+_bottom_bar_hold = {"active": False, "token": 0}
+
+
+def _reveal_held_bottom_bar(token: int) -> None:
+    if not _bottom_bar_hold["active"] or _bottom_bar_hold["token"] != token:
+        return
+    _bottom_bar_hold["active"] = False
+    if getattr(mw, "state", None) == "review" and getattr(mw, "bottomWeb", None):
+        _set_web_visible(mw.bottomWeb, True)
+
+
+def _hold_bottom_bar_until_card(new_state: str, old_state: str) -> None:
+    bw = getattr(mw, "bottomWeb", None)
+    if bw is None:
+        return
+    if new_state == "review" and old_state != "review":
+        if not bw.isHidden():
+            _bottom_bar_hold["token"] += 1
+            _bottom_bar_hold["active"] = True
+            _set_web_visible(bw, False)
+            token = _bottom_bar_hold["token"]
+            try:
+                mw.reviewer.web.evalWithCallback(
+                    "1",
+                    lambda _r, t=token: QTimer.singleShot(
+                        30, lambda: _reveal_held_bottom_bar(t)
+                    ),
+                )
+            except Exception:
+                _reveal_held_bottom_bar(token)
+                return
+            # Safety net in case the reviewer page never answers.
+            QTimer.singleShot(600, lambda: _reveal_held_bottom_bar(token))
+    elif new_state != "review":
+        _bottom_bar_hold["active"] = False
+
+
+def _on_overview_did_refresh(_overview=None) -> None:
+    """Reconcile native bar visibility after Overview's async QueryOp refresh."""
+    if getattr(mw, "state", None) == "overview":
+        _update_toolbar_visibility("overview", "overview")
+
+
 def _update_toolbar_visibility(new_state: str, _old_state: str) -> None:
     """This function is called by a hook every time the screen changes."""
     if (new_state == "deckBrowser"
@@ -8241,13 +8468,10 @@ def _update_toolbar_visibility(new_state: str, _old_state: str) -> None:
     # Re-hiding the SynapsePro dock is only needed when that add-on is around to
     # re-show it. Scheduling these unconditionally leaked two lambdas per screen
     # change and ran a full mw.findChild() object-tree walk each time.
-    if conf.get("hideSynapseProSidebar", False):
+    if conf.get("hideSynapseProSidebar", False) and synapsepro_addon_installed():
         QTimer.singleShot(0, lambda: apply_synapsepro_sidebar_visibility(config.get_config_readonly()))
         QTimer.singleShot(250, lambda: apply_synapsepro_sidebar_visibility(config.get_config_readonly()))
-    should_hide_setting = conf.get("hideNativeHeaderAndBottomBar", False) or (
-        conf.get("onigiri_ui_theme", "classic") == "shima"
-        and new_state == "deckBrowser"
-    )
+    should_hide_setting = _should_hide_native_bars_for_state(new_state, conf)
     pro_hide = conf.get("proHide", False)
     max_hide = conf.get("maxHide", False)
 
@@ -8264,18 +8488,11 @@ def _update_toolbar_visibility(new_state: str, _old_state: str) -> None:
 
     # Handle reviewer state first with new priority
     if new_state == "review":
-        # Always show bottom bar in reviewer, regardless of hide mode
-        if max_hide:
-            # Max hide: Hide only top toolbar, keep bottom bar visible
-            _set_web_visible(mw.toolbar.web, False)
-            _set_web_visible(mw.bottomWeb, True)
-        elif pro_hide:
-            # Pro hide: Hide only top toolbar
-            _set_web_visible(mw.toolbar.web, False)
-            _set_web_visible(mw.bottomWeb, True)
-        else:
-            # Base hide mode: Hide top toolbar but keep bottom bar visible
-            _set_web_visible(mw.toolbar.web, False)
+        show_bottom = not _bottom_bar_hold["active"]
+        # Always show bottom bar in reviewer (unless held briefly while the
+        # first card renders), regardless of hide mode.
+        _set_web_visible(mw.toolbar.web, False)
+        if show_bottom:
             _set_web_visible(mw.bottomWeb, True)
         return
 
@@ -8376,7 +8593,6 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
         conf = config.get_config_readonly()
         setattr(ctx, "onigiri_conf", conf)
 
-    # --- ADD THIS BLOCK ---
     # --- Onigiri Favorites ---
     # This runs once per deck row, so both collection reads are cached on the
     # render context alongside onigiri_conf - a tree with 180 decks was paying
@@ -8388,6 +8604,9 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
             favorites = mw.col.get_config("onigiri_favorite_decks") or []
         except Exception:
             favorites = mw.col.conf.get("onigiri_favorite_decks", [])
+        # Row IDs are strings. Build the lookup once, without changing the
+        # collection's ordered list or retaining it across renders.
+        favorites = frozenset(did for did in (favorites or ()) if isinstance(did, str))
         setattr(ctx, "onigiri_favorites", favorites)
     did_str = str(node.deck_id)
     is_favorite = did_str in favorites
@@ -8400,15 +8619,17 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
         except Exception:
             deck_marks = mw.col.conf.get("onigiri_deck_marks", {})
         setattr(ctx, "onigiri_deck_marks", deck_marks)
-    mark_colors = conf.get("markerColors", {}) or {}
-    default_mark_colors = {
-        "red": "#FF4B4B",
-        "blue": "#4488FF",
-        "green": "#44BB66",
-        "yellow": "#FFB800",
-    }
-    default_mark_colors.update({k: v for k, v in mark_colors.items() if isinstance(v, str) and v})
-    mark_colors = default_mark_colors
+    mark_colors = getattr(ctx, "onigiri_mark_colors", None)
+    if mark_colors is None:
+        mark_colors = {
+            "red": "#FF4B4B",
+            "blue": "#4488FF",
+            "green": "#44BB66",
+            "yellow": "#FFB800",
+        }
+        overrides = conf.get("markerColors") or {}
+        mark_colors.update({k: v for k, v in overrides.items() if isinstance(v, str) and v})
+        ctx.onigiri_mark_colors = mark_colors
     mark_key = deck_marks.get(did_str)
     mark_attr = f' data-mark="{mark_key}"' if mark_key in mark_colors else ""
     addon_pkg = getattr(ctx, "onigiri_addon_pkg", None)
@@ -8443,7 +8664,6 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
             mark_dot_html = f'<span class="deck-mark-dot" style="background-color:{bg_color};"></span>'
     
     # --- End Onigiri Favorites ---
-    # --- END OF BLOCK ---
 
     hide_all_deck_counts = conf.get("hideAllDeckCounts", False)
 
@@ -8600,8 +8820,8 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
 
     # Removed class='deck-prefix' as requested by user
     deck_prefix = f"<span>{indent()}{collapse_link}</span>"
-    extraclass = "filtered" if node.filtered else ""
-    display_name = html.escape(node.name.split("::")[-1])
+    extraclass = "filtered" if is_filtered else ""
+    display_name = html.escape(node.name.rsplit("::", 1)[-1])
 
     # --- START MODIFICATION: Update colspan and add counts_html ---
     buf.append(f"""
@@ -8621,7 +8841,10 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
     # The old count tds are removed from here.
     # --- END MODIFICATION ---
 
-    options_name = html.escape(tr_at("options", "Options"), quote=True)
+    options_name = getattr(ctx, "onigiri_options_name", None)
+    if options_name is None:
+        options_name = html.escape(tr_at("options", "Options"), quote=True)
+        ctx.onigiri_options_name = options_name
     options_action = f'pycmd("opts:{node.deck_id}"); return false;'
     if kioku.uses_kioku_webviews():
         options_action = (
@@ -8661,6 +8884,7 @@ def apply_patches():
         return
     mw._onigiri_patches_applied = True
     install_reviewer_bottom_bar_height_guard()
+    install_main_webview_event_filter_guard()
     # ... (existing patches)
     
     # Menu styling disabled per user request
@@ -8692,8 +8916,11 @@ def apply_patches():
     # Keeping this line would cause double registration and duplicate dialogs
     # gui_hooks.webview_did_receive_js_message.append(on_webview_js_message)
     
-    # Add hook for toolbar visibility changes
+    # Add hook for toolbar visibility changes; hold the reviewer bottom bar
+    # before updating visibility so entering review never flashes show -> hide.
+    gui_hooks.state_did_change.append(_hold_bottom_bar_until_card)
     gui_hooks.state_did_change.append(_update_toolbar_visibility)
+    gui_hooks.overview_did_refresh.append(_on_overview_did_refresh)
 
     # Reviewer header progress bar. `did_show_question` is the repaint point:
     # by then the scheduler has re-counted, so the gauge and Anki's bottom bar
@@ -8815,9 +9042,6 @@ def generate_reviewer_buttons_css(conf):
     stattxt_mode = conf.get("onigiri_reviewer_stattxt_mode", "hover")
     if stattxt_mode not in {"hover", "inverted", "fixed", "off"}:
         stattxt_mode = "hover"
-    # Only Fixed mode can hide Show Answer counts while keeping intervals always
-    # visible; hover/inverted rely on the counts panel for their swap state.
-    show_answer_counts = True if stattxt_mode != "fixed" else bool(conf.get("onigiri_reviewer_show_answer_counts", True))
     interval_visible = stattxt_mode != "off"
     interval_color_light = conf.get("onigiri_reviewer_stattxt_color_light", "#666666")
     interval_color_dark = conf.get("onigiri_reviewer_stattxt_color_dark", "#aaaaaa")
@@ -8840,6 +9064,17 @@ def generate_reviewer_buttons_css(conf):
     # On hover only plain "hover" fades the label out.
     show_answer_label_base_opacity = "0" if stattxt_mode == "inverted" else "1"
     show_answer_label_hover_opacity = "0" if stattxt_mode == "hover" else "1"
+    # Optional: keep the Show Answer button plain (no New/Learn/Review pills)
+    # regardless of Stats Numbers mode so "Fixed" can stack intervals on ease
+    # buttons without also pinning counts onto Show Answer.
+    show_answer_counts_on = bool(conf.get("onigiri_reviewer_show_answer_counts", True))
+    if not show_answer_counts_on:
+        pre_answer_counts_base_opacity = "0"
+        pre_answer_counts_base_visibility = "hidden"
+        pre_answer_counts_hover_opacity = "0"
+        pre_answer_counts_hover_visibility = "hidden"
+        show_answer_label_base_opacity = "1"
+        show_answer_label_hover_opacity = "1"
     # Ease button (Again/Hard/Good/Easy) label + interval number:
     # "hover"    swaps label -> number on hover (absolute overlay, legacy behavior).
     # "inverted" swaps number -> label on hover (the same overlay, reversed).
@@ -8914,6 +9149,9 @@ def generate_reviewer_buttons_css(conf):
     # mode, where the button is never actually in its native :hover state.
     show_answer_bar_text_light = show_answer_hover_text_light
     show_answer_bar_text_dark = show_answer_hover_text_dark
+    if not show_answer_counts_on:
+        show_answer_bar_bg_light = show_answer_hover_bg_light
+        show_answer_bar_bg_dark = show_answer_hover_bg_dark
 
     overview_style = conf.get("overview_style", {}) if isinstance(conf.get("overview_style", {}), dict) else {}
     overview_colors = overview_style.get("colors", {}) if isinstance(overview_style.get("colors", {}), dict) else {}
@@ -9174,7 +9412,7 @@ def generate_reviewer_buttons_css(conf):
         }}
     """)
 
-    if stattxt_mode in ("fixed", "inverted"):
+    if stattxt_mode in ("fixed", "inverted") and show_answer_counts_on:
         # Both modes keep the counts panel visible without hovering, so the
         # Show Answer button needs the stats bar background at all times, not
         # just on :hover. ("inverted" swaps counts for the label on hover but
@@ -9221,11 +9459,14 @@ def generate_reviewer_buttons_css(conf):
              box-sizing: border-box !important;
         }}
 
+        /* Use block layout on the outer table/tbody so the direct flex row's
+           height: 100% resolves to #outer's exact bar height instead of
+           shrinking to content height at the top of the bar. */
         #outer > table {{
             width: 100% !important;
             height: 100% !important;
             min-height: 100% !important;
-            display: table !important;
+            display: block !important;
             border-collapse: collapse !important;
             background: transparent !important;
             background-color: transparent !important;
@@ -9233,7 +9474,7 @@ def generate_reviewer_buttons_css(conf):
         }}
 
         #outer > table > tbody {{
-            display: table-row-group !important;
+            display: block !important;
             width: 100% !important;
             height: 100% !important;
             background: transparent !important;
@@ -9241,13 +9482,22 @@ def generate_reviewer_buttons_css(conf):
             border: 0 !important;
         }}
 
-        #outer > table tr {{
+        #outer > table > tbody > tr {{
             display: flex !important;
             width: 100% !important;
             height: 100% !important;
             min-height: 100% !important;
             align-items: center !important;
             justify-content: space-between !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            border: 0 !important;
+        }}
+
+        #outer > table #middle table tr {{
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
             background: transparent !important;
             background-color: transparent !important;
             border: 0 !important;
@@ -9540,7 +9790,6 @@ def generate_reviewer_buttons_css(conf):
         (function() {
             const ANSWER_LABELS = __ONIGIRI_ANSWER_LABELS__;
             const ONIGIRI_TIMER_POSITION = "__ONIGIRI_TIMER_POSITION__";
-            const ONIGIRI_SHOW_ANSWER_COUNTS = __ONIGIRI_SHOW_ANSWER_COUNTS__;
             const ONIGIRI_SHOW_ANSWER_LABEL = __ONIGIRI_SHOW_ANSWER_LABEL__;
             // Anki's native New/Learn/Review counts node lives inside the Show
             // Answer button and is only scraped successfully once per card (any
@@ -9869,6 +10118,8 @@ def generate_reviewer_buttons_css(conf):
                 stripBottomBarTooltips(document);
                 const showButton = findShowAnswerButton(buttons);
                 const outer = document.getElementById('outer');
+                const showAnswerCountsOn = __ONIGIRI_SHOW_ANSWER_COUNTS__;
+                if (outer) outer.classList.toggle('is-plain-show-answer', !showAnswerCountsOn);
                 if (outer) outer.classList.toggle('onigiri-bbar-fixed', '__ONIGIRI_STATS_MODE__' === 'fixed');
                 if (outer) outer.classList.toggle('onigiri-bbar-fixed-question',
                     !!showButton && '__ONIGIRI_STATS_MODE__' === 'fixed');
@@ -9888,8 +10139,7 @@ def generate_reviewer_buttons_css(conf):
                 const timerNode = findOnigiriNativeTimerNode();
                 nativeTimer = timerNode;
                 const timerText = timerNode ? cleanText(timerNode.textContent) : '';
-                const rawStats = collectPreAnswerCounts(timerNode, timerText);
-                const stats = ONIGIRI_SHOW_ANSWER_COUNTS ? rawStats : [];
+                const stats = collectPreAnswerCounts(timerNode, timerText);
 
                 // "off" hides the timer entirely: no pill inside the Show Answer
                 // button and no standalone button in the bottom bar. The native
@@ -9931,11 +10181,14 @@ def generate_reviewer_buttons_css(conf):
                     showButton.classList.toggle('is-fixed', '__ONIGIRI_STATS_MODE__' === 'fixed');
                 }
 
-                if (!showButton || (stats.length === 0 && !hasInsideTimer)) {
+                const effectiveStats = showAnswerCountsOn ? stats : [];
+
+                if (!showButton || (effectiveStats.length === 0 && !hasInsideTimer)) {
                     if (showButton) {
                         showButton.classList.remove('onigiri-has-pre-answer-counts');
+                        showButton.removeAttribute('data-onigiri-pre-answer-counts');
                         const counts = showButton.querySelector('.onigiri-pre-answer-counts');
-                        if (counts && (!ONIGIRI_SHOW_ANSWER_COUNTS || !showButton.querySelector('.onigiri-count-pill'))) counts.remove();
+                        if (counts) counts.remove();
                     }
                     return;
                 }
@@ -9949,7 +10202,7 @@ def generate_reviewer_buttons_css(conf):
                 // button would rebuild every second and lose the counts after the
                 // very first tick. The timer text itself is still updated live,
                 // in place, below, without triggering a rebuild.
-                const structureKey = stats.join('|') + '::' + (hasInsideTimer ? '1' : '0');
+                const structureKey = effectiveStats.join('|') + '::' + (hasInsideTimer ? '1' : '0');
                 const nativeLabel = cleanText(showButton.getAttribute('data-onigiri-show-answer-label') || buttonTextWithoutOnigiri(showButton));
                 const label = nativeLabel === 'Show Answer' ? ONIGIRI_SHOW_ANSWER_LABEL : nativeLabel;
                 showButton.classList.add('onigiri-has-pre-answer-counts');
@@ -9976,7 +10229,7 @@ def generate_reviewer_buttons_css(conf):
                     ['new', 'learn', 'review'].forEach((kind, index) => {
                         const pill = document.createElement('span');
                         pill.className = 'onigiri-count-pill onigiri-count-pill-' + kind;
-                        pill.textContent = stats[index] || '0';
+                        pill.textContent = effectiveStats[index] || '0';
                         container.appendChild(pill);
                     });
                 }
@@ -9988,7 +10241,7 @@ def generate_reviewer_buttons_css(conf):
                     return timerPill;
                 }
 
-                if (hasInsideTimer && stats.length > 0) {
+                if (hasInsideTimer && effectiveStats.length > 0) {
                     if (ONIGIRI_TIMER_POSITION === 'left') panel.appendChild(makeTimerPill());
                     appendCountPills(panel);
                     if (ONIGIRI_TIMER_POSITION === 'right') panel.appendChild(makeTimerPill());
@@ -10128,7 +10381,7 @@ def generate_reviewer_buttons_css(conf):
             _pre_answer_counts_script
             .replace("__ONIGIRI_TIMER_POSITION__", timer_position)
             .replace("__ONIGIRI_STATS_MODE__", stattxt_mode)
-            .replace("__ONIGIRI_SHOW_ANSWER_COUNTS__", "true" if show_answer_counts else "false")
+            .replace("__ONIGIRI_SHOW_ANSWER_COUNTS__", "true" if show_answer_counts_on else "false")
             .replace("__ONIGIRI_ANSWER_LABELS__", json.dumps({str(index): tr_at(key) for index, key in enumerate(("again_label", "hard_label", "good_label", "easy_label"), 1)}))
             .replace("__ONIGIRI_SHOW_ANSWER_LABEL__", json.dumps(tr_at("show_answer_label")))
         )
@@ -10148,8 +10401,13 @@ def generate_reviewer_buttons_css(conf):
             stripBottomBarTitles();
             const target = document.getElementById('outer') || document.body;
             if (target && typeof MutationObserver === 'function') {
-                observer = new MutationObserver(() => {
+                observer = new MutationObserver((records) => {
                     if (queued) return;
+                    const needsStrip = records.some(record =>
+                        record.type === 'attributes' ||
+                        Array.prototype.some.call(record.addedNodes, node => node.nodeType === 1)
+                    );
+                    if (!needsStrip) return;
                     queued = true;
                     const flush = () => {
                         queued = false;

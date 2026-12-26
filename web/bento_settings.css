@@ -104,7 +104,7 @@ body.fancy button:active {
   flex: 0 0 34px;
   width: 34px;
   height: 34px;
-  margin-right: 11px;
+  margin-inline-end: 11px;
   border-radius: 12px;
   background: var(--bws-accent);
   color: #fff;
@@ -125,7 +125,7 @@ body.fancy button:active {
   padding: 8px 10px;
   border-radius: var(--bws-radius-control);
   background: transparent;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -153,7 +153,7 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
   padding: 6px 9px;
   border-radius: 12px;
   background: transparent;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .bws-rail-action:hover { background: var(--bws-inset); }
@@ -191,16 +191,17 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
 .bws-footprint small { margin-top: 2px; color: var(--bws-muted); font-size: 9.5px; line-height: 1.3; }
 .bws-footprint-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
 .bws-footprint-field { position: relative; min-width: 0; }
-.bws-footprint-field > span { display: block; margin: 0 0 3px 2px; color: var(--bws-muted); font-size: 9px; }
-.bws-footprint-field .bws-number { height: 32px; padding-right: 22px; font-size: 11px; }
-.bws-footprint-field em { position: absolute; right: 7px; bottom: 8px; color: var(--bws-faint); font-size: 9px; font-style: normal; pointer-events: none; }
+.bws-footprint-field > span { display: block; margin-block: 0 3px; margin-inline: 2px 0; color: var(--bws-muted); font-size: 9px; }
+.bws-footprint-field .bws-number { height: 32px; padding-inline-end: 22px; font-size: 11px; }
+.bws-footprint-field em { position: absolute; inset-inline-end: 7px; bottom: 8px; color: var(--bws-faint); font-size: 9px; font-style: normal; pointer-events: none; }
 .bws-done {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   height: 38px;
-  padding: 0 46px 0 15px;
+  padding-block: 0;
+  padding-inline: 15px 46px;
   overflow: hidden;
   border-radius: 999px;
   background: var(--bws-accent);
@@ -214,7 +215,7 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
 .bws-done-action-icon {
   position: absolute;
   top: 4px;
-  right: 4px;
+  inset-inline-end: 4px;
   bottom: 4px;
   display: flex;
   align-items: center;
@@ -243,8 +244,8 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
 .bws-preview-card, .bws-section { border: 1px solid var(--bws-hairline); border-radius: var(--bws-radius-card); background: var(--bws-surface); }
 .bws-preview-card { overflow: hidden; }
 .bws-section { overflow: visible; }
-.bws-preview-head { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 9px 13px 9px 18px; border-bottom: 1px solid var(--bws-hairline-soft); }
-.bws-preview-head strong { margin-right: auto; color: var(--bws-muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+.bws-preview-head { display: flex; align-items: center; gap: 10px; min-height: 52px; padding-block: 9px; padding-inline: 18px 13px; border-bottom: 1px solid var(--bws-hairline-soft); }
+.bws-preview-head strong { margin-inline-end: auto; color: var(--bws-muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .bws-segments { display: flex; gap: 3px; padding: 4px; border-radius: 16px; background: var(--bws-inset); }
 .bws-segments button {
   display: inline-flex;
@@ -352,7 +353,7 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
   color: var(--bws-fg);
   font-size: 12.5px;
   font-weight: 500;
-  text-align: left;
+  text-align: start;
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 .bws-select-trigger:hover { background: var(--bws-surface-alt); border-color: var(--bws-accent); }
@@ -387,7 +388,7 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
   background: transparent;
   color: var(--bws-fg);
   font-size: 12px;
-  text-align: left;
+  text-align: start;
 }
 .bws-select-option:hover, .bws-select-option.is-active { background: var(--bws-accent-wash-strong); color: var(--bws-accent); }
 .bws-select-option svg { width: 14px; height: 14px; }
@@ -441,7 +442,7 @@ body.fancy .bws-nav-btn { border-radius: var(--bws-radius-control); }
 }
 .bws-value {
   color: var(--bws-muted);
-  text-align: right;
+  text-align: end;
   font-size: 12.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -483,13 +484,13 @@ body.fancy button.bws-switch:active {
   content: "";
   position: absolute;
   top: 3px;
-  left: 3px;
+  inset-inline-start: 3px;
   width: 18px;
   height: 18px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .14);
-  transition: left 180ms cubic-bezier(.22, 1, .36, 1), right 180ms cubic-bezier(.22, 1, .36, 1);
+  transition: inset-inline-start 180ms cubic-bezier(.22, 1, .36, 1), inset-inline-end 180ms cubic-bezier(.22, 1, .36, 1);
 }
 .bws-switch.is-on,
 html body .bws-switch.is-on,
@@ -504,7 +505,7 @@ body.fancy button.bws-switch.is-on:focus-visible,
 body.fancy button.bws-switch.is-on:active {
   background: var(--bws-accent) !important;
 }
-.bws-switch.is-on::after { left: auto; right: 3px; }
+.bws-switch.is-on::after { inset-inline-start: auto; inset-inline-end: 3px; }
 .bws-switch:focus-visible {
   outline: 2px solid var(--bws-accent);
   outline-offset: 2px;
@@ -520,7 +521,7 @@ body.fancy button.bws-switch.is-on:active {
   padding: 6px 8px;
   border-radius: 12px;
   background: var(--bws-inset);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 130ms ease, border-color 130ms ease;
 }
@@ -652,8 +653,8 @@ body.fancy button.bws-switch.is-on:active {
   .bws-brand.has-mini-logo .bws-brand-logo { display: none; }
   .bws-brand.has-mini-logo .bws-brand-mini-logo { display: block; width: 44px; height: 44px; object-fit: contain; object-position: center; }
   .bws-brand-copy, .bws-nav-label, .bws-rail-action span, .bws-autosave span { display: none; }
-  .bws-brand { justify-content: center; padding-right: 0; padding-left: 0; }
-  .bws-brand-mark { margin-right: 0; }
+  .bws-brand { justify-content: center; padding-inline: 0; }
+  .bws-brand-mark { margin-inline-end: 0; }
   .bws-nav-btn { justify-content: center; }
   .bws-field { grid-template-columns: 1fr; gap: 9px; }
   .bws-control { justify-content: flex-start; }

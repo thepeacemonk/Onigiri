@@ -29,7 +29,7 @@ from PyQt6.QtCore import QLocale
 from ..core import config
 from ..core import safe_storage
 from ..rendering.theme_palette import utility_chrome_palette
-from ..ui_kit.system_icons import pickable_system_icons
+from ..ui_kit.system_icons import pickable_system_icons, system_icon_group_map
 from .prep_station_math import (
     DEFAULT_DESIRED_RETENTION,
     DEFAULT_FSRS_PARAMETERS,
@@ -142,11 +142,15 @@ def _get_deck_options() -> list[dict]:
 
         decks = sorted(mw.col.decks.all_names_and_ids(), key=lambda item: item.name.casefold())
         custom_icons = mw.col.conf.get("onigiri_custom_deck_icons", {}) or {}
-        names = {deck.name for deck in decks}
+        parent_names = set()
+        for deck in decks:
+            parts = str(deck.name).split("::")
+            for idx in range(1, len(parts)):
+                parent_names.add("::".join(parts[:idx]))
         options = []
         for deck in decks:
             name = str(deck.name)
-            has_children = any(other != name and other.startswith(name + "::") for other in names)
+            has_children = name in parent_names
             icon_value = str(deck_icon_value(name, has_children) or "deck.svg")
             if icon_value in {"deck.svg", "folder.svg", "subdeck.svg", "filtered-deck.svg"}:
                 icon_value = "system-unavailable:" + icon_value
@@ -175,40 +179,42 @@ def _get_deck_options() -> list[dict]:
 def _get_deck_card_counts(deck_names: list) -> dict:
     if not mw or not mw.col or not deck_names:
         return {}
-    result = {}
+    result = {
+        name: {"new": 0, "due": 0, "susp": 0, "young": 0, "mature": 0, "total": 0}
+        for name in deck_names
+    }
     try:
         all_decks = mw.col.decks.all_names_and_ids()
+        did_to_targets = {}
+        all_dids = set()
         for name in deck_names:
-            dids = [d.id for d in all_decks if d.name == name or d.name.startswith(name + "::")]
-            if not dids:
-                result[name] = {
-                    "new": 0, "due": 0, "susp": 0, "young": 0,
-                    "mature": 0, "total": 0,
-                }
-                continue
-            dids_str = ",".join(str(d) for d in dids)
-            rows = mw.col.db.all(
-                "SELECT queue, type, CASE WHEN ivl >= 21 THEN 1 ELSE 0 END, count(*) "
-                f"FROM cards WHERE did IN ({dids_str}) GROUP BY queue, type, ivl >= 21"
-            )
-            new_cnt = due_cnt = susp_cnt = young_cnt = mature_cnt = total_cnt = 0
-            for queue, card_type, is_mature, cnt in rows:
-                total_cnt += cnt
+            prefix = name + "::"
+            for d in all_decks:
+                if d.name == name or d.name.startswith(prefix):
+                    did_to_targets.setdefault(d.id, []).append(name)
+                    all_dids.add(d.id)
+        if not all_dids:
+            return result
+        dids_str = ",".join(str(d) for d in all_dids)
+        rows = mw.col.db.all(
+            "SELECT did, queue, type, CASE WHEN ivl >= 21 THEN 1 ELSE 0 END, count(*) "
+            f"FROM cards WHERE did IN ({dids_str}) GROUP BY did, queue, type, ivl >= 21"
+        )
+        for did, queue, card_type, is_mature, cnt in rows:
+            for target_name in did_to_targets.get(did, ()):
+                bucket = result[target_name]
+                bucket["total"] += cnt
                 if queue == 0:
-                    new_cnt += cnt
+                    bucket["new"] += cnt
                 elif queue in (1, 2, 3):
-                    due_cnt += cnt
+                    bucket["due"] += cnt
                 elif queue == -1:
-                    susp_cnt += cnt
+                    bucket["susp"] += cnt
                 if card_type != 0:
                     if is_mature:
-                        mature_cnt += cnt
+                        bucket["mature"] += cnt
                     else:
-                        young_cnt += cnt
-            result[name] = {
-                "new": new_cnt, "due": due_cnt, "susp": susp_cnt,
-                "young": young_cnt, "mature": mature_cnt, "total": total_cnt,
-            }
+                        bucket["young"] += cnt
     except Exception as e:
         print(f"Prep Station: deck count error: {e}")
     return result
@@ -886,6 +892,11 @@ def _web_palette() -> dict:
 
 def _web_context() -> dict:
     system_icons, custom_icons, icon_paths = _web_icon_catalog()
+    root = os.path.dirname(os.path.dirname(__file__))
+    system_icon_groups = system_icon_group_map(
+        os.path.join(root, "system_files", "system_icons", "available_for_users"),
+        system_icons,
+    )
     plans = []
     today_iso = date.today().isoformat()
     for raw in _get_plans():
@@ -915,6 +926,7 @@ def _web_context() -> dict:
         "strings": _web_strings(),
         "emojiSprites": _emoji_sprite_map(),
         "systemIcons": system_icons,
+        "systemIconGroups": system_icon_groups,
         "customIcons": custom_icons,
         "iconPaths": icon_paths,
         "quote": _motivational_phrase(),
@@ -960,7 +972,8 @@ class PrepStationDialog(QDialog):
         self._reload()
 
     def _reload(self) -> None:
-        self.web.stdHtml(_render_web())
+        from ..core.translations import web_direction_script
+        self.web.stdHtml(_render_web(), head=web_direction_script())
 
     def _copy_thumbnail(self) -> None:
         source, _ = QFileDialog.getOpenFileName(

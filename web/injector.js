@@ -183,6 +183,10 @@
 
         setupMoreDropdown(toolbar, layout.more, collapsedIcons, defaultIcons, actionIconUrl);
         if (!toolbar.querySelector('.action-btn')) {
+            if (toolbar._moreOutsideHandler) {
+                document.removeEventListener('click', toolbar._moreOutsideHandler);
+                toolbar._moreOutsideHandler = null;
+            }
             toolbar.remove();
         }
     }
@@ -234,13 +238,25 @@
 
         // Collapse when clicking outside the toolbar
         if (!toolbar._moreOutsideHandler) {
-            toolbar._moreOutsideHandler = (e) => {
+            const outsideHandler = (e) => {
+                if (!toolbar.isConnected) {
+                    document.removeEventListener('click', outsideHandler);
+                    toolbar._moreOutsideHandler = null;
+                    return;
+                }
                 if (!toolbar.contains(e.target)) {
                     const mb = toolbar.querySelector('.action-more');
                     if (mb) mb.classList.remove('more-expanded');
                 }
             };
-            document.addEventListener('click', toolbar._moreOutsideHandler);
+            toolbar._moreOutsideHandler = outsideHandler;
+            document.addEventListener('click', outsideHandler);
+            window.addEventListener('pagehide', () => {
+                document.removeEventListener('click', outsideHandler);
+                if (toolbar._moreOutsideHandler === outsideHandler) {
+                    toolbar._moreOutsideHandler = null;
+                }
+            }, { once: true });
         }
     }
 
@@ -282,9 +298,7 @@
             homeButton.id = 'onigiri-home-toolbar-btn';
             homeButton.className = 'deck-header-btn';
             homeButton.setAttribute('role', 'button');
-        homeButton.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+            homeButton.tabIndex = 0;
             homeButton.title = T('home', 'Home');
             homeButton.innerHTML = '<i class="home-btn-icon"></i>';
             homeButton.addEventListener('click', (event) => {
@@ -328,8 +342,6 @@
         label.classList.add('deck-focus-label');
         label.setAttribute('role', 'button');
         label.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
         label.setAttribute('tabindex', '0');
         label.setAttribute('aria-label', 'Cycle deck display mode');
         label.removeAttribute('title');
@@ -367,9 +379,7 @@
         modeIcons.forEach((item) => {
             const button = document.createElement('span');
             button.setAttribute('role', 'button');
-        button.tabIndex = 0;
-        // Set tabindex for accessibility
-        try { arguments[0].tabIndex = 0; } catch(e){};
+            button.tabIndex = 0;
             button.className = 'deck-focus-mode-icon-btn';
             button.dataset.deckCycleState = String(item.state);
             button.title = item.label;
@@ -773,23 +783,15 @@
             } catch (_) {}
         };
 
-        const documentPointerdownHandler = (e) => {
-            if (!resizeArmed || isResizing) return;
-            if (handle.contains(e.target)) return;
-            // Removed clearResizeArmed() so user must explicitly click the icon to stop resizing
-        };
-
         handle._resizeHandlers = {
             hitbox,
             pointerdown: pointerdownHandler,
             pointermove: pointermoveHandler,
-            pointerup: finishPointer,
-            documentPointerdown: documentPointerdownHandler
+            pointerup: finishPointer
         };
 
         hitbox.addEventListener('pointerdown', pointerdownHandler);
         handle.setAttribute('aria-pressed', 'false');
-        document.addEventListener('pointerdown', documentPointerdownHandler);
     }
 
     function refreshResizeHandle() {
@@ -801,7 +803,6 @@
         document.removeEventListener('pointermove', handlers.pointermove);
         document.removeEventListener('pointerup', handlers.pointerup);
         document.removeEventListener('pointercancel', handlers.pointerup);
-        document.removeEventListener('pointerdown', handlers.documentPointerdown);
 
         delete handle.dataset.onigiriSetup;
         setupResizeHandle();
@@ -835,12 +836,11 @@
     }
 
     function init() {
-        // Never leave the sidebar hidden if a later initializer fails. The
-        // startup class only masks individual placeholders and is cleared by
-        // this independent timer before the rest of init does any work.
+        // Never leave the sidebar masked if a stale template still carries
+        // skeleton-loading; clear it immediately before init continues.
         const bootSidebar = document.querySelector('.sidebar-left.skeleton-loading');
         if (bootSidebar) {
-            window.setTimeout(() => bootSidebar.classList.remove('skeleton-loading'), 150);
+            bootSidebar.classList.remove('skeleton-loading');
         }
 
         const sidebarEl = document.querySelector('.sidebar-left');
@@ -851,6 +851,7 @@
         const sidebarWidthPinned = !!(
             window.ONIGIRI_CONFIG && window.ONIGIRI_CONFIG.sidebarWidthPinned
         );
+        const verticalPillHeight = sidebarWidthPinned ? 32 : 72;
         if (legacyToggleBtn) legacyToggleBtn.remove();
         if (sidebarEl) sidebarEl.classList.toggle('sidebar-width-pinned', sidebarWidthPinned);
         if (edgePill) edgePill.classList.toggle('sidebar-width-pinned', sidebarWidthPinned);
@@ -941,8 +942,8 @@
         function positionStackedEdgeControl(rect, edges) {
             const edgeSet = new Set(edges || ['right']);
             const isHorizontal = edgeSet.has('top') || edgeSet.has('bottom');
-            const pillWidth = isHorizontal ? 88 : 32;
-            const pillHeight = isHorizontal ? 32 : 72;
+            const pillWidth = isHorizontal && !sidebarWidthPinned ? 88 : 32;
+            const pillHeight = isHorizontal ? 32 : verticalPillHeight;
             const gap = isHorizontal ? 0 : 6;
             let centerX = rect.left + (rect.width / 2);
             let centerY = rect.top + (rect.height / 2);
@@ -1112,7 +1113,7 @@
             updateEdgeIcons(lastSidebarOnRight);
             const rect = sidebarEl.getBoundingClientRect();
             const pillWidth = 32;
-            const pillHeight = 72;
+            const pillHeight = verticalPillHeight;
             const gap = 10;
             if (isStackedLayout()) {
                 let storedEdges = (edgePill.dataset.resizeEdges || 'bottom').split(/\s+/).filter(Boolean);

@@ -27,7 +27,7 @@ from aqt.qt import (
 from PyQt6.QtCore import QEvent, QEventLoop, QLocale, pyqtSignal
 
 from .onigiri_color_picker import _is_dark_mode, _IconButton, REMOVE_ICON_PATH
-from ..core.translations import current_locale
+from ..core.translations import current_locale, is_rtl
 
 POPUP_WIDTH = 280
 CELL_SIZE = 34
@@ -117,6 +117,11 @@ class _OnigiriDatePopup(QFrame):
         self._month = self._selected.month
 
         self.setObjectName("OnigiriDatePopup")
+        rtl = is_rtl()
+        self._is_rtl = rtl
+        self.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if rtl else Qt.LayoutDirection.LeftToRight
+        )
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedWidth(POPUP_WIDTH)
@@ -205,7 +210,8 @@ class _OnigiriDatePopup(QFrame):
             f"color: {fg}; font-size: 15px; font-weight: 700; }}"
             f"QToolButton:hover {{ background: {hover}; }}"
         )
-        btn.setText("‹" if direction < 0 else "›")
+        glyph = ("›" if direction < 0 else "‹") if getattr(self, "_is_rtl", False) else ("‹" if direction < 0 else "›")
+        btn.setText(glyph)
         btn.clicked.connect(lambda: self._shift_month(direction))
         return btn
 

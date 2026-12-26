@@ -18,7 +18,9 @@ from pathlib import Path, PurePosixPath
 
 PACKAGE = "1011095603"
 RELEASES = {
-    # Stable picker identity; resolve the current Bento release on each switch.
+    # Stable picker identities; dynamic lines resolve their latest stable release on each switch.
+    "2.1-Futomaki": None,
+    "2.0-Tamago": None,
     "2.0-Bento": None,
     "1.0-Sake-Nigiri": ("v.1.0", "d559daeb6c8e5c34b053e66fb7e2fcdf20fd63a68a3772d461e952811b8e7e16"),
     "0.9-legacy": ("v1.0.9-beta", "87663e021207f62a2f01619c88e519e3a90a9a0dc0cf284e81fdd0ae544303b7"),
@@ -26,7 +28,14 @@ RELEASES = {
 MAX_DOWNLOAD = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 RELEASES_API = "https://api.github.com/repos/thepeacemonk/Onigiri/releases"
+FUTOMAKI_TAG = re.compile(r"v\.?([0-9]+(?:\.[0-9]+)+-Futomaki)", re.IGNORECASE)
+TAMAGO_TAG = re.compile(r"v\.?([0-9]+(?:\.[0-9]+)+-Tamago)", re.IGNORECASE)
 BENTO_TAG = re.compile(r"v\.?([0-9]+(?:\.[0-9]+)+-Bento)", re.IGNORECASE)
+DYNAMIC_RELEASE_TAGS = {
+    "2.1-Futomaki": ("Futomaki", FUTOMAKI_TAG),
+    "2.0-Tamago": ("Tamago", TAMAGO_TAG),
+    "2.0-Bento": ("Bento", BENTO_TAG),
+}
 BOOT_MARKER = "# Onigiri version controls (retained across release switches)"
 BOOT = '\n' + BOOT_MARKER + '\nfrom .version_manager import setup as _setup_version_controls\n_setup_version_controls(__file__)\n'
 
@@ -62,32 +71,42 @@ def installed_version(root):
 
 
 def installed_release(root):
-    """Map historical names and Bento maintenance releases to picker choices."""
+    """Map historical names and maintenance releases to picker choices."""
     version = installed_version(root)
     if version in RELEASES:
         return version
-    if version.casefold().endswith("-bento"):
+    lowered = version.casefold()
+    if lowered.endswith("-futomaki"):
+        return "2.1-Futomaki"
+    if lowered.endswith("-tamago"):
+        return "2.0-Tamago"
+    if lowered.endswith("-bento"):
         return "2.0-Bento"
     return {"1.0 - Sake nigiri": "1.0-Sake-Nigiri",
             "1.0.9-beta": "0.9-legacy"}.get(version)
 
 
 def release_label(target):
-    return "Bento" if target == "2.0-Bento" else target
+    entry = DYNAMIC_RELEASE_TAGS.get(target)
+    if entry is not None:
+        return entry[0]
+    return target
 
 
 def resolve_release(target):
-    """Resolve Bento afresh; historical releases retain their pinned checksums.
+    """Resolve dynamic lines afresh; historical releases retain their pinned checksums.
 
     A lookup or verification failure cancels the switch instead of silently
-    downloading an older Bento. GitHub supplies the published asset digest.
+    downloading an older release. GitHub supplies the published asset digest.
     """
     if target not in RELEASES:
         raise ValueError("Unsupported Onigiri release")
-    if target != "2.0-Bento":
+    dynamic = DYNAMIC_RELEASE_TAGS.get(target)
+    if dynamic is None:
         tag, digest = RELEASES[target]
         version = {"1.0-Sake-Nigiri": "1.0 - Sake nigiri", "0.9-legacy": "1.0.9-beta"}[target]
         return tag, digest, version
+    label, tag_pattern = dynamic
     candidates = []
     for page in range(1, 11):
         request = urllib.request.Request(
@@ -100,9 +119,9 @@ def resolve_release(target):
             raise ValueError("Release metadata exceeds the size limit")
         releases = json.loads(raw)
         if not isinstance(releases, list):
-            raise ValueError("Could not read the published Bento releases")
+            raise ValueError(f"Could not read the published {label} releases")
         for release in releases:
-            match = BENTO_TAG.fullmatch(release.get("tag_name", ""))
+            match = tag_pattern.fullmatch(release.get("tag_name", ""))
             if match and not release.get("draft") and not release.get("prerelease"):
                 version = match.group(1)
                 number = tuple(int(part) for part in version.split("-")[0].split("."))
@@ -110,17 +129,17 @@ def resolve_release(target):
         if len(releases) < 100:
             break
     else:
-        raise ValueError("Could not finish checking the published Bento releases")
+        raise ValueError(f"Could not finish checking the published {label} releases")
     if not candidates:
-        raise ValueError("No published stable Bento release was found")
+        raise ValueError(f"No published stable {label} release was found")
     _, release, version = max(candidates, key=lambda candidate: candidate[0])
     assets = [asset for asset in release.get("assets", [])
               if asset.get("name") == "Onigiri.ankiaddon" and asset.get("state") == "uploaded"]
     if len(assets) != 1:
-        raise ValueError("The latest Bento release has no complete Onigiri download")
+        raise ValueError(f"The latest {label} release has no complete Onigiri download")
     digest = assets[0].get("digest") or ""
     if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
-        raise ValueError("The latest Bento download has no SHA-256 checksum; switch cancelled")
+        raise ValueError(f"The latest {label} download has no SHA-256 checksum; switch cancelled")
     if assets[0].get("size", 0) > MAX_DOWNLOAD:
         raise ValueError("The release download exceeds the size limit")
     return release["tag_name"], digest.split(":", 1)[1].lower(), version
@@ -213,17 +232,23 @@ def prepare_release(root, target, *, archive=None):
                     output.write(chunk)
             archive = downloaded
         archive = Path(archive)
-        if archive.stat().st_size > MAX_DOWNLOAD or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+        if archive.stat().st_size > MAX_DOWNLOAD:
+            raise ValueError("Release checksum verification failed; no files were changed")
+        sha = hashlib.sha256()
+        with archive.open("rb") as fh:
+            for block in iter(lambda: fh.read(256 * 1024), b""):
+                sha.update(block)
+        if sha.hexdigest() != digest:
             raise ValueError("Release checksum verification failed; no files were changed")
         _extract(archive, stage, expected_version)
         downloaded.unlink(missing_ok=True)
         # Keep the agreed product names in the historical menu/version labels,
         # while the verified download still comes from its original tag.
         manifest = read_json(stage / "manifest.json")
-        if target != "2.0-Bento":
+        if target not in DYNAMIC_RELEASE_TAGS:
             manifest["version"] = target
         write_json(stage / "manifest.json", manifest)
-        # New Bento packages already carry a manager. Retain these current
+        # Modern packages already carry a manager. Retain these current
         # controls (including fixes) when switching to any packaged release.
         if (stage / "version_manager").exists():
             shutil.rmtree(stage / "version_manager")
@@ -234,7 +259,7 @@ def prepare_release(root, target, *, archive=None):
         if BOOT_MARKER not in source:
             entry.write_text(BOOT + source, encoding="utf-8")
         _retain_menu_access(stage)
-        if target != "2.0-Bento":
+        if target not in DYNAMIC_RELEASE_TAGS:
             _protect_legacy_progress(stage)
         return stage
     except BaseException:

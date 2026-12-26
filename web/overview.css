@@ -35,7 +35,7 @@ body {
    child and overview_micro.css keeps its compact 14px top padding. */
 .overview-center-container:has(> #onigiri-reviewer-header),
 .overview-center-container:has(> #onigiri-overview-header) {
-    padding-top: var(--onigiri-overview-header-offset, 58px);
+    padding-top: var(--onigiri-overview-header-offset, 58px) !important;
 }
 
 /* Ensure external overview add-ons can expand normally */
@@ -220,7 +220,7 @@ body {
     width: 26px;
     height: 26px;
     border-radius: 50%;
-    margin-right: 8px;
+    margin-inline-end: 8px;
     flex-shrink: 0;
 }
 
@@ -254,7 +254,7 @@ body {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin-left: auto;
+    margin-inline-start: auto;
     padding: 3px 8px;
     border-radius: 999px;
     background: var(--rl-chip-bg, rgba(255, 255, 255, 0.18));

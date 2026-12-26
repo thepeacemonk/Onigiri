@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ThingsHeatmapRenderTests(unittest.TestCase):
     def setUp(self):
-        tree = ast.parse((ROOT / "things_theme/__init__.py").read_text())
+        tree = ast.parse((ROOT / "kome_theme/__init__.py").read_text())
         names = {"_heatmap_level_fn", "build_heatmap_html",
                  "on_deck_browser_will_render_content"}
         functions = [node for node in tree.body
@@ -65,7 +65,7 @@ class ThingsHeatmapRenderTests(unittest.TestCase):
             DeckBrowser=object, DeckBrowserContent=object,
         )
         exec(compile(ast.Module(body=functions, type_ignores=[]),
-                     str(ROOT / "things_theme/__init__.py"), "exec"), self.namespace)
+                     str(ROOT / "kome_theme/__init__.py"), "exec"), self.namespace)
 
     def dashboard(self):
         content = types.SimpleNamespace(stats="")

@@ -280,7 +280,8 @@ class _NookWebDialog(QDialog):
         except OSError:
             body = "<main><h1>Onigiri page assets are missing.</h1></main>"
         payload = json.dumps(self._payload(), ensure_ascii=False).replace("</", "<\\/")
-        head = f"<script>window.ONIGIRI_NOOK_DATA={payload};</script>"
+        from ..core.translations import web_direction_script
+        head = web_direction_script() + f"<script>window.ONIGIRI_NOOK_DATA={payload};</script>"
         if self.page == "nook":
             # Apply the palette before first paint.
             head += (

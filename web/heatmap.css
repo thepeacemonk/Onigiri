@@ -158,6 +158,11 @@
     }
 }
 
+/* Tint silhouettes without overriding fill="none" on outlined icons. */
+.streak-counter .streak-icon:not([fill]) {
+    fill: currentColor;
+}
+
 .streak-counter .streak-icon.active {
     opacity: 1;
 }
@@ -536,7 +541,7 @@
     border-radius: 6px;
     background: var(--onigiri-tooltip-bg, var(--canvas-inset, #333));
     color: var(--onigiri-tooltip-fg, var(--fg, #fff));
-    font: 12px/1.4 'Poppins', system-ui, sans-serif;
+    font: 12px/1.4 'Allo Variable', system-ui, sans-serif;
     pointer-events: none;
 }
 
@@ -744,9 +749,28 @@
 }
 
 
-.heatmap-native-square .heatmap-day-cell[data-tooltip-active] .day-shape {
+.heatmap-native-square:not(.heatmap-has-stroke-hover) .heatmap-day-cell[data-tooltip-active] .day-shape {
     outline: 1px solid var(--heatmap-color, currentColor);
     outline-offset: 1px;
+}
+
+.heatmap-has-stroke-hover .heatmap-day-cell[data-tooltip-active] .day-shape {
+    -webkit-mask-image: var(--heatmap-stroke-mask) !important;
+    mask-image: var(--heatmap-stroke-mask) !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: 50% 50% !important;
+    mask-position: 50% 50% !important;
+    background-color: var(--heatmap-color, currentColor) !important;
+}
+
+.heatmap-native-square.heatmap-has-stroke-hover .heatmap-day-cell[data-tooltip-active] .day-shape {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    outline: none;
 }
 
 .heatmap-day-outline {
@@ -784,7 +808,7 @@
     border-radius: 7px;
     background: var(--day-tip-bg, #25262a);
     color: #fff;
-    font: 400 12px/1.4 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+    font: 400 12px/1.4 'Allo Variable', -apple-system, BlinkMacSystemFont, sans-serif;
     overflow-wrap: anywhere;
     text-align: center;
 }

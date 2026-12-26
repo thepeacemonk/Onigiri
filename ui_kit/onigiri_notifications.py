@@ -1,10 +1,10 @@
 import json
 import os
+import sys
 from typing import Any, Dict, Iterable, Optional
 
 from aqt import mw
 from aqt.qt import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QIcon,
@@ -19,6 +19,8 @@ from aqt.qt import (
     QWidget,
 )
 from aqt.theme import theme_manager
+
+from ..dialogs.info_dialog import CenteredInfoDialog
 
 try:
     from PyQt6.QtSvg import QSvgRenderer
@@ -77,7 +79,7 @@ _FALLBACK_JS = r"""
         'background:rgba(255,255,255,.94)',
         'color:#243021',
         'box-shadow:0 18px 38px rgba(15,23,42,.24)',
-        "font-family:'Poppins',-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif",
+        "font-family:'Allo Variable',-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif",
         'opacity:0',
         'transform:translateY(-10px) scale(.98)',
         'transition:opacity 180ms ease,transform 220ms cubic-bezier(.16,1,.3,1)',
@@ -308,7 +310,7 @@ def brand_message_box(box, title: str = "Onigiri") -> None:
     """)
 
 
-class OnigiriInfoDialog(QDialog):
+class OnigiriInfoDialog(CenteredInfoDialog):
     def __init__(self, message: str, title: str = "Onigiri", parent: Any = None):
         super().__init__(parent)
         title = _branded_title(title)
@@ -441,23 +443,27 @@ class OnigiriInfoDialog(QDialog):
         layout.addLayout(buttons)
 
 
-_open_info_dialogs = set()
+_open_info_dialogs = {}
 
 
 def _open_info_dialog(dialog) -> None:
     """Keep asynchronous native dialogs alive until dismissal or parent close."""
-    _open_info_dialogs.add(dialog)
-
-    def finished(*_args):
-        _open_info_dialogs.discard(dialog)
-        dialog.deleteLater()
-
-    dialog.finished.connect(finished)
-    dialog.destroyed.connect(lambda *_args: _open_info_dialogs.discard(dialog))
+    # A signal closure capturing the dialog can keep its Python wrapper alive
+    # after Qt destroys the window. Capture only its registry key.
+    key = id(dialog)
+    _open_info_dialogs[key] = dialog
+    dialog.finished.connect(dialog.deleteLater)
+    dialog.destroyed.connect(lambda *_args: _open_info_dialogs.pop(key, None))
     try:
-        dialog.open()
+        # open() forces a window-modal sheet on macOS, overriding our move().
+        # show() returns immediately and lets the frameless dialog position itself.
+        modality = (Qt.WindowModality.ApplicationModal if sys.platform == "darwin"
+                    else Qt.WindowModality.WindowModal)
+        dialog.setWindowModality(modality)
+        dialog.show()
     except Exception:
-        finished()
+        _open_info_dialogs.pop(key, None)
+        dialog.deleteLater()
         raise
 
 

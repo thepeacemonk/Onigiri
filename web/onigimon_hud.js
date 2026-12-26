@@ -8,61 +8,28 @@
   const SUPPRESS_STYLE_ID = "onigimon-ankimon-suppress";
 
   const POKEBALL_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<circle cx="12" cy="12" r="9"/>' +
-    '<path d="M3 12h6.2M14.8 12H21"/>' +
-    '<circle cx="12" cy="12" r="2.8"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12.5" r="3"/><path d="M2.6 11.1Q6 12.3 9 12.5M15 12.5Q18 12.3 21.4 11.1"/></svg>';
 
   const BAG_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6 8h12l1 12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L6 8Z"/>' +
-    '<path d="M9 8V6a3 3 0 0 1 6 0v2"/>' +
-    '<path d="M9 13h6"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.887 6.988a5.9 5.9 0 0 0-1.85-.298h-2.074q-.482 0-.945.076m4.869.222c6.185 2.031 8.735 13.808.922 14.777a31 31 0 0 1-7.618 0C.007 20.75 3.194 7.875 10.018 6.766m4.869.222 1.777-4.444-.65-.26a3.98 3.98 0 0 0-3.68.384 3.97 3.97 0 0 1-2.985.59l-.977-.195 1.646 3.703"/></svg>';
 
   const GRIP_SVG =
-    '<svg viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">' +
-    '<circle cx="2.5" cy="3" r="1.2"/><circle cx="7.5" cy="3" r="1.2"/>' +
-    '<circle cx="2.5" cy="8" r="1.2"/><circle cx="7.5" cy="8" r="1.2"/>' +
-    '<circle cx="2.5" cy="13" r="1.2"/><circle cx="7.5" cy="13" r="1.2"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
 
   const CYCLE_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M21 12a9 9 0 0 0-15-6.7L3 8"/>' +
-    '<path d="M3 3v5h5"/>' +
-    '<path d="M3 12a9 9 0 0 0 15 6.7L21 16"/>' +
-    '<path d="M16 16h5v5"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 2.474A15 15 0 0 1 18.548 6.2a.48.48 0 0 1-.297.515l-.181.07M6.5 21.527A15 15 0 0 1 5.45 17.8a.48.48 0 0 1 .297-.515l.182-.07M14.5 7.67a15 15 0 0 0 3.57-.884m0 0a8 8 0 0 0-13.912 6.797m15.75-2.79A8 8 0 0 1 5.93 17.215m3.57-.885a15 15 0 0 0-3.57.884"/></svg>';
 
   const MINIMIZE_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6 12h12"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>';
 
   const BELL_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>' +
-    '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.159 17.724a60 60 0 0 1-3.733-.297 1.587 1.587 0 0 1-1.33-2.08c.161-.485.324-.963.367-1.478l.355-4.26a7.207 7.207 0 0 1 14.365 0l.355 4.262c.043.515.206.993.367 1.479a1.587 1.587 0 0 1-1.33 2.077 60 60 0 0 1-3.732.297m-5.684 0q2.841.135 5.684 0m-5.684 0v.434a2.842 2.842 0 1 0 5.684 0v-.434"/></svg>';
 
   const BELL_OFF_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/>' +
-    '<path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/>' +
-    '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>' +
-    '<path d="m2 2 20 20"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.466 17.534 3 21m3.466-3.466L17.914 6.086M6.466 17.534a60 60 0 0 1-1.04-.107 1.587 1.587 0 0 1-1.33-2.08c.161-.485.324-.963.367-1.478l.355-4.26a7.207 7.207 0 0 1 13.096-3.523M21 3l-3.086 3.086m1.285 3.71.34 4.075c.042.515.205.993.366 1.479a1.587 1.587 0 0 1-1.33 2.077 60 60 0 0 1-7.366.36L9.495 19.5a2.842 2.842 0 0 0 5.348-1.342v-.346"/></svg>';
 
   const DEFEAT_SWORD_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>' +
     '<path d="M13 19l6-6"/>' +
@@ -71,13 +38,10 @@
     "</svg>";
 
   const VICTORY_CROWN_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M3 18h18l-2-11-5 4-2-6-2 6-5-4-2 11Z"/>' +
-    "</svg>";
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.23 21.5a20.6 20.6 0 0 0-14.46 0m15.172-3.793L22.426 6.94c.143-.616-.61-1.034-1.058-.587-2.555 2.556-6.89 1.666-8.232-1.69l-.765-1.912a.4.4 0 0 0-.742 0l-.765 1.912C9.522 8.02 5.186 8.91 2.631 6.353c-.447-.447-1.2-.03-1.058.587l2.485 10.767a22.62 22.62 0 0 1 15.884 0Z"/></svg>';
 
   const FAINT_SWIRL_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M12 22a10 10 0 1 1 8.5-4.7"/>' +
     '<path d="m9 9 6 6"/>' +
@@ -564,6 +528,8 @@
     const owned = document.createElement("span");
     owned.className = "oh-owned";
     owned.innerHTML = POKEBALL_SVG;
+    owned.title = labels().caughtLabel;
+    owned.setAttribute("aria-label", labels().caughtLabel);
     owned.hidden = true;
 
     const idSpan = document.createElement("span");
@@ -1047,8 +1013,11 @@
     }
   }
 
+  const shakeCleanups = new WeakMap();
+
   function triggerShake(spriteEl) {
     if (!spriteEl || (els && els.shell && els.shell.classList.contains("is-static"))) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     if (
       spriteEl.classList.contains("is-victory-hop") ||
       spriteEl.classList.contains("is-victory-flourish") ||
@@ -1060,12 +1029,23 @@
     ) {
       return;
     }
-    spriteEl.classList.remove("is-shaking");
-    void spriteEl.offsetWidth;
+    const previous = shakeCleanups.get(spriteEl);
+    if (previous) {
+      previous();
+      // Only a restart needs to flush the previous animation's style.
+      void spriteEl.offsetWidth;
+    }
     spriteEl.classList.add("is-shaking");
-    const clear = () => spriteEl.classList.remove("is-shaking");
-    spriteEl.addEventListener("animationend", clear, { once: true });
-    window.setTimeout(clear, 420);
+    const clear = (event) => {
+      if (event && event.animationName !== "oh-hit-shake") return;
+      window.clearTimeout(timer);
+      spriteEl.removeEventListener("animationend", clear);
+      spriteEl.classList.remove("is-shaking");
+      shakeCleanups.delete(spriteEl);
+    };
+    const timer = window.setTimeout(clear, 420);
+    shakeCleanups.set(spriteEl, clear);
+    spriteEl.addEventListener("animationend", clear);
   }
 
   function renderInspectDialog(side) {
@@ -1977,6 +1957,8 @@
       themeObserver = null;
     }
     if (els && els.host) {
+      shakeCleanups.get(els.main.sprite)?.();
+      shakeCleanups.get(els.enemy.sprite)?.();
       els.host.remove();
     }
     els = null;

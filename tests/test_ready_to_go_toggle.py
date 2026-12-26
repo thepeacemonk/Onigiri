@@ -70,7 +70,7 @@ class ReadyToGoToggleTests(unittest.TestCase):
         renderer_src = (ADDON_ROOT / "rendering" / "onigiri_renderer.py").read_text(encoding="utf-8")
         self.assertIn("if not _ready_to_go().is_enabled():", renderer_src)
 
-        kome_js = (ADDON_ROOT / "things_theme" / "web" / "sidebar.js").read_text(encoding="utf-8")
+        kome_js = (ADDON_ROOT / "kome_theme" / "web" / "sidebar.js").read_text(encoding="utf-8")
         self.assertIn("if (sidebarOpts.ready !== false) aside.appendChild(buildReadyToGo());", kome_js)
 
         settings_js = (ADDON_ROOT / "web" / "settings.js").read_text(encoding="utf-8")

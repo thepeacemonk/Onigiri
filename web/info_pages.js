@@ -11,14 +11,6 @@
         });
     });
 
-    const avatar = document.querySelector('[data-eye-tracker]');
-    if (avatar && typeof window.EyeTracker === 'function') {
-        new window.EyeTracker(avatar, {
-            frame: document.querySelector('.info-scroll'),
-            reactions: document.querySelectorAll('[data-donation]')
-        });
-    }
-
     const opening = document.getElementById('opening-phrase');
     const phrases = document.querySelectorAll('#donation-phrases span');
     if (!opening || !phrases.length) return;

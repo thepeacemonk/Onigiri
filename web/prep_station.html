@@ -16,7 +16,7 @@
 html, body {
   width: 100%; height: 100%; margin: 0; overflow: hidden;
   background: var(--bg) !important; color: var(--fg) !important;
-  font: 13px 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font: 13px 'Allo Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 button, input, textarea { font: inherit; }
 button { border: 0; color: inherit; cursor: pointer; }
@@ -139,7 +139,7 @@ html body .section-head h2 {
 html body .empty h2 { margin: 0; color: var(--fg) !important; font-size: 21px; letter-spacing: -.035em; }
 .empty > p { max-width: 500px; margin: 8px auto 22px; color: var(--fg3); font-size: 12px; line-height: 1.6; }
 .empty-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 auto 22px; }
-.empty-step { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 999px; background: var(--surface2); color: var(--fg2); font-size: 10px; text-align: left; }
+.empty-step { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 999px; background: var(--surface2); color: var(--fg2); font-size: 10px; text-align: start; }
 .empty-step b { width: 21px; height: 21px; display: grid; place-items: center; flex: 0 0 21px; border-radius: 50%; background: var(--surface); color: var(--accent) !important; font-size: 10px; }
 .empty .button { min-width: 132px; }
 .detail { max-width: 930px; margin: auto; }
@@ -223,13 +223,13 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .color-trigger { min-width: 116px; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 11px; border-radius: 999px !important; background: var(--surface2) !important; color: var(--fg2); }
 .color-trigger i { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; background: var(--swatch); outline: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); outline-offset: -1px; }
 .color-trigger span { font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.icon-trigger { width: 100%; min-height: 46px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 14px !important; background: var(--bg) !important; text-align: left; }
+.icon-trigger { width: 100%; min-height: 46px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 14px !important; background: var(--bg) !important; text-align: start; }
 .icon-trigger:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--bg)) !important; }
 .icon-trigger .exam-icon { width: 28px; height: 28px; flex-basis: 28px; border-radius: 9px; }
 .icon-trigger-copy { display: grid; gap: 1px; min-width: 0; }
 .icon-trigger-copy b { color: var(--fg); font-size: 11px; font-weight: 700; }
 .icon-trigger-copy span { color: var(--fg3); font-size: 9px; }
-.icon-trigger-arrow { margin-left: auto; color: var(--fg3); font-size: 17px; line-height: 1; }
+.icon-trigger-arrow { margin-inline-start: auto; color: var(--fg3); font-size: 17px; line-height: 1; }
 .icon-modal-backdrop { position: fixed; z-index: 40; inset: 0; display: grid; place-items: center; padding: 16px; background: #0007; }
 .icon-modal-backdrop.is-closing { pointer-events: none; }
 .icon-modal { width: min(510px, 100%); height: min(610px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--fg); box-shadow: none; }
@@ -455,7 +455,7 @@ function deckLeaf(name) { return String(name || '').split('::').pop(); }
 function deckByName(name) { return (ctx.deckOptions || []).find(deck => deck.name === name) || { name, label: deckLeaf(name), icon: 'system-unavailable:deck.svg', iconColor: ctx.accent }; }
 function iconCatalog() {
   const emojis = Object.entries(ctx.emojiSprites || {}).map(([value, asset]) => ({ value: 'emoji:' + value, label: value + ' ' + String(asset || '').replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ') + ' emoji' }));
-  const systems = (ctx.systemIcons || []).map(value => ({ value: 'system:' + value, label: value.replace(/\.svg$/i, '').replace(/[-_]/g, ' ') }));
+  const systems = (ctx.systemIcons || []).map(value => ({ value: 'system:' + value, label: value.replace(/\.svg$/i, '').replace(/[-_]/g, ' '), group: ((ctx.systemIconGroups || {})[value] || 'solid') }));
   const custom = (ctx.customIcons || []).map(value => ({ value, label: value.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ') }));
   return [['Emoji', emojis], ['Icons', systems], ['Custom', custom]];
 }
@@ -470,7 +470,16 @@ function renderIconPicker(root, query, selected, sectionIndex) {
   const needle = String(query || '').trim().toLowerCase();
   results.innerHTML = '';
   const catalog = iconCatalog();
-  const sections = sectionIndex == null ? catalog : [catalog[sectionIndex]].filter(Boolean);
+  const rawSections = sectionIndex == null ? catalog : [catalog[sectionIndex]].filter(Boolean);
+  const sections = [];
+  rawSections.forEach(([label, items]) => {
+    if (label === 'Icons') {
+      sections.push(['Solid', items.filter(item => item.group !== 'duoicons')]);
+      sections.push(['DuoIcons', items.filter(item => item.group === 'duoicons')]);
+    } else {
+      sections.push([label, items]);
+    }
+  });
   let shown = 0;
   sections.forEach(([label, items]) => {
     const matches = items.filter(item => !needle || (item.label + ' ' + item.value).toLowerCase().includes(needle)).slice(0, 84);
@@ -649,7 +658,7 @@ function home() {
   const week = Object.assign({ counts: [], labels: [], series: {}, elapsed: new Date().getDay() || 7 }, ctx.week || {});
   const plans = ctx.plans || [];
   const add = `<button class="card add" id="add"><strong>＋</strong><span>${esc(t('prep_new_plan', 'New Plan'))}</span></button>`;
-  const cards = plans.length ? `<section class="grid">${plans.map(card).join('')}${add}</section>` : `<section class="empty"><div class="empty-mark"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" fill="none"></path><path fill="currentColor" d="M12.001 2a4.75 4.75 0 0 0-4.163 2.46a3.73 3.73 0 0 0-2.723 6.86l.425.245V20c0 .414.336.75.75.75h11.352a.75.75 0 0 0 .75-.75v-8.397l.494-.284a3.73 3.73 0 0 0-2.723-6.86A4.75 4.75 0 0 0 12 2M8.944 5.645a3.252 3.252 0 0 1 6.114-.001a.75.75 0 0 0 1.023.424a2.23 2.23 0 0 1 2.055 3.952l-.869.5a.75.75 0 0 0-.375.65v4.33H7.04v-4.368a.75.75 0 0 0-.375-.65l-.8-.461a2.23 2.23 0 0 1 2.056-3.952a.75.75 0 0 0 1.023-.424M7.04 17h9.852v2.25H7.04z"></path></svg></div><h2>${esc(t('prep_empty_title', 'Start with one exam.'))}</h2><p>${esc(t('prep_empty_desc', 'Add the decks you want to keep in view; the pace will update from your reviews.'))}</p><div class="empty-steps"><span class="empty-step"><b>1</b>${esc(t('prep_empty_exam_step', 'Choose the exam date'))}</span><span class="empty-step"><b>2</b>${esc(t('prep_empty_decks_step', 'Select study decks'))}</span><span class="empty-step"><b>3</b>${esc(t('prep_empty_goal_step', 'Set a maturity goal'))}</span></div><button class="button primary" id="empty-add">＋ ${esc(t('prep_new_plan', 'New Plan'))}</button></section>`;
+  const cards = plans.length ? `<section class="grid">${plans.map(card).join('')}${add}</section>` : `<section class="empty"><div class="empty-mark"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4m-4 0v-3m0 3H7m7 0v-5m0 5h3m0 0v1.6c0 .84 0 1.26-.163 1.581a1.5 1.5 0 0 1-.656.656c-.32.163-.74.163-1.581.163H9.4c-.84 0-1.26 0-1.581-.163a1.5 1.5 0 0 1-.656-.656C7 19.861 7 19.441 7 18.6V17m10 0v-2.027a4.5 4.5 0 1 0-1.116-8.931 4.002 4.002 0 0 0-7.768 0A4.5 4.5 0 1 0 7 14.972V17"/></svg></div><h2>${esc(t('prep_empty_title', 'Start with one exam.'))}</h2><p>${esc(t('prep_empty_desc', 'Add the decks you want to keep in view; the pace will update from your reviews.'))}</p><div class="empty-steps"><span class="empty-step"><b>1</b>${esc(t('prep_empty_exam_step', 'Choose the exam date'))}</span><span class="empty-step"><b>2</b>${esc(t('prep_empty_decks_step', 'Select study decks'))}</span><span class="empty-step"><b>3</b>${esc(t('prep_empty_goal_step', 'Set a maturity goal'))}</span></div><button class="button primary" id="empty-add">＋ ${esc(t('prep_new_plan', 'New Plan'))}</button></section>`;
   app.innerHTML = `<header class="top"><div><div class="eyebrow">${esc(t('prep_study_plans_eyebrow', 'STUDY PLANS'))}</div><h1 class="title">${esc(t('prep_station_title', 'Prep Station'))}</h1></div><button class="button primary" id="new">＋ ${esc(t('prep_new_plan', 'New Plan'))}</button></header>
     ${plans.length ? `<section class="weekly">${barChart(week, 'week')}</section>` : ''}${cards}`;
   if (plans.length) bindBarHover(app, week);

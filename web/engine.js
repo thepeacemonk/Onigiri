@@ -102,12 +102,12 @@ window.OnigiriEngine = {
 
         this.bindEvents();
         this.bindDeckSearchControls();
-        this.observeMutations();
         this.bindGlobalSelectionKeys();
         this.initSidebarProfileMetrics();
 
         // Initial processing of already loaded nodes
-        this.processNewNodes(document.querySelectorAll('tr.deck, a.collapse'));
+        this.processNewNodes([document.body]);
+        this.observeMutations();
         this.restoreScrollPosition();
     },
 
@@ -343,11 +343,12 @@ window.OnigiriEngine = {
         const tableBody = this.deckListContainer.querySelector('table.deck-table tbody');
         if (!tableBody) return;
 
+        this._dndEnd(false);
+        this._lastMouseTarget = null;
         this.deckListContainer.classList.add('scroll-restoring');
 
-        const previousIds = new Set(
-            Array.from(tableBody.querySelectorAll('tr.deck[data-did]')).map(row => row.dataset.did)
-        );
+        const previousIds = new Set();
+        tableBody.querySelectorAll('tr.deck[data-did]').forEach(row => previousIds.add(row.dataset.did));
         // Release strong references to rows about to be detached by innerHTML.
         this.currentHoveredRow = null;
         this.controllerFocusedRow = null;
@@ -356,13 +357,12 @@ window.OnigiriEngine = {
         tableBody.querySelectorAll('tr.deck[data-did]').forEach((row) => {
             if (!previousIds.has(row.dataset.did)) {
                 row.classList.add('deck-row-appear');
-                row.addEventListener('animationend', () => row.classList.remove('deck-row-appear'), { once: true });
             }
         });
 
+        // Process this subtree once. children is a live HTMLCollection without forEach.
+        this.processNewNodes([tableBody]);
         this.restoreScrollPosition();
-        this.processNewNodes(tableBody.children); // Process new nodes (for collapse icons etc.)
-        this.updateMultiSelectionVisuals();
 
         if (typeof window.updateDeckLayouts === 'function') {
             window.updateDeckLayouts();
@@ -373,7 +373,8 @@ window.OnigiriEngine = {
             this._deckObserver.takeRecords();
         }
 
-        setTimeout(() => {
+        clearTimeout(this._scrollRestoreTimer);
+        this._scrollRestoreTimer = setTimeout(() => {
             this.deckListContainer.classList.remove('scroll-restoring');
         }, 50);
     },
@@ -723,6 +724,10 @@ window.OnigiriEngine = {
         this.deckListContainer.dataset.engineBound = 'true';
         this.applyFilterButtonStates();
 
+        this.deckListContainer.addEventListener('animationend', (event) => {
+            if (event.animationName === 'deckRowAppear') event.target.classList.remove('deck-row-appear');
+        });
+
         // Prevent native browser range text selection on Shift/Ctrl/Cmd+Click.
         this.deckListContainer.addEventListener('mousedown', (event) => {
             this.handleOrganizingDeckMouseDown(event);
@@ -797,7 +802,10 @@ window.OnigiriEngine = {
                 return;
             }
 
-            if (target.closest('.drag-handle')) return;
+            if (target.closest('.drag-handle')) {
+                event.stopPropagation();
+                return;
+            }
 
             // Case 4: Click was on the deck row itself. Handle double-click to study.
             // This part of the listener will only be reached if the click was NOT on a collapse icon
@@ -870,8 +878,19 @@ window.OnigiriEngine = {
             }, true);
         }
 
-        this._boundDndMove = (event) => this._dndMove(event);
-        this._boundDndEnd = (event) => this._dndEnd(event);
+        // Delegate to the stable container instead of binding each new handle.
+        this.deckListContainer.addEventListener('pointerdown', (event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            const handle = event.target.closest('.drag-handle');
+            if (handle) this._dndStart(event, handle);
+        });
+        this._boundDndMove = (event) => {
+            if (event.pointerId === this._dnd?.pointerId) this._dndMove(event);
+        };
+        this._boundDndEnd = (event) => {
+            if (event.pointerId === this._dnd?.pointerId) this._dndEnd(event.type === 'pointerup');
+        };
+        this._cancelDrag = () => this._dndEnd(false);
     },
 
     applyFilterButtonStates: function () {
@@ -958,10 +977,13 @@ window.OnigiriEngine = {
         }
 
         const rect = row.getBoundingClientRect();
+        const rows = this.visibleDeckRows();
         const sourceRows = (this._multiSelectedDecks.size > 1 && this._multiSelectedDecks.has(row.dataset.did))
-            ? this.visibleDeckRows().filter(item => this._multiSelectedDecks.has(item.dataset.did))
+            ? rows.filter(item => this._multiSelectedDecks.has(item.dataset.did))
             : [row];
         const sourceIds = sourceRows.map(item => item.dataset.did);
+        const sources = new Set(sourceRows);
+        const targets = rows.filter(item => !sources.has(item) && item.getClientRects().length);
         sourceRows.forEach(item => item.classList.add('is-dragging'));
         document.body.classList.add('onigiri-is-dragging');
         const ghost = this._dndCreateGhost(row);
@@ -978,9 +1000,11 @@ window.OnigiriEngine = {
             sourceRow: row,
             sourceRows,
             sourceIds,
+            targets,
             ghostEl: ghost,
             offsetX: Math.max(18, Math.min(event.clientX - rect.left, rect.width - 18)),
             offsetY: event.clientY - rect.top,
+            lastClientX: event.clientX,
             lastClientY: event.clientY,
             lastTargetRow: null,
             lastInsertType: null,
@@ -995,12 +1019,17 @@ window.OnigiriEngine = {
         window.addEventListener('pointermove', this._boundDndMove, { passive: false });
         window.addEventListener('pointerup', this._boundDndEnd);
         window.addEventListener('pointercancel', this._boundDndEnd);
+        handle.addEventListener('lostpointercapture', this._boundDndEnd);
+        window.addEventListener('blur', this._cancelDrag);
+        window.addEventListener('pagehide', this._cancelDrag);
     },
 
     _dndAutoScroll: function () {
+        this._autoScrollRaf = 0;
         if (!this._dnd || !this.deckListContainer) return;
         const rect = this.deckListContainer.getBoundingClientRect();
         const y = this._dnd.lastClientY;
+        const previous = this.deckListContainer.scrollTop;
         const zone = 48;
         const maxSpeed = 12;
         if (y >= rect.top && y - rect.top < zone) {
@@ -1008,7 +1037,10 @@ window.OnigiriEngine = {
         } else if (y <= rect.bottom && rect.bottom - y < zone) {
             this.deckListContainer.scrollTop += Math.ceil(maxSpeed * (1 - (rect.bottom - y) / zone));
         }
-        this._autoScrollRaf = requestAnimationFrame(() => this._dndAutoScroll());
+        // Stop scheduling frames at rest. A new pointer move restarts scrolling.
+        if (this.deckListContainer.scrollTop !== previous) {
+            this._dndApplyMove(this._dnd.lastClientX, y);
+        }
     },
 
     _dndMove: function (event) {
@@ -1028,33 +1060,27 @@ window.OnigiriEngine = {
     _dndApplyMove: function (clientX, clientY) {
         const state = this._dnd;
         if (!state) return;
+        state.lastClientX = clientX;
         state.lastClientY = clientY;
+        if (!this._autoScrollRaf) {
+            this._autoScrollRaf = requestAnimationFrame(() => this._dndAutoScroll());
+        }
 
-        // Read all row rects before any DOM/style writes to avoid layout thrashing.
-        const sourceSet = state._sourceSet || (state._sourceSet = new Set(state.sourceIds || [state.sourceRow.dataset.did]));
-        const rows = Array.from(this.deckListContainer.querySelectorAll('tr.deck[data-did]'))
-            .filter(row => !sourceSet.has(row.dataset.did));
+        // Deck rows are vertically ordered. Keep their identities for this drag,
+        // but read current bounds so scrolling and variable row heights still work.
+        const rows = state.targets;
         let targetRow = null;
         let targetRect = null;
-        let firstRect = null;
-        let lastRect = null;
-        for (let i = 0; i < rows.length; i++) {
-            const rect = rows[i].getBoundingClientRect();
-            if (i === 0) firstRect = rect;
-            if (i === rows.length - 1) lastRect = rect;
-            if (clientY >= rect.top && clientY <= rect.bottom) {
-                targetRow = rows[i];
+        let low = 0, high = rows.length - 1;
+        while (low <= high) {
+            const mid = (low + high) >> 1;
+            const rect = rows[mid].getBoundingClientRect();
+            if (clientY < rect.top && mid > 0) high = mid - 1;
+            else if (clientY > rect.bottom && mid < rows.length - 1) low = mid + 1;
+            else {
+                targetRow = rows[mid];
                 targetRect = rect;
                 break;
-            }
-        }
-        if (!targetRow && rows.length) {
-            if (firstRect && clientY < firstRect.top) {
-                targetRow = rows[0];
-                targetRect = firstRect;
-            } else if (lastRect && clientY > lastRect.bottom) {
-                targetRow = rows[rows.length - 1];
-                targetRect = lastRect;
             }
         }
 
@@ -1068,7 +1094,12 @@ window.OnigiriEngine = {
         state.ghostEl.style.top = `${clientY - state.offsetY}px`;
         state.ghostEl.style.left = `${clientX - state.offsetX}px`;
 
-        if (targetRow === state.lastTargetRow && insertType === state.lastInsertType) return;
+        if (targetRow === state.lastTargetRow && insertType === state.lastInsertType) {
+            if (state.placeholder) {
+                state.placeholder.style.top = `${(insertType === 'before' ? targetRect.top : targetRect.bottom) - 2}px`;
+            }
+            return;
+        }
 
         if (state.lastTargetRow) {
             state.lastTargetRow.classList.remove('drag-over-target', 'drop-before', 'drop-after');
@@ -1110,9 +1141,12 @@ window.OnigiriEngine = {
         return line;
     },
 
-    _dndEnd: function () {
+    _dndEnd: function (commit) {
         if (!this._dnd) return;
         const state = this._dnd;
+        if (commit && this._dndPendingPoint) {
+            this._dndApplyMove(this._dndPendingPoint.x, this._dndPendingPoint.y);
+        }
         if (this._autoScrollRaf) {
             cancelAnimationFrame(this._autoScrollRaf);
             this._autoScrollRaf = null;
@@ -1127,11 +1161,13 @@ window.OnigiriEngine = {
         document.body.classList.remove('onigiri-is-dragging');
         (state.sourceRows || [state.sourceRow]).forEach(row => row.classList.remove('is-dragging'));
         if (state.placeholder) state.placeholder.remove();
-        this.deckListContainer.querySelectorAll('.drag-over-target, .drop-before, .drop-after')
-            .forEach(row => row.classList.remove('drag-over-target', 'drop-before', 'drop-after'));
+        state.lastTargetRow?.classList.remove('drag-over-target', 'drop-before', 'drop-after');
         window.removeEventListener('pointermove', this._boundDndMove);
         window.removeEventListener('pointerup', this._boundDndEnd);
         window.removeEventListener('pointercancel', this._boundDndEnd);
+        state.handle.removeEventListener('lostpointercapture', this._boundDndEnd);
+        window.removeEventListener('blur', this._cancelDrag);
+        window.removeEventListener('pagehide', this._cancelDrag);
         if (state.handle && state.handle.releasePointerCapture && state.pointerId !== undefined) {
             try {
                 state.handle.releasePointerCapture(state.pointerId);
@@ -1142,7 +1178,8 @@ window.OnigiriEngine = {
         this._dnd = null;
 
         const targetRow = state.lastTargetRow;
-        if (!targetRow || targetRow === state.sourceRow) return;
+        if (!commit || !targetRow?.isConnected || targetRow === state.sourceRow) return;
+        if (state.sourceRows.some(row => !row.isConnected)) return;
 
         const sourceDids = state.sourceIds || [state.sourceRow.dataset.did];
         const sourceDid = sourceDids[0];
@@ -1180,18 +1217,23 @@ window.OnigiriEngine = {
     observeMutations: function () {
         let layoutRaf = 0;
         const observer = new MutationObserver((mutations) => {
-            let needsLayout = false;
-            mutations.forEach(mutation => {
-                if (mutation.type === 'childList') {
-                    if (mutation.addedNodes.length > 0) {
-                        this.processNewNodes(mutation.addedNodes);
-                        needsLayout = true;
-                    } else if (mutation.removedNodes.length > 0) {
-                        needsLayout = true;
-                    }
+            const added = [];
+            for (const mutation of mutations) {
+                // Only structural changes to the row list invalidate the drag
+                // targets. Changing a count or icon within a cell is harmless.
+                if (this._dnd && !mutation.target.closest('tr.deck')) this._dndEnd(false);
+                for (const node of mutation.addedNodes) {
+                    if (node.nodeType === Node.ELEMENT_NODE && node.isConnected) added.push(node);
                 }
-            });
-            if (needsLayout && !layoutRaf && typeof window.updateDeckLayouts === 'function') {
+            }
+            if (this._dnd && !this._dnd.handle.isConnected) this._dndEnd(false);
+            if (!this._lastMouseTarget?.isConnected) this._lastMouseTarget = null;
+            if (!this.currentHoveredRow?.isConnected) this.currentHoveredRow = null;
+            if (!this.controllerFocusedRow?.isConnected) this.controllerFocusedRow = null;
+            // One selection refresh per batch, even when many rows were appended.
+            if (added.length) this.processNewNodes(added);
+            observer.takeRecords();
+            if (!layoutRaf && typeof window.updateDeckLayouts === 'function') {
                 layoutRaf = requestAnimationFrame(() => {
                     layoutRaf = 0;
                     window.updateDeckLayouts();
@@ -1205,6 +1247,8 @@ window.OnigiriEngine = {
             subtree: true,
         });
         window.addEventListener('pagehide', () => {
+            clearTimeout(this._scrollRestoreTimer);
+            clearTimeout(this._searchDebounceTimer);
             if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
             observer.disconnect();
             if (this._deckObserver === observer) this._deckObserver = null;
@@ -1213,6 +1257,7 @@ window.OnigiriEngine = {
 
     /** Processes a list of new nodes, classifying icons and adding styles. */
     processNewNodes: function (nodes) {
+        let handleTemplate;
         nodes.forEach(node => {
             if (node.nodeType !== Node.ELEMENT_NODE) return;
 
@@ -1227,30 +1272,27 @@ window.OnigiriEngine = {
                     this.classifyCollapseIcon(el);
                 } else if (el.matches('tr.deck')) {
                     el.draggable = false;
-                    el.setAttribute('draggable', 'false');
                     const clickableCell = el.querySelector('td.decktd');
                     if (clickableCell) clickableCell.style.cursor = 'pointer';
                     el.querySelectorAll('a, img').forEach(child => {
                         child.draggable = false;
-                        child.setAttribute('draggable', 'false');
                     });
                     if (clickableCell && !el.querySelector('.drag-handle')) {
-                        const handle = document.createElement('span');
-                        handle.className = 'drag-handle';
-                        handle.title = ONIGIRI_T('drag_to_reorder_or_move', 'Drag to reorder or move');
-                        handle.innerHTML = '<svg viewBox="0 0 48 48" width="12" height="12" fill="currentColor" aria-hidden="true"><circle cx="16" cy="12" r="4"/><circle cx="32" cy="12" r="4"/><circle cx="16" cy="24" r="4"/><circle cx="32" cy="24" r="4"/><circle cx="16" cy="36" r="4"/><circle cx="32" cy="36" r="4"/></svg>';
-                        handle.style.touchAction = 'none';
-                        handle.addEventListener('pointerdown', (event) => {
-                            if (event.pointerType === 'mouse' && event.button !== 0) return;
-                            this._dndStart(event, handle);
-                        });
-                        handle.addEventListener('click', event => event.stopPropagation());
-                        clickableCell.prepend(handle);
+                        if (!handleTemplate) {
+                            handleTemplate = document.createElement('span');
+                            handleTemplate.className = 'drag-handle';
+                            handleTemplate.title = ONIGIRI_T('drag_to_reorder_or_move', 'Drag to reorder or move');
+                            handleTemplate.innerHTML = '<svg width="12" height="12" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
+                            handleTemplate.style.touchAction = 'none';
+                        }
+                        clickableCell.prepend(handleTemplate.cloneNode(true));
                     }
                 }
             });
         });
-        this.updateMultiSelectionVisuals();
+        // New rows start unselected. Clearing a selection refreshes the
+        // existing rows separately in clearMultiSelection/toggleMultiSelection.
+        if (this._multiSelectedDecks.size) this.updateMultiSelectionVisuals();
     },
 
     iconUrl: function (name) {
@@ -1315,7 +1357,7 @@ window.OnigiriEngine = {
         if (item.selected) {
             const check = document.createElement('span');
             check.className = 'quick-menu-check';
-            check.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+            check.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 12.5 4.517 5.225.4-.701a28.6 28.6 0 0 1 8.7-9.42L20 7"/></svg>';
             row.appendChild(check);
         }
         row.addEventListener('click', () => {
@@ -1343,7 +1385,7 @@ window.OnigiriEngine = {
 
         const arrow = document.createElement('span');
         arrow.className = 'quick-menu-arrow';
-        arrow.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        arrow.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18a30.6 30.6 0 0 0 5.817-5.49.8.8 0 0 0 0-1.02A30.6 30.6 0 0 0 9 6"/></svg>';
         row.appendChild(arrow);
 
         const submenu = document.createElement('div');

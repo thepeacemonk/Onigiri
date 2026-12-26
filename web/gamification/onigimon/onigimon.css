@@ -1,14 +1,9 @@
 /* Onigimon follows the same flat surface system used by Settings Web and Nook Level. */
 @font-face {
-  font-family: Onigimon Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf');
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: Onigimon Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Bold.ttf');
-  font-weight: 700;
+  font-family: 'Allo Variable';
+  src: url('../../../system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
   font-display: swap;
 }
 
@@ -68,7 +63,7 @@ body.night_mode {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 14px/1.6 'Onigimon Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 14px/1.6 'Allo Variable', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 button,
 input { font: inherit; }
@@ -274,7 +269,7 @@ p { margin: 0; }
   border-radius: 0 !important;
   background: transparent !important;
   color: var(--ink);
-  text-align: left;
+  text-align: start;
   box-shadow: none !important;
 }
 .status-row > span {
@@ -515,7 +510,7 @@ p { margin: 0; }
   height: 12px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.5;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -652,7 +647,7 @@ p { margin: 0; }
 .backpack-item-count {
   position: absolute;
   top: 8px;
-  right: 8px;
+  inset-inline-end: 8px;
   color: var(--muted);
   font-size: 8px;
   font-weight: 700;
@@ -785,7 +780,7 @@ p { margin: 0; }
 .close-btn {
   position: absolute;
   top: 15px;
-  right: 15px;
+  inset-inline-end: 15px;
   width: 28px;
   height: 28px;
   padding: 0;

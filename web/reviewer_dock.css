@@ -296,7 +296,6 @@
   pointer-events: none;
   opacity: 0;
   transition: opacity 150ms ease;
-  will-change: left, top, width, height, border-radius;
 }
 
 :host(.night-mode) #onigiri-reviewer-header.is-island .onigiri-dock-indicator,

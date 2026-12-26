@@ -10,7 +10,7 @@ from ..core import config
 from ..integrations import fsrs_helper_integration
 from . import onigiri_renderer
 from ..decks import tree_updater as deck_tree_updater
-from ..core.translations import tr
+from ..core.translations import tr, web_direction_script
 
 
 def render_deck_browser(deck_browser: DeckBrowser, reuse: bool = False) -> None:
@@ -70,12 +70,7 @@ def render_deck_browser(deck_browser: DeckBrowser, reuse: bool = False) -> None:
     )
     search_title = html.escape(tr("search_decks", "Search decks"), quote=True)
     close_icon = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14"
-             viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="2.2" stroke-linecap="round"
-             stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-        </svg>
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 18 6-6m0 0 6-6m-6 6L6 6m6 6 6 6"/></svg>
     """
     body = f"""
     <div class="container modern-main-menu onigiri-shima">
@@ -119,6 +114,7 @@ def render_deck_browser(deck_browser: DeckBrowser, reuse: bool = False) -> None:
             </div>
         </main>
     </div>
+    {web_direction_script()}
     <script>
         window.ONIGIRI_CONFIG = {json.dumps(js_config)};
         document.addEventListener('DOMContentLoaded', function () {{

@@ -54,8 +54,8 @@ def _storage_integrity_check():
 
                 notify_warning("\n\n".join(notices), title=tr("onigiri_storage_notice"), blocking=False)
 
-        # Finish Anki's profile hooks before presenting UI. The warning uses
-        # open(), so it cannot run a nested event loop during initialization.
+        # Finish Anki's profile hooks before showing the warning without a
+        # nested event loop during initialization.
         QTimer.singleShot(0, show_storage_notices)
     except Exception as e:
         print(f"[Onigiri] storage integrity check failed: {e}")
@@ -83,7 +83,7 @@ from .api import sidebar as sidebar_api
 from .api import bento as bento_api
 from .integrations import fsrs_helper_integration
 from .rendering import learner_stats_widget
-from .integrations import kioku, mac_titlebar
+from .integrations import kioku, mac_app_icon, mac_titlebar
 from .core.sync import onigiri_sync
 
 addon_path = os.path.dirname(__file__)
@@ -91,46 +91,46 @@ addon_package = mw.addonManager.addonFromModule(__name__)
 user_files_root = f"/_addons/{addon_package}/user_files"
 web_assets_root = f"/_addons/{addon_package}/web"
 
-_things_theme_module = None
-_things_theme_load_failed = False
+_kome_theme_module = None
+_kome_theme_load_failed = False
 
 
-def _load_things_theme():
+def _load_kome_theme():
     """Load the optional renderer lazily so Classic stays version-safe."""
-    global _things_theme_module, _things_theme_load_failed
-    if _things_theme_module is not None:
-        return _things_theme_module
-    if _things_theme_load_failed:
+    global _kome_theme_module, _kome_theme_load_failed
+    if _kome_theme_module is not None:
+        return _kome_theme_module
+    if _kome_theme_load_failed:
         return None
     try:
-        from . import things_theme as module
+        from . import kome_theme as module
 
-        _things_theme_module = module
+        _kome_theme_module = module
         return module
     except Exception as exc:
-        _things_theme_load_failed = True
+        _kome_theme_load_failed = True
         print(f"[Onigiri] Kome unavailable; using Classic: {exc}")
         return None
 
 
-def _close_things_inline_embeds(clear_caches: bool = False):
+def _close_kome_inline_embeds(clear_caches: bool = False):
     """Close any open Kome inline embed overlays without importing Kome lazily."""
-    mod = _things_theme_module
+    mod = _kome_theme_module
     if mod is None:
         return
     try:
         fn = getattr(mod, "close_all_inline_embeds", None)
         if callable(fn):
             fn(clear_caches=clear_caches)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[Onigiri] Failed to close Kome inline embeds: {exc}")
 
 
-def _things_theme_selected(conf=None):
+def _kome_theme_selected(conf=None):
     conf = conf if isinstance(conf, dict) else config.get_config_readonly()
     return (
         conf.get("onigiri_ui_theme", "classic") == "things3"
-        and _load_things_theme() is not None
+        and _load_kome_theme() is not None
     )
 
 
@@ -283,8 +283,8 @@ def inject_menu_files(web_content, context):
     should_hide = conf.get("hideNativeHeaderAndBottomBar", False) or (
         is_shima and mw.state == "deckBrowser"
     )
-    if _things_theme_selected(conf) and is_deck_browser:
-        _load_things_theme().on_webview_will_set_content(web_content, context)
+    if _kome_theme_selected(conf) and is_deck_browser:
+        _load_kome_theme().on_webview_will_set_content(web_content, context)
         if kioku.uses_kioku_webviews():
             web_content.head += stylesheet_link("kioku_deck_browser.css")
         return
@@ -358,14 +358,10 @@ def inject_menu_files(web_content, context):
                 style.id = "onigiri-welcome-style";
                 style.innerHTML = `
                     @font-face {{
-                        font-family: 'OnigiriPoppins';
-                        src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf');
-                        font-weight: 400;
-                    }}
-                    @font-face {{
-                        font-family: 'OnigiriPoppins';
-                        src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/Poppins/Poppins-Medium.ttf');
-                        font-weight: 500 900;
+                        font-family: 'OnigiriAllo';
+                        src: url('/_addons/{addon_package}/system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype');
+                        font-weight: 100 900;
+                        font-style: normal;
                     }}
                     #onigiri-welcome-overlay {{
                         position: fixed; inset: 0; z-index: 2147483647;
@@ -373,12 +369,12 @@ def inject_menu_files(web_content, context):
                         backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
                         background: rgba(0, 0, 0, 0.55);
                         color: white;
-                        font-family: 'OnigiriPoppins', -apple-system, BlinkMacSystemFont, sans-serif;
+                        font-family: 'OnigiriAllo', -apple-system, BlinkMacSystemFont, sans-serif;
                         opacity: 0; transition: opacity 0.4s ease;
                     }}
                     #onigiri-welcome-overlay .btn-continue {{
                         margin-top: 36px; padding: 16px 48px; font-size: 21px; font-weight: 700;
-                        font-family: 'OnigiriPoppins', sans-serif; color: #123034; background: white;
+                        font-family: 'OnigiriAllo', sans-serif; color: #123034; background: white;
                         border: none; border-radius: 40px; cursor: pointer;
                         box-shadow: 0 4px 12px rgba(0,0,0,0.2); transition: transform 0.2s, box-shadow 0.2s;
                     }}
@@ -507,7 +503,6 @@ def inject_menu_files(web_content, context):
             web_content.head += f'<script src="{versioned_web_asset("injector.js")}"></script>'
         web_content.head += f'<script src="{versioned_web_asset("engine.js")}"></script>'
         web_content.head += f'<script src="{versioned_web_asset("MagneticSelect.js")}"></script>'
-        web_content.head += f'<script src="{web_assets_root}/rename_modal.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/icon_modal.js"></script>'
         web_content.head += f'<script src="{web_assets_root}/rename_dialog.js"></script>'
         web_content.head += f'<script src="{versioned_web_asset("move_to_dialog.js")}"></script>'
@@ -800,6 +795,8 @@ def inject_menu_files(web_content, context):
             web_content.head += stylesheet_link("overview.css")
         if "web/overview_stats.css" not in existing_markup:
             web_content.head += stylesheet_link("overview_stats.css")
+        if "onigiri-font-styles" not in existing_markup:
+            web_content.head += patcher.generate_font_css(addon_package)
         if "onigiriReviewerDockMode" not in existing_markup:
             dock_mode = reviewer_dock.dock_mode(conf)
             web_content.head += f"<script>window.onigiriReviewerDockMode = {json.dumps(dock_mode)};</script>"
@@ -869,6 +866,10 @@ def initialize_enabled_gamification_hooks():
             from .gamification import focus_dango
 
             focus_dango.setup_focus_dango()
+        else:
+            fd_mod = sys.modules.get(f"{__name__}.gamification.focus_dango")
+            if fd_mod is not None and hasattr(fd_mod, "set_focus_dango_enabled"):
+                fd_mod.set_focus_dango_enabled(False)
     except Exception as e:
         print(f"Onigiri: Error initializing enabled gamification hooks: {e}")
 
@@ -897,11 +898,9 @@ def verify_coin_integrity():
             # mirror every other writer uses. A half-written file here read as
             # "no progress" on the next launch.
             safe_storage.flush_pending(gamification_file)
-            data = safe_storage.read_json(
-                gamification_file, default={}, label="Your Onigiri progress"
-            ) or {}
-            if data:
-                restaurant_data = data.setdefault('restaurant_level', {})
+            data = safe_storage.read_progress_json(gamification_file)
+            if isinstance(data.get("restaurant_level"), dict):
+                restaurant_data = data["restaurant_level"]
                 coins = int(restaurant_data.get('taiyaki_coins') or 0)
                 security_token = restaurant_data.get('_security_token')
                 
@@ -1025,9 +1024,7 @@ def migrate_nook_level_names():
         if profile_name:
             gam_path = os.path.join(addon_path, "user_files", f"gamification_{profile_name}.json")
             if os.path.exists(gam_path):
-                gam_data = safe_storage.read_json(
-                    gam_path, default={}, label="Your Onigiri progress"
-                )
+                gam_data = safe_storage.read_progress_json(gam_path)
                 rl_state = gam_data.get("restaurant_level")
                 if isinstance(rl_state, dict) and rl_state.get("name") == "Restaurant Level":
                     rl_state["name"] = "Nook Level"
@@ -1081,13 +1078,13 @@ def on_profile_did_open():
     Runs when a profile is successfully loaded.
     Logic that requires access to `mw.col` (collection/database/config) goes here.
     """
-    # Register Poppins (the add-on's default typeface) into Qt so native
-    # dialogs that set font-family: 'Poppins' in QSS resolve it.
+    # Register Allo Variable (the add-on's default typeface) into Qt so native
+    # dialogs that set font-family: 'Allo Variable' in QSS resolve it.
     try:
-        from .ui_kit.fonts import register_poppins_qt
-        register_poppins_qt(addon_path)
+        from .ui_kit.fonts import register_default_font_qt
+        register_default_font_qt(addon_path)
     except Exception as e:
-        print(f"[Onigiri] Could not register Poppins fonts: {e}")
+        print(f"[Onigiri] Could not register Allo Variable font: {e}")
 
     migrate_nook_level_names()
     migrate_sidebar_slideshow_mode()
@@ -1109,6 +1106,10 @@ def on_profile_did_open():
     # the native window handle once the window is on screen, so give it a beat.
     mac_titlebar.refresh()
     QTimer.singleShot(300, mac_titlebar.refresh)
+
+    # Apply the chosen app icon (macOS, Windows, and Linux).
+    mac_app_icon.refresh()
+    QTimer.singleShot(300, mac_app_icon.refresh)
 
     # Verify coin integrity after the initial UI has had a chance to render.
     QTimer.singleShot(1500, verify_coin_integrity)
@@ -1156,7 +1157,7 @@ def on_profile_did_open():
             _orig_move_to_state = mw.moveToState
 
             def _onigiri_move_to_state(state, *args, **kwargs):
-                _close_things_inline_embeds()
+                _close_kome_inline_embeds()
                 return _orig_move_to_state(state, *args, **kwargs)
 
             mw.moveToState = _onigiri_move_to_state
@@ -1199,9 +1200,9 @@ def _render_selected_deck_browser(deck_browser, *args, **kwargs):
     deck_browser._onigiri_native_fallback = False
     try:
         conf = config.get_config_readonly()
-        if _things_theme_selected(conf):
+        if _kome_theme_selected(conf):
             return _anki_render_page(deck_browser, *args, **kwargs)
-        _close_things_inline_embeds()
+        _close_kome_inline_embeds()
         if _shima_theme_selected(conf):
             return shima_theme.render_deck_browser(deck_browser, *args, **kwargs)
         return onigiri_renderer.render_onigiri_deck_browser(
@@ -1217,7 +1218,7 @@ def _render_selected_deck_browser(deck_browser, *args, **kwargs):
         # filters, games and layouts are not rewritten or reset.
         deck_browser._onigiri_native_fallback = True
         deck_browser._onigiri_native_fallback_collection = deck_browser.mw.col
-        _close_things_inline_embeds()
+        _close_kome_inline_embeds()
         # Fetch fresh native RenderData: a failed custom render can leave a
         # partial cache, and native rendering completes asynchronously.
         result = _anki_render_page(deck_browser, reuse=False)
@@ -1230,7 +1231,7 @@ def _render_selected_deck_node(deck_browser, *args, **kwargs):
     if getattr(deck_browser, "_onigiri_native_fallback", False):
         return _anki_render_deck_node(deck_browser, *args, **kwargs)
     conf = config.get_config_readonly()
-    if _things_theme_selected(conf):
+    if _kome_theme_selected(conf):
         return _anki_render_deck_node(deck_browser, *args, **kwargs)
     return patcher._onigiri_render_deck_node(deck_browser, *args, **kwargs)
 
@@ -1243,8 +1244,8 @@ def on_deck_browser_did_render(deck_browser: DeckBrowser):
         patcher._update_toolbar_visibility(mw.state, mw.state)
         return
     conf = config.get_config_readonly()
-    if _things_theme_selected(conf):
-        _load_things_theme().on_deck_browser_did_render(deck_browser)
+    if _kome_theme_selected(conf):
+        _load_kome_theme().on_deck_browser_did_render(deck_browser)
         return
     # Kome hides native chrome after its render. Re-applying Classic's own
     # visibility policy here makes switching back restore the exact Focus mode
@@ -1253,37 +1254,48 @@ def on_deck_browser_did_render(deck_browser: DeckBrowser):
         patcher._update_toolbar_visibility(mw.state, mw.state)
     except Exception:
         pass
-    # Update sync status indicator
-    update_sync_status_indicator()
+    # Update sync status indicator (force=True because deckBrowser HTML just re-rendered)
+    update_sync_status_indicator(force=True)
     _update_card_editing_dim_state()
 
 
-def on_things_deck_browser_will_render_content(deck_browser, content):
+def on_kome_deck_browser_will_render_content(deck_browser, content):
     """Add Kome's native-renderer content only while that theme is active."""
-    if not getattr(deck_browser, "_onigiri_native_fallback", False) and _things_theme_selected():
-        _load_things_theme().on_deck_browser_will_render_content(
+    if not getattr(deck_browser, "_onigiri_native_fallback", False) and _kome_theme_selected():
+        _load_kome_theme().on_deck_browser_will_render_content(
             deck_browser, content
         )
 
 
-def on_things_js_message(handled, message, context):
+def on_kome_js_message(handled, message, context):
     """Route Kome's deck/sidebar commands without installing a second add-on."""
-    if not _things_theme_selected() and not (isinstance(message, str) and message.startswith("ba:donut-open:")):
+    if not _kome_theme_selected() and not (isinstance(message, str) and message.startswith("ba:donut-open:")):
         return handled
-    return _load_things_theme()._on_js_message(handled, message, context)
+    return _load_kome_theme()._on_js_message(handled, message, context)
 
-def update_sync_status_indicator():
+_last_pushed_sync_status = None
+_last_pushed_sync_web_id = None
+
+
+def update_sync_status_indicator(force: bool = False):
     """Updates the sync status indicator in the Onigiri menu."""
+    global _last_pushed_sync_status, _last_pushed_sync_web_id
     try:
         if getattr(mw, "state", None) != "deckBrowser":
             return
-        if _things_theme_selected():
+        if _kome_theme_selected():
+            return
+        web = getattr(getattr(mw, "deckBrowser", None), "web", None)
+        if not web:
             return
         sync_status = patcher.get_sync_status()
-        # Update in deck browser
-        if hasattr(mw, 'deckBrowser') and hasattr(mw.deckBrowser, 'web') and mw.deckBrowser.web:
-            mw.deckBrowser.web.eval(f"if (typeof SyncStatusManager !== 'undefined') {{ SyncStatusManager.setSyncStatus('{sync_status}'); }}")
-    except Exception as e:
+        web_id = id(web)
+        if not force and web_id == _last_pushed_sync_web_id and sync_status == _last_pushed_sync_status:
+            return
+        _last_pushed_sync_web_id = web_id
+        _last_pushed_sync_status = sync_status
+        web.eval(f"if (typeof SyncStatusManager !== 'undefined') {{ SyncStatusManager.setSyncStatus('{sync_status}'); }}")
+    except Exception:
         pass
 
 def on_sync_will_start():
@@ -1303,7 +1315,9 @@ def on_sync_will_start():
 
 def on_sync_did_finish():
     """Refresh Anki's collection sync indicator."""
-    update_sync_status_indicator()
+    if hasattr(patcher, "invalidate_sync_status_cache"):
+        patcher.invalidate_sync_status_cache()
+    update_sync_status_indicator(force=True)
 
 
 _onigiri_applying_media_sync = False
@@ -1372,7 +1386,7 @@ def on_onigiri_media_sync_progress(progress):
 
 def on_state_change(new_state, old_state):
     """Called when Anki's state changes - update sync indicator."""
-    _close_things_inline_embeds()
+    _close_kome_inline_embeds()
     update_sync_status_indicator()
     # Leaving a screen is a natural, cheap moment to land the game-state
     # writes that were queued while answering cards.
@@ -1407,7 +1421,7 @@ def _storage_mirror_on_close():
     is the last moment the data is final, and it is the copy that survives a
     manual reinstall or someone deleting the add-on folder.
     """
-    _close_things_inline_embeds(clear_caches=True)
+    _close_kome_inline_embeds(clear_caches=True)
     pomo_mod = sys.modules.get(f"{__name__}.study_tools.pomodoro")
     if pomo_mod is not None and hasattr(pomo_mod, "cleanup_on_profile_close"):
         try:
@@ -1509,15 +1523,22 @@ def _apply_card_editing_dim(dimmed: bool):
         except Exception:
             pass
 
-def _update_card_editing_dim_state():
+_last_card_editing_dimmed = None
+
+
+def _update_card_editing_dim_state(only_if_changed: bool = False):
+    global _last_card_editing_dimmed
     is_dimmed = _is_card_editing_active()
+    if only_if_changed and is_dimmed == _last_card_editing_dimmed:
+        return
+    _last_card_editing_dimmed = is_dimmed
     _apply_card_editing_dim(is_dimmed)
 
 def _schedule_dim_update():
     _update_card_editing_dim_state()
     try:
-        QTimer.singleShot(50, _update_card_editing_dim_state)
-        QTimer.singleShot(200, _update_card_editing_dim_state)
+        QTimer.singleShot(50, lambda: _update_card_editing_dim_state(only_if_changed=True))
+        QTimer.singleShot(200, lambda: _update_card_editing_dim_state(only_if_changed=True))
     except Exception:
         pass
 
@@ -1576,6 +1597,7 @@ from .gamification.oneko import runtime as oneko_runtime
 
 oneko_runtime.register()
 gui_hooks.main_window_did_init.append(setup_global_hooks)
+gui_hooks.main_window_did_init.append(mac_app_icon.refresh)
 gui_hooks.profile_will_close.append(_storage_mirror_on_close)
 gui_hooks.profile_did_open.append(on_profile_did_open)
 
@@ -1589,7 +1611,7 @@ def _hashi_notes_purge():
 gui_hooks.profile_did_open.append(_hashi_notes_purge)
 gui_hooks.webview_will_set_content.append(inject_menu_files)
 gui_hooks.deck_browser_will_render_content.append(
-    on_things_deck_browser_will_render_content
+    on_kome_deck_browser_will_render_content
 )
 gui_hooks.deck_browser_did_render.append(on_deck_browser_did_render)
 def _invalidate_heatmap_cache_on_answer(*args):
@@ -1599,7 +1621,7 @@ gui_hooks.reviewer_did_answer_card.append(_invalidate_heatmap_cache_on_answer)
 gui_hooks.webview_did_receive_js_message.append(patcher.on_webview_js_message)
 # MODIFICATION: Use the current, correct hook instead of the outdated one.
 gui_hooks.webview_did_receive_js_message.append(_on_webview_cmd)
-gui_hooks.webview_did_receive_js_message.append(on_things_js_message)
+gui_hooks.webview_did_receive_js_message.append(on_kome_js_message)
 # Update sync status when state changes
 gui_hooks.state_did_change.append(on_state_change)
 # Update sync status after sync completes

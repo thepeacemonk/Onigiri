@@ -159,24 +159,15 @@ def build_warm_up_query(
 
 def _warm_up_query_for_collection(col: Any, base_query: str) -> tuple[str, str | None]:
     """Resolve Warm up deck filtering from collection config and live decks."""
-    try:
-        mode = config.get_collection_config(WARM_UP_FILTER_MODE_KEY, "all", col=col)
-        selected = config.get_collection_config(WARM_UP_FILTER_DECKS_KEY, [], col=col)
-    except Exception:
-        mode, selected = "all", []
+    mode = normalize_deck_filter_mode(
+        config.get_collection_config(WARM_UP_FILTER_MODE_KEY, "all", col=col)
+    )
+    if mode == "all":
+        return (base_query, None)
 
-    available: list[str] | None
-    try:
-        items = col.decks.all_names_and_ids()
-    except Exception:
-        available = None
-    else:
-        available = [
-            str(getattr(item, "name", "") or "")
-            for item in (items or ())
-            if str(getattr(item, "name", "") or "")
-        ]
-
+    selected = config.get_collection_config(WARM_UP_FILTER_DECKS_KEY, [], col=col)
+    # Let QueryOp report collection errors instead of starting an unfiltered session.
+    available = [item.name for item in col.decks.all_names_and_ids()]
     query, status = build_warm_up_query(
         base_query,
         mode,
@@ -231,7 +222,7 @@ def _addon_package() -> str:
 
 
 def _icon_url(action_id: str) -> str:
-    """Resolve a sidebar icon selected in Settings, with a Lucide fallback."""
+    """Resolve a sidebar icon selected in Settings, with a bundled fallback."""
     action = READY_ACTIONS[action_id]
     try:
         value = config.get_collection_config(
@@ -501,19 +492,20 @@ def _build_and_study(action: dict[str, Any]) -> None:
     from aqt.operations.scheduling import add_or_update_filtered_deck
 
     def get_deck(col: Any) -> Any:
-        # A different Ready action may still contain unfinished cards. Empty
-        # every working deck first so this query always spans the collection.
-        restore_internal_cards(col)
         query = str(action["query"])
         limit = 9999
+        if action.get("apply_warm_up_deck_filter"):
+            query, notice_key = _warm_up_query_for_collection(col, query)
+            if notice_key:
+                return (None, query, 0, notice_key)
+
+        # Only empty previous working decks once the selection is valid.
+        # Inbox needs the restored cards before calculating its daily limit.
+        restore_internal_cards(col)
         if action.get("respect_daily_new_limit"):
             query, limit = _scheduled_new_inbox_spec(col)
             if limit <= 0:
                 return (None, query, 0, "ready_inbox_none_scheduled")
-        elif action.get("apply_warm_up_deck_filter"):
-            query, notice_key = _warm_up_query_for_collection(col, query)
-            if notice_key:
-                return (None, query, 0, notice_key)
         deck_id = DeckId(0)
         try:
             existing_id = col.decks.id_for_name(action["deck_name"])

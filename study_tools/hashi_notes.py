@@ -41,7 +41,7 @@ from ..integrations import kioku
 from ..core import safe_storage
 from ..rendering.theme_palette import utility_chrome_palette
 from ..core.translations import tr
-from ..ui_kit.system_icons import pickable_system_icons
+from ..ui_kit.system_icons import pickable_system_icons, system_icon_group_map
 
 
 # ─── Constants ────────────────────────────────────────────────────────────────
@@ -286,9 +286,59 @@ def restore_note(note_id):
 
 def delete_note(note_id):
     """Hard-remove from both stores."""
-    notes = [n for n in _read_all() if not (isinstance(n, dict) and n.get("id") == note_id)]
-    _write_all(notes)
-    _delete_json_mirror(note_id)
+    delete_notes_many([note_id])
+
+
+def trash_notes_many(note_ids):
+    target_ids = set(note_ids)
+    if not target_ids:
+        return
+    now_iso = _now_iso()
+    notes = _read_all()
+    touched = []
+    for i, raw in enumerate(notes):
+        if isinstance(raw, dict) and raw.get("id") in target_ids:
+            note = _normalize(raw)
+            note["trashed_at"] = now_iso
+            note["updated_at"] = now_iso
+            notes[i] = note
+            touched.append(note)
+    if touched:
+        _write_all(notes)
+        for note in touched:
+            _write_json_mirror(note)
+
+
+def restore_notes_many(note_ids):
+    target_ids = set(note_ids)
+    if not target_ids:
+        return
+    now_iso = _now_iso()
+    notes = _read_all()
+    touched = []
+    for i, raw in enumerate(notes):
+        if isinstance(raw, dict) and raw.get("id") in target_ids:
+            note = _normalize(raw)
+            note["trashed_at"] = None
+            note["updated_at"] = now_iso
+            notes[i] = note
+            touched.append(note)
+    if touched:
+        _write_all(notes)
+        for note in touched:
+            _write_json_mirror(note)
+
+
+def delete_notes_many(note_ids):
+    target_ids = set(note_ids)
+    if not target_ids:
+        return
+    notes = _read_all()
+    kept = [n for n in notes if not (isinstance(n, dict) and n.get("id") in target_ids)]
+    if len(kept) != len(notes):
+        _write_all(kept)
+    for note_id in target_ids:
+        _delete_json_mirror(note_id)
 
 
 # ─── Gallery groups + manual layout ───────────────────────────────────────────
@@ -480,7 +530,7 @@ def _avatar_data_uri():
         ) or conf.get("modern_menu_profile_picture", "")
         path = os.path.join(_addon_root(), "user_files", "profile", filename) if filename else ""
         if not path or not os.path.exists(path):
-            path = os.path.join(_addon_root(), "system_files", "profile_default", "onigiri-san.png")
+            path = os.path.join(_addon_root(), "system_files", "profile_default", "onigiri-san.webp")
         return _file_data_uri(path)
     except Exception:
         return ""
@@ -728,6 +778,10 @@ def _build_context_json(dark):
         "addonBase": _addon_uri(""),
         "emojiSprites": _emoji_sprite_map(),
         "systemIcons": system_icons,
+        "systemIconGroups": system_icon_group_map(
+            os.path.join(_addon_root(), "system_files", "system_icons", "available_for_users"),
+            system_icons,
+        ),
         "customIcons": custom_icons,
         "retentionChoices": list(RETENTION_CHOICES),
         "katexCss": _addon_uri("web/lib/katex/katex.min.css"),
@@ -754,8 +808,10 @@ def _render_html(template_name, note_data, dark, ctx_override=None):
         font_face_css = poppins_font_face_css(pkg)
     except Exception:
         font_face_css = ""
+    from ..core.translations import web_direction_script
     return (
         template
+        .replace("</head>", web_direction_script() + "</head>", 1)
         .replace("/*__HASHI_FONT_FACE__*/", font_face_css)
         .replace("/*__HASHI_CONTEXT__*/null", _safe_json(ctx))
         .replace("/*__HASHI_DATA__*/null", _safe_json(note_data))
@@ -1174,9 +1230,17 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
             return
         purge_expired()
         self.note = None
+        all_notes = load_notes(include_trashed=True)
+        active_notes = []
+        trashed_notes = []
+        for note in all_notes:
+            if note.get("trashed_at"):
+                trashed_notes.append(note)
+            else:
+                active_notes.append(note)
         data = {
-            "notes": load_notes(),
-            "trashed": load_notes(include_trashed=True),
+            "notes": active_notes,
+            "trashed": trashed_notes,
             "groups": load_groups(),
         }
         ctx = _build_context_json(self.dark)
@@ -1243,18 +1307,15 @@ class HashiGalleryDialog(QDialog, _HashiNoteEditorMixin):
                     print(f"Hashi Notes: layout parse error: {e}")
                 return
             if cmd.startswith("hashi:trash_many:"):
-                for note_id in _id_list(cmd[len("hashi:trash_many:"):]):
-                    trash_note(note_id)
+                trash_notes_many(_id_list(cmd[len("hashi:trash_many:"):]))
                 self._reload()
                 return
             if cmd.startswith("hashi:restore_many:"):
-                for note_id in _id_list(cmd[len("hashi:restore_many:"):]):
-                    restore_note(note_id)
+                restore_notes_many(_id_list(cmd[len("hashi:restore_many:"):]))
                 self._reload()
                 return
             if cmd.startswith("hashi:delete_many:"):
-                for note_id in _id_list(cmd[len("hashi:delete_many:"):]):
-                    delete_note(note_id)
+                delete_notes_many(_id_list(cmd[len("hashi:delete_many:"):]))
                 self._reload()
                 return
             if cmd.startswith("hashi:set_sort:"):

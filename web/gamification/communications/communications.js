@@ -92,18 +92,12 @@
       mailIcon.setAttribute('viewBox', '0 0 24 24');
       mailIcon.setAttribute('fill', 'none');
       mailIcon.setAttribute('stroke', 'currentColor');
-      mailIcon.setAttribute('stroke-width', '1.7');
+      mailIcon.setAttribute('stroke-width', '2');
       mailIcon.setAttribute('stroke-linecap', 'round');
       mailIcon.setAttribute('stroke-linejoin', 'round');
-      const mailBox = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      mailBox.setAttribute('x', '2');
-      mailBox.setAttribute('y', '4');
-      mailBox.setAttribute('width', '20');
-      mailBox.setAttribute('height', '16');
-      mailBox.setAttribute('rx', '2');
-      const mailFlap = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      mailFlap.setAttribute('d', 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7');
-      mailIcon.append(mailBox, mailFlap);
+      const outline = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      outline.setAttribute('d', 'm21.803 7.762-5.508 3.505c-1.557.99-2.335 1.486-3.171 1.678a5 5 0 0 1-2.248 0c-.836-.192-1.614-.688-3.171-1.678L2.197 7.762m19.606 0C22 8.722 22 10.006 22 12c0 2.8 0 4.2-.545 5.27a5 5 0 0 1-2.185 2.185C18.2 20 16.8 20 14 20h-4c-2.8 0-4.2 0-5.27-.545a5 5 0 0 1-2.185-2.185C2 16.2 2 14.8 2 12c0-1.994 0-3.278.197-4.238m19.606 0a4 4 0 0 0-.348-1.032 5 5 0 0 0-2.185-2.185C18.2 4 16.8 4 14 4h-4c-2.8 0-4.2 0-5.27.545A5 5 0 0 0 2.545 6.73a4 4 0 0 0-.348 1.032');
+      mailIcon.append(outline);
       symbol.append(mailIcon);
       const title = document.createElement('h2');
       title.textContent = hasSynced

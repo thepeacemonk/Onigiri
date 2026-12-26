@@ -1163,10 +1163,25 @@
         }
       }
 
+      var anchorRectCache = new global.WeakMap();
+      var ANCHOR_RECT_TTL = 1000;
+
+      function getCachedRect(target) {
+        if (!target) return null;
+        var now = global.performance ? global.performance.now() : Date.now();
+        var cached = anchorRectCache.get(target);
+        if (cached && cached.gen === anchorRectGen && (now - cached.ts) < ANCHOR_RECT_TTL) {
+          return cached.rect;
+        }
+        var rect = target.getBoundingClientRect();
+        anchorRectCache.set(target, { gen: anchorRectGen, ts: now, rect: rect });
+        return rect;
+      }
+
       function bedAnchor(bedEl) {
         var target = bedEl && document.body.contains(bedEl) ? bedEl : document.querySelector(BED_REST_SELECTOR);
         if (!target) return null;
-        var br = target.getBoundingClientRect();
+        var br = getCachedRect(target);
         if (!br || br.width < 8 || br.height < 8) return null;
         return toLocal(br.left + br.width / 2, br.top + br.height * 0.44);
       }
@@ -1512,11 +1527,11 @@
           if (bedPt) return bedPt;
         }
         if (s.widgetPerch && s.widgetPerch.el && isNodeAlive(s.widgetPerch.el)) {
-          var wr = s.widgetPerch.el.getBoundingClientRect();
+          var wr = getCachedRect(s.widgetPerch.el);
           return toLocal(wr.left + s.widgetPerch.offsetX, wr.top + s.widgetPerch.offsetY);
         }
         if (s.errand && s.errand.kind === "box") {
-          var br = s.errand.el.getBoundingClientRect();
+          var br = getCachedRect(s.errand.el);
           var pt = toLocal(br.left + br.width / 2, br.top + br.height / 2);
           return pt;
         }
@@ -2204,9 +2219,19 @@
       }
     }
 
-    function onMouseMove(ev) {
-      if (!packCats.length || document.hidden || !(cfg.followCursor || cfg.napWhileTyping)) return;
-      var pt = toLocal(ev.clientX, ev.clientY);
+    var anchorRectGen = 0;
+    var bumpAnchorRectGen = function () { anchorRectGen++; };
+    addListener(global, "resize", bumpAnchorRectGen);
+    addListener(document, "scroll", bumpAnchorRectGen, true);
+
+    var mouseMoveRaf = 0;
+    var pendingMouseX = 0;
+    var pendingMouseY = 0;
+
+    function flushMouseMove() {
+      mouseMoveRaf = 0;
+      if (destroyed || !packCats.length || document.hidden || !(cfg.followCursor || cfg.napWhileTyping)) return;
+      var pt = toLocal(pendingMouseX, pendingMouseY);
       var primary = packCats[0].s;
       var dx = pt.x - primary.mx;
       var dy = pt.y - primary.my;
@@ -2231,6 +2256,15 @@
       if (cfg.followCursor && cfg.perchOnHover && !isContained && !isOuterDock) {
         perchAfter = global.performance.now() + 700;
         if (!perchTimer) perchTimer = setManagedTimeout(searchPerch, 700);
+      }
+    }
+
+    function onMouseMove(ev) {
+      if (!packCats.length || document.hidden || !(cfg.followCursor || cfg.napWhileTyping)) return;
+      pendingMouseX = ev.clientX;
+      pendingMouseY = ev.clientY;
+      if (!mouseMoveRaf) {
+        mouseMoveRaf = global.requestAnimationFrame(flushMouseMove);
       }
     }
     mouseListenTarget.addEventListener("mousemove", onMouseMove);
@@ -2285,6 +2319,10 @@
 
     function onVisibilityChange() {
       if (document.hidden) {
+        if (mouseMoveRaf) {
+          global.cancelAnimationFrame(mouseMoveRaf);
+          mouseMoveRaf = 0;
+        }
         persistPosition();
         clearManagedTimeout(perchTimer);
         perchTimer = 0;
@@ -2416,6 +2454,10 @@
             delete boundCard.dataset.onekoEngineBound;
             boundCard.classList.remove("has-screen-cat");
           }
+        }
+        if (mouseMoveRaf) {
+          global.cancelAnimationFrame(mouseMoveRaf);
+          mouseMoveRaf = 0;
         }
         clearManagedTimeout(perchTimer);
         perchTimer = 0;

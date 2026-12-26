@@ -1,6 +1,7 @@
 import time
 import os
 import base64
+from collections import OrderedDict
 from datetime import date, datetime
 from aqt import mw
 from ..core import config
@@ -21,6 +22,42 @@ _HEATMAP_CACHE_TTL = 5  # seconds
 # invalidate_heatmap_cache(): that fires after every answered card.
 _PAST_DAYS_CACHE = None
 _PAST_DAYS_KEY = None
+_FIRST_REVIEW_TS_CACHE = None
+
+_DUE_CALENDAR_CACHE = None
+_DUE_CALENDAR_KEY = None
+
+_STATIC_ICON_CACHE = OrderedDict()
+_STATIC_ICON_CACHE_MAX = 64
+
+
+def _read_cached_icon_asset(path, is_binary=False):
+    if not path:
+        return ""
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size, is_binary)
+    except OSError:
+        return ""
+    cached = _STATIC_ICON_CACHE.get(path)
+    if cached is not None and cached[0] == sig:
+        _STATIC_ICON_CACHE.move_to_end(path)
+        return cached[1]
+    try:
+        if is_binary:
+            with open(path, "rb") as f:
+                encoded = base64.b64encode(f.read()).decode("ascii")
+            content = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><image href="data:image/png;base64,{encoded}" width="32" height="32" preserveAspectRatio="xMidYMid meet"/></svg>'
+        else:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+    except (FileNotFoundError, IOError, OSError):
+        return ""
+    _STATIC_ICON_CACHE[path] = (sig, content)
+    _STATIC_ICON_CACHE.move_to_end(path)
+    while len(_STATIC_ICON_CACHE) > _STATIC_ICON_CACHE_MAX:
+        _STATIC_ICON_CACHE.popitem(last=False)
+    return content
 
 
 def browser_search_for_date(date_key: str, today_date_key: str) -> str:
@@ -65,7 +102,7 @@ def _past_reviews_by_day(offset_seconds, today_start_ms):
     undo-past-rollover, the max id catches insertions. Both are cheap because
     revlog.id is the rowid.
     """
-    global _PAST_DAYS_CACHE, _PAST_DAYS_KEY
+    global _PAST_DAYS_CACHE, _PAST_DAYS_KEY, _FIRST_REVIEW_TS_CACHE
 
     try:
         row_count = mw.col.db.scalar(
@@ -97,9 +134,19 @@ def _past_reviews_by_day(offset_seconds, today_start_ms):
         GROUP BY day_key
     """
     rows = mw.col.db.all(query_past, offset_seconds, today_start_ms)
+    first_ts = None
+    if rows:
+        try:
+            first_ts = mw.col.db.scalar(
+                "SELECT min(id) FROM revlog WHERE type IN (0,1,2,3) AND id < ?",
+                today_start_ms,
+            )
+        except Exception:
+            first_ts = None
     if row_count is not None:
         _PAST_DAYS_CACHE = rows
         _PAST_DAYS_KEY = key
+        _FIRST_REVIEW_TS_CACHE = first_ts
     return rows
 
 
@@ -143,28 +190,35 @@ def get_heatmap_data():
     reviews_by_day[today_date_key] = today_count
 
     # --- 3. Fetch Future Due Cards ---
-    due_by_day = {}
+    global _DUE_CALENDAR_CACHE, _DUE_CALENDAR_KEY
     today_anki_day = mw.col.sched.today
-    
-    query_due = """
-        SELECT due, COUNT(*)
-        FROM cards
-        WHERE queue = 2 AND due > ?
-        GROUP BY due
-    """
-    due_counts = mw.col.db.all(query_due, today_anki_day)
-    
-    # Convert Anki's relative due days (e.g., 5) into
-    # absolute local date strings (e.g., "2025-10-28")
-    for anki_due_day, count in due_counts:
-        days_from_today = anki_due_day - today_anki_day
-        
-        # Add the day offset to today's start timestamp
-        future_timestamp_s = today_start_seconds + (days_from_today * 86400)
-        
-        # Convert to local date string
-        future_date_key = datetime.fromtimestamp(future_timestamp_s).strftime('%Y-%m-%d')
-        due_by_day[future_date_key] = count
+    try:
+        due_cache_key = (mw.col.crt, today_anki_day, getattr(mw.col, "mod", 0))
+    except Exception:
+        due_cache_key = None
+
+    if due_cache_key is not None and _DUE_CALENDAR_CACHE is not None and _DUE_CALENDAR_KEY == due_cache_key:
+        due_by_day = _DUE_CALENDAR_CACHE
+    else:
+        due_by_day = {}
+        query_due = """
+            SELECT due, COUNT(*)
+            FROM cards
+            WHERE queue = 2 AND due > ?
+            GROUP BY due
+        """
+        due_counts = mw.col.db.all(query_due, today_anki_day)
+
+        # Convert Anki's relative due days (e.g., 5) into
+        # absolute local date strings (e.g., "2025-10-28")
+        for anki_due_day, count in due_counts:
+            days_from_today = anki_due_day - today_anki_day
+            future_timestamp_s = today_start_seconds + (days_from_today * 86400)
+            future_date_key = datetime.fromtimestamp(future_timestamp_s).strftime('%Y-%m-%d')
+            due_by_day[future_date_key] = count
+        if due_cache_key is not None:
+            _DUE_CALENDAR_CACHE = due_by_day
+            _DUE_CALENDAR_KEY = due_cache_key
 
     # --- 4. Calculate Streak ---
     # reviews_by_day already groups the whole revlog by the same STRFTIME
@@ -213,11 +267,12 @@ def get_heatmap_data():
     # avoids a third full revlog scan for the same number.
     total_reviews_all_time = sum(reviews_by_day.values())
 
-    # One min(id) lookup, shared by the daily average and the calendar's
-    # first year below.
+    # Reuse cached min(id) from past reviews; only query today if there is no past history.
     first_review_ts = None
     if total_reviews_all_time > 0:
-        first_review_ts = mw.col.db.scalar("SELECT min(id) FROM revlog WHERE type IN (0,1,2,3)")
+        first_review_ts = _FIRST_REVIEW_TS_CACHE
+        if not first_review_ts:
+            first_review_ts = mw.col.db.scalar("SELECT min(id) FROM revlog WHERE type IN (0,1,2,3)")
 
     daily_average = 0
     if total_reviews_all_time > 0:
@@ -310,28 +365,39 @@ def get_heatmap_and_config():
             emoji = icon_value[len("emoji:"):]
             svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><text x="16" y="24" text-anchor="middle" font-size="24">{emoji}</text></svg>'
         elif icon_path and icon_path.lower().endswith(".png"):
-            try:
-                with open(icon_path, "rb") as f:
-                    encoded = base64.b64encode(f.read()).decode("ascii")
-                svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><image href="data:image/png;base64,{encoded}" width="32" height="32" preserveAspectRatio="xMidYMid meet"/></svg>'
-            except (FileNotFoundError, IOError):
-                svg = ""
+            svg = _read_cached_icon_asset(icon_path, is_binary=True)
         elif icon_path:
-            try:
-                with open(icon_path, 'r', encoding='utf-8') as f:
-                    svg = f.read()
-            except (FileNotFoundError, IOError):
-                svg = ""
+            svg = _read_cached_icon_asset(icon_path, is_binary=False)
         if not svg:
             fallback_path = system_icon_path(fallback_filename)
-            try:
-                with open(fallback_path, 'r', encoding='utf-8') as f:
-                    svg = f.read()
-            except (FileNotFoundError, IOError):
-                svg = '<svg viewBox="0 0 10 10"><rect width="10" height="10" /></svg>'
+            svg = _read_cached_icon_asset(fallback_path, is_binary=False) or '<svg viewBox="0 0 10 10"><rect width="10" height="10" /></svg>'
         return svg
 
+    def shape_stroke_svg_content(icon_value, fallback_filename):
+        icon_value = str(icon_value or "")
+        if icon_value.startswith("emoji:"):
+            return ""
+        icon_path = shape_file_path(icon_value)
+        if not icon_path:
+            icon_path = system_icon_path(fallback_filename)
+        if not icon_path:
+            return ""
+        avail_dir = os.path.normpath(
+            os.path.join(addon_path, "system_files", "system_icons", "available_for_users")
+        )
+        if os.path.normpath(os.path.dirname(icon_path)) != avail_dir:
+            return ""
+        stroke_path = os.path.join(
+            addon_path,
+            "system_files",
+            "system_icons",
+            "stroke_variants",
+            os.path.basename(icon_path),
+        )
+        return _read_cached_icon_asset(stroke_path, is_binary=False)
+
     svg_content = icon_svg_content(shape_filename, "square.svg")
+    stroke_svg_content = shape_stroke_svg_content(shape_filename, "square.svg")
     system_square = system_icon_path("square.svg")
     streak_icon_filename = conf.get("heatmapStreakIcon", DEFAULTS.get("heatmapStreakIcon", "system:fire.svg"))
     if str(streak_icon_filename).startswith("emoji:"):
@@ -341,6 +407,7 @@ def get_heatmap_and_config():
     from ..core.translations import current_language, tr
     heatmap_config = {
         "heatmapSvgContent": svg_content,
+        "heatmapStrokeSvgContent": stroke_svg_content,
         "heatmapNativeSquare": bool(
             system_square
             and not str(shape_filename).startswith("emoji:")

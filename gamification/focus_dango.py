@@ -1,7 +1,22 @@
 import os
 import random
 from aqt import mw, gui_hooks
-from aqt.qt import QDialog, QVBoxLayout, QLabel, QPushButton, Qt, QPixmap, QEvent, QHBoxLayout, QLineEdit, QWidget
+from aqt.qt import (
+    QComboBox,
+    QDialog,
+    QEvent,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPixmap,
+    QPlainTextEdit,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+    QWindow,
+    Qt,
+)
 from PyQt6 import QtCore
 from aqt.reviewer import Reviewer
 from ..core import config
@@ -230,6 +245,60 @@ _COMMAND_MODIFIERS = (
 )
 
 
+def _is_main_window_key_event(obj) -> bool:
+    """Return True only when a key event targets Anki's main reviewer window.
+
+    KeyEventFilter is installed on mw.app, so without this guard typing in
+    separate windows (such as Hashi Notes, Settings, Pomodoro, or Focus Dango's
+    own PIN dialog) or inside text input widgets triggers Focus Dango on
+    Anki's navigation letters (d, b, a, t, o, e, i).
+    """
+    app = getattr(mw, "app", None)
+    if app is not None:
+        try:
+            active_window = app.activeWindow()
+            if active_window is not None and active_window is not mw:
+                return False
+        except Exception:
+            pass
+        try:
+            focus_widget = app.focusWidget()
+            if focus_widget is not None:
+                if focus_widget.window() is not mw:
+                    return False
+                if isinstance(focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox)):
+                    return False
+        except Exception:
+            pass
+
+    if isinstance(obj, QWidget):
+        try:
+            if obj.window() is not mw:
+                return False
+        except Exception:
+            pass
+        if isinstance(obj, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox)):
+            return False
+    elif isinstance(obj, QWindow):
+        try:
+            mw_handle = mw.windowHandle() if hasattr(mw, "windowHandle") else None
+            if mw_handle is not None and obj is not mw_handle:
+                # Child QWindows (such as QWebEngineView's native render surface)
+                # belong to mw only if their top-level parent is mw_handle.
+                top = obj
+                while hasattr(top, "parent") and callable(top.parent):
+                    parent = top.parent()
+                    if parent is None:
+                        break
+                    top = parent
+                if top is not mw_handle:
+                    return False
+        except Exception:
+            pass
+
+    return True
+
+
 class KeyEventFilter(QtCore.QObject):
     """Event filter for navigation shortcuts while Focus Dango is active."""
     
@@ -237,6 +306,8 @@ class KeyEventFilter(QtCore.QObject):
         """Filter keyboard events."""
         if event.type() == QEvent.Type.KeyPress:
             if getattr(mw, 'state', None) != "review":
+                return False
+            if not _is_main_window_key_event(obj):
                 return False
             key = event.key()
             method_name = _NAVIGATION_KEYS.get(key)

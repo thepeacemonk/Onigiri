@@ -16,6 +16,7 @@
   const PAGES = CTX.pages || [];
   const STRINGS = CTX.strings || {};
   document.documentElement.lang = CTX.heatmapLocale || "en";
+  document.documentElement.dir = CTX.textDirection || (CTX.localization && CTX.localization.dir) || "ltr";
 
   const pageById = {};
   PAGES.forEach(function (page) { pageById[page.id] = page; });
@@ -59,6 +60,7 @@
   let pending = {};
   let flushTimer = null;
   let inFlight = false;
+  let flushWaiters = [];
   let statusTimer = null;
   let profileContextRevision = 0;
   // Theme application updates a large group of bound values at once. Hold the
@@ -174,9 +176,18 @@
 
   // ── theme tokens ───────────────────────────────────────────────────────────
 
+  let activeAccentOverride = null;
+  let activeBentoPreviewRefresh = null;
+  let activeStickyPreviewPost = null;
+  let activeStickyStackUpdate = null;
+  let lastAppliedThemeSig = "";
+
   function applyTheme() {
     const pal = CTX.palette || {};
-    const accent = CTX.accent || "#00a982";
+    const accent = activeAccentOverride || CTX.accent || "#00a982";
+    const sig = JSON.stringify([accent, pal]);
+    if (sig === lastAppliedThemeSig) return;
+    lastAppliedThemeSig = sig;
     const root = document.documentElement.style;
     const map = {
       outer: "--osw-outer", panel: "--osw-panel", surface: "--osw-surface",
@@ -199,6 +210,22 @@
     root.setProperty("--osw-accent-wash-strong", mix(accent, pal.surface || "#ffffff", 0.07));
   }
 
+  // Only fields referenced by a page-level showWhen can hide/reveal nav items.
+  let PAGE_SHOW_WHEN_FIELDS = new Set();
+  function collectShowWhenFields(condition, out) {
+    if (!condition) return;
+    if (Array.isArray(condition.all)) { condition.all.forEach(function (c) { collectShowWhenFields(c, out); }); return; }
+    if (Array.isArray(condition.any)) { condition.any.forEach(function (c) { collectShowWhenFields(c, out); }); return; }
+    if (condition.not) { collectShowWhenFields(condition.not, out); return; }
+    if (condition.field) out.add(condition.field);
+  }
+  function rebuildPageShowWhenFields() {
+    const next = new Set();
+    PAGES.forEach(function (page) { collectShowWhenFields(page.showWhen, next); });
+    PAGE_SHOW_WHEN_FIELDS = next;
+  }
+  rebuildPageShowWhenFields();
+
   // ── value plumbing ─────────────────────────────────────────────────────────
 
   /* opts.debounce  wait for typing/dragging to settle before writing
@@ -215,18 +242,21 @@
     // some *other* field (the chip's opacity slider edits the alpha inside the
     // chip's colour). Staging it would come back as a save error.
     if (!field || !field.virtual) pending[id] = value;
-    if (field && !opts.silent) {
-      if (field.cascade && !opts.skipCascade) applyCascade(field, value);
-      if (value && field.toastOn) toast(field.toastOn);
-    }
+    const cascaded = !!(field && !opts.silent && field.cascade && !opts.skipCascade && applyCascade(field, value));
+    if (field && !opts.silent && value && field.toastOn) toast(field.toastOn);
     if (!opts.keepDom) {
       syncField(id);
-    } else {
+    } else if (!deferringPreviewRefresh) {
       refreshSettingsPreviews();
     }
-    refreshProfileLevelLinks();
-    refreshPageVisibility();
-    if (document.getElementById("oswProfilePreviewCard")) updateProfileVisibility();
+    if (id === "bento_sticky_note_text" || id === "bento_sticky_bg_color") {
+      refreshStickyStackActivePill();
+    }
+    if (!deferringPreviewRefresh) {
+      refreshProfileLevelLinks();
+      if (cascaded || PAGE_SHOW_WHEN_FIELDS.has(id)) refreshPageVisibility();
+      if (document.getElementById("oswProfilePreviewCard")) updateProfileVisibility();
+    }
 
     // A zero delay still coalesces: a cascade's synchronous setValue calls all
     // land in `pending` before the timer fires, so they travel as one patch.
@@ -236,10 +266,21 @@
   function applyCascade(field, value) {
     const exact = Object.prototype.hasOwnProperty.call(field.cascade || {}, String(value));
     const rules = exact ? field.cascade[String(value)] : field.cascade[value ? "on" : "off"];
-    if (!rules) return;
-    Object.keys(rules).forEach(function (otherId) {
-      if (fieldById[otherId]) setValue(otherId, rules[otherId], { skipCascade: true });
-    });
+    if (!rules) return false;
+    const prevDefer = deferringPreviewRefresh;
+    deferringPreviewRefresh = true;
+    let changed = false;
+    try {
+      Object.keys(rules).forEach(function (otherId) {
+        if (fieldById[otherId] && values[otherId] !== rules[otherId]) {
+          changed = true;
+          setValue(otherId, rules[otherId], { skipCascade: true });
+        }
+      });
+    } finally {
+      deferringPreviewRefresh = prevDefer;
+    }
+    return changed;
   }
 
   // ── auto-save ──────────────────────────────────────────────────────────────
@@ -251,6 +292,27 @@
     flushTimer = setTimeout(flush, delay);
   }
 
+  function resolveFlushWaiters(ok) {
+    if (!flushWaiters.length) return;
+    const waiters = flushWaiters;
+    flushWaiters = [];
+    waiters.forEach(function (fn) { fn(ok); });
+  }
+
+  function flushNow() {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (!inFlight && !Object.keys(pending).length) {
+      return Promise.resolve(true);
+    }
+    return new Promise(function (resolve) {
+      flushWaiters.push(resolve);
+      if (!inFlight) flush();
+    });
+  }
+
   function flush() {
     flushTimer = null;
     if (inFlight) {
@@ -259,7 +321,10 @@
       return;
     }
     const keys = Object.keys(pending);
-    if (!keys.length) return;
+    if (!keys.length) {
+      resolveFlushWaiters(true);
+      return;
+    }
     const patch = pending;
     pending = {};
     inFlight = true;
@@ -272,6 +337,7 @@
           if (!(id in pending)) pending[id] = patch[id];
         });
         setStatus("error", (res && res.error) || null);
+        resolveFlushWaiters(false);
         return;
       }
       // Python resolves Sync with Anki from Anki's current mode. Repaint
@@ -290,8 +356,23 @@
       if (res.profilePreview && !Object.keys(pending).length) {
         applyProfileContext(res.profilePreview);
       }
-      if (Object.keys(pending).length) scheduleFlush(FLUSH_DELAY);
-      else setStatus("saved");
+      if (activeBentoPreviewRefresh && keys.some(function (k) { return k.indexOf("bento_") === 0; })) {
+        activeBentoPreviewRefresh();
+      }
+      if (Object.keys(pending).length) {
+        if (flushWaiters.length) flush();
+        else scheduleFlush(FLUSH_DELAY);
+      } else {
+        setStatus("saved");
+        resolveFlushWaiters(true);
+      }
+    }).catch(function () {
+      inFlight = false;
+      Object.keys(patch).forEach(function (id) {
+        if (!(id in pending)) pending[id] = patch[id];
+      });
+      setStatus("error", null);
+      resolveFlushWaiters(false);
     });
   }
 
@@ -316,6 +397,8 @@
       });
     });
     document.documentElement.lang = context.heatmapLocale || "en";
+    document.documentElement.dir = context.textDirection || (context.localization && context.localization.dir) || "ltr";
+    rebuildPageShowWhenFields();
     rebuildSearchIndex();
     paintChromeLanguage();
     buildNav();
@@ -365,6 +448,9 @@
           choice.classList.toggle("is-selected", selected && choice.classList.contains("osw-choice"));
           choice.classList.toggle("is-active", selected && choice.classList.contains("osw-segment-btn"));
           choice.setAttribute("aria-selected", selected ? "true" : "false");
+          if (choice.classList.contains("osw-segment-btn")) {
+            choice.setAttribute("aria-pressed", selected ? "true" : "false");
+          }
         });
       } else if (type === "number" || type === "text") {
         const input = node.querySelector("input, textarea");
@@ -410,8 +496,12 @@
         if (label) {
           const option = (fieldById[id].options || []).filter(function (o) { return o.value === value; })[0];
           label.textContent = option ? option.label : value;
-          if (option && option.family) label.style.fontFamily = option.family;
+          label.style.fontFamily = (option && option.family) ? option.family : "";
         }
+      } else if (type === "slider") {
+        if (node.__syncSlider) node.__syncSlider();
+      } else if (type === "mac_app_icon") {
+        if (node.__syncAppIcon) node.__syncAppIcon();
       }
     });
     if (!deferringPreviewRefresh) refreshSettingsPreviews();
@@ -436,6 +526,9 @@
     refreshThemeStyleCards();
     refreshThingsPreviews();
     refreshProfileLevelLinks();
+    document.querySelectorAll(".osw-ais-studio").forEach(function (node) {
+      if (node.__syncAppIcon) node.__syncAppIcon();
+    });
   }
 
   /* Games controls that paint themselves from `values` rather than from a
@@ -671,8 +764,7 @@
     if (field.resetTo != null) {
       const reset = el("button", "osw-reset");
       reset.type = "button";
-      reset.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-        ' stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>';
+      reset.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.215 2.67a15 15 0 0 0-1.049 3.726c-.049.335.215.485.479.586l.094.035m0 0A8 8 0 1 1 4.25 14m1.489-6.983a15 15 0 0 0 3.476.85"/></svg>';
       installResetHold(reset, function () { setValue(field.id, field.resetTo); }, {
         title: str("reset_to_default", "Reset to Default")
       });
@@ -757,6 +849,7 @@
       list.setAttribute("role", "listbox");
       control.__selectList = list;
       const floating = field.id.startsWith("g_oneko_") ||
+        field.id.startsWith("bento_") ||
         field.id === "pomodoro_start_sound" || field.id === "pomodoro_end_sound";
       let detachObserver = null;
 
@@ -834,8 +927,13 @@
             window.addEventListener("scroll", onScroll, true);
             document.addEventListener("keydown", onKeydown);
             // Page rebuilds can remove a picker without a click or scroll.
+            let detachRaf = 0;
             detachObserver = new MutationObserver(function () {
-              if (!trigger.isConnected) close();
+              if (detachRaf) return;
+              detachRaf = requestAnimationFrame(function () {
+                detachRaf = 0;
+                if (!trigger.isConnected) close();
+              });
             });
             detachObserver.observe(document.body, { childList: true, subtree: true });
             const active = list.querySelector(".is-active");
@@ -1238,12 +1336,12 @@
   }
 
   const ACTION_ICONS = {
-    import: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
-    reset: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
-    sync: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15 6.7M3 12a9 9 0 0 1 15-6.7"/><path d="M21 4v5h-5M3 20v-5h5"/></svg>',
-    open: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
-    play: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M8 5.6v12.8a1 1 0 0 0 1.52.85l10.2-6.4a1 1 0 0 0 0-1.7l-10.2-6.4A1 1 0 0 0 8 5.6z"/></svg>',
-    coin: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10a2.5 2.5 0 0 1 5 0c0 2.6-5 1.4-5 4a2.5 2.5 0 0 0 5 0"/></svg>'
+    import: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 20H5M6 9.83a30.2 30.2 0 0 1 5.406-5.62A.95.95 0 0 1 12 4m6 5.83a30.2 30.2 0 0 0-5.406-5.62A.95.95 0 0 0 12 4m0 0v12"/></svg>',
+    reset: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.215 2.67a15 15 0 0 0-1.049 3.726c-.049.335.215.485.479.586l.094.035m0 0A8 8 0 1 1 4.25 14m1.489-6.983a15 15 0 0 0 3.476.85"/></svg>',
+    sync: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 2.474A15 15 0 0 1 18.548 6.2a.48.48 0 0 1-.297.515l-.181.07M6.5 21.527A15 15 0 0 1 5.45 17.8a.48.48 0 0 1 .297-.515l.182-.07M14.5 7.67a15 15 0 0 0 3.57-.884m0 0a8 8 0 0 0-13.912 6.797m15.75-2.79A8 8 0 0 1 5.93 17.215m3.57-.885a15 15 0 0 0-3.57.884"/></svg>',
+    open: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.5c0 1.395 0 2.092-.138 2.667a5 5 0 0 1-3.695 3.695C15.592 20 14.894 20 13.5 20H12c-2.8 0-4.2 0-5.27-.545a5 5 0 0 1-2.185-2.185C4 16.2 4 14.8 4 12v-.5c0-2.33 0-3.495.38-4.413A5 5 0 0 1 7.088 4.38c.776-.322 1.73-.372 3.413-.38m9.26 5.454c.262-1.633.31-3.285.142-4.914a.5.5 0 0 0-.142-.3m0 0a.5.5 0 0 0-.301-.143 18.8 18.8 0 0 0-4.913.142m5.214 0L10 14"/></svg>',
+    play: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.723c0-3.818 0-5.728.798-6.793a4 4 0 0 1 2.917-1.593c1.328-.095 2.934.938 6.146 3.002l.431.278c2.787 1.791 4.18 2.687 4.662 3.826a4 4 0 0 1 0 3.114c-.481 1.14-1.875 2.035-4.662 3.827l-.431.277c-3.212 2.065-4.818 3.097-6.146 3.002a4 4 0 0 1-2.917-1.592C5 18.005 5 16.096 5 12.278z"/></svg>',
+    coin: '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M14.5 8.5H11a1.75 1.75 0 0 0 0 3.5h2a1.75 1.75 0 0 1 0 3.5H9.5M12 7v1.5m0 7V17"/></svg>'
   };
 
   function renderAction(field) {
@@ -1316,6 +1414,27 @@
       gamesCtx.hexagon = res.hexagon;
       refreshHexagonCards();
     }
+    if (res.bentoPlacement) {
+      CTX.bentoPlacement = res.bentoPlacement;
+    }
+    if (res.bentoPage) {
+      const updated = res.bentoPage;
+      const idx = PAGES.findIndex(function (p) { return p.id === updated.id; });
+      if (idx !== -1) PAGES[idx] = updated;
+      pageById[updated.id] = updated;
+      (updated.sections || []).forEach(function (section) {
+        (section.fields || []).forEach(function (field) {
+          field.__page = updated.id;
+          fieldById[field.id] = field;
+          values[field.id] = field.value;
+        });
+      });
+      if (currentPage === updated.id) showPage(updated.id);
+    }
+    if (res.stickyState) {
+      applyStickyState(res.stickyState);
+    }
+    if (res.toast) toast(res.toast);
     if (res.error) toast(res.error);
   }
 
@@ -1360,16 +1479,23 @@
     paint(pct);
 
     let isDragging = false;
+    let lastVal = currentVal;
     let lastHapticVal = currentVal;
+    let trackRect = null;
+    let moveRaf = 0;
+    let pendingClientX = 0;
 
     function updateFromClientX(clientX) {
-      const rect = track.getBoundingClientRect();
+      const rect = trackRect || track.getBoundingClientRect();
       if (rect.width <= 0) return;
       let ratio = (clientX - rect.left) / rect.width;
       ratio = Math.max(0, Math.min(1, ratio));
       let rawVal = min + ratio * (max - min);
       let stepped = Math.round((rawVal - min) / step) * step + min;
       stepped = Math.max(min, Math.min(max, Number(stepped.toFixed(6))));
+
+      if (stepped === lastVal) return;
+      lastVal = stepped;
 
       if (stepped !== lastHapticVal) {
         lastHapticVal = stepped;
@@ -1386,6 +1512,8 @@
 
     function onPointerDown(e) {
       isDragging = true;
+      lastVal = values[field.id] != null ? values[field.id] : lastVal;
+      trackRect = track.getBoundingClientRect();
       card.classList.add("is-dragging");
       updateFromClientX(e.clientX);
       window.addEventListener("pointermove", onPointerMove);
@@ -1396,12 +1524,24 @@
 
     function onPointerMove(e) {
       if (!isDragging) return;
-      updateFromClientX(e.clientX);
+      pendingClientX = e.clientX;
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(function () {
+          moveRaf = 0;
+          if (isDragging) updateFromClientX(pendingClientX);
+        });
+      }
     }
 
     function onPointerUp() {
       if (!isDragging) return;
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+        updateFromClientX(pendingClientX);
+      }
       isDragging = false;
+      trackRect = null;
       card.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -1422,6 +1562,14 @@
         values[field.id] = next;
         paint(Math.max(0, Math.min(100, ((next - min) / (max - min)) * 100)));
         valueBadge.textContent = next + (field.suffix || "");
+      };
+    } else {
+      card.__syncSlider = function () {
+        const raw = values[field.id] != null ? Number(values[field.id]) : (field.default != null ? Number(field.default) : min);
+        const clamped = Math.max(min, Math.min(max, isFinite(raw) ? raw : min));
+        lastVal = clamped;
+        paint(Math.max(0, Math.min(100, ((clamped - min) / (max - min)) * 100)));
+        valueBadge.textContent = clamped + (field.suffix || "");
       };
     }
 
@@ -1678,9 +1826,9 @@
     });
   }
 
-  const OSW_MOON_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>';
-  const OSW_SUN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const OSW_RESET_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9a9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+  const OSW_MOON_ICON = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.966A6.5 6.5 0 1 1 12.035 3H12a9 9 0 1 0 9 9z"/></svg>';
+  const OSW_SUN_ICON = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 23v-1m-7.778-2.222.707-.707M1 12h1m2.222-7.778.707.707M12 2V1m7.071 3.929.707-.707M22 12h1m-3.929 7.071.707.707M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z"/></svg>';
+  const OSW_RESET_ICON = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.215 2.67a15 15 0 0 0-1.049 3.726c-.049.335.215.485.479.586l.094.035m0 0A8 8 0 1 1 4.25 14m1.489-6.983a15 15 0 0 0 3.476.85"/></svg>';
 
   // Every reset uses the same deliberate hold as "Reset to default" in the
   // Themes panel. The progress wash is CSS-driven by .is-holding; the
@@ -2462,6 +2610,38 @@
   // the Profile preview stale. Resolve the same live values as the Sidebar
   // preview instead.
   function paintProfileBackdrop(backdrop, isDark) {
+    const spec = designerSidebarSpec(values, isDark);
+    const usesImage = spec.bgMode !== "custom" && !values["modern_menu_sidebar_sync_box_effect"] &&
+      (spec.type === "image_color" || spec.type === "slideshow");
+    const url = usesImage && spec.image ? imageUrl("sidebar_bg", spec.image) : "";
+    const sig = JSON.stringify([
+      isDark,
+      spec.bgMode,
+      spec.type,
+      spec.color,
+      spec.opacity,
+      spec.blur,
+      spec.backdropBlur,
+      url,
+      spec.bgMode === "main" ? [
+        values[MAIN_BG_KEYS.mode],
+        values[MAIN_BG_KEYS.colorLight],
+        values[MAIN_BG_KEYS.colorDark],
+        values[MAIN_BG_KEYS.colorThemeMode],
+        values[MAIN_BG_KEYS.slideshowImages],
+        values[MAIN_BG_KEYS.imageLight],
+        values[MAIN_BG_KEYS.imageDark],
+        values[MAIN_BG_KEYS.imageBase],
+        values[MAIN_BG_KEYS.imageThemeMode],
+        values[MAIN_BG_KEYS.blur],
+        values[MAIN_BG_KEYS.opacity],
+      ] : null,
+    ]);
+    if (backdrop.__oswBackdropSig === sig && backdrop.querySelector(".osw-profile-preview-sidebar-layers")) {
+      return;
+    }
+    backdrop.__oswBackdropSig = sig;
+
     const existing = backdrop.querySelector(".osw-profile-preview-sidebar-layers");
     if (existing) existing.remove();
 
@@ -2479,7 +2659,6 @@
     layers.style.pointerEvents = "none";
     backdrop.insertBefore(layers, backdrop.firstChild);
 
-    const spec = designerSidebarSpec(values, isDark);
     if (spec.bgMode === "main") {
       // Match Main Menu means the sidebar shows the main backdrop through its
       // overlay, including a main-menu image or slideshow.
@@ -2507,11 +2686,6 @@
     }
     layers.appendChild(fill);
 
-    // Widget-synced custom sidebars intentionally fall back to a colour in
-    // patcher.py, so their old image selection must not leak into this preview.
-    const usesImage = spec.bgMode !== "custom" && !values["modern_menu_sidebar_sync_box_effect"] &&
-      (spec.type === "image_color" || spec.type === "slideshow");
-    const url = usesImage && spec.image ? imageUrl("sidebar_bg", spec.image) : "";
     if (!url) return;
 
     const blurPx = Math.max(0, spec.blur) * 0.2;
@@ -3432,27 +3606,14 @@
 
   // ── gallery popover ────────────────────────────────────────────────────────
 
-  const ICON_IMAGE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/>' +
-    '<circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 15.5l-4.6-4.2a2 2 0 0 0-2.7 0L4 20"/></svg>';
-  const ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>';
-  const ICON_PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
-  const ICON_MINUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round"><path d="M5 12h14"/></svg>';
-  const ICON_TYPE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/>' +
-    '<path d="M9 20h6M12 4v16"/></svg>';
-  const ICON_PALETTE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>' +
-    '<circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>' +
-    '<circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 22a10 10 0 1 1 10-10c0 2.2-1.8 4-4 4h-1.8a2.2 2.2 0 0 0-2.2 2.2c0 .5.2 1 .5 1.4.4.5 0 1.4-.7 1.8-.6.4-1.2.6-1.8.6Z"/></svg>';
-  const ICON_INFO = '<svg class="lucide lucide-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/>' +
-    '<path d="M12 16v-4M12 8h.01"/></svg>';
-  const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
+  const ICON_IMAGE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.999 10H21c-1.393 0-2.09 0-2.676.06A11.5 11.5 0 0 0 8.06 20.324c-.02.2-.034.415-.043.665M22 10v3c0 2.8 0 4.2-.545 5.27a5 5 0 0 1-2.185 2.185C18.2 21 16.8 21 14 21h-4c-.756 0-1.41 0-1.983-.01M22 10c-.008-2.15-.068-3.336-.544-4.27a5 5 0 0 0-2.185-2.185C18.2 3 16.8 3 14 3h-4c-2.8 0-4.2 0-5.27.545A5 5 0 0 0 2.545 5.73C2 6.8 2 8.2 2 11v2c0 2.8 0 4.2.545 5.27a5 5 0 0 0 2.185 2.185c.78.398 1.738.505 3.287.534M7.5 9.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
+  const ICON_CLOSE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 18 6-6m0 0 6-6m-6 6L6 6m6 6 6 6"/></svg>';
+  const ICON_PLUS = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v-7m0 0V5m0 7H5m7 0h7"/></svg>';
+  const ICON_MINUS = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>';
+  const ICON_TYPE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V5M5 5h14"/></svg>';
+  const ICON_PALETTE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.485 11.5c.278-5.22 4.777-9.265 9.998-8.986 5.183.276 9.256 4.312 9.037 8.896-.154 2.896-2.657 5.145-5.553 4.99-.935-.05-2.26-.412-3.047.296-.607.545-.716 1.572-.157 2.193.819 1.029.088 2.682-1.291 2.609-5.22-.278-9.265-4.777-8.987-9.998Z"/><path d="M6.479 11a1 1 0 1 1 2 0 1 1 0 0 1-2 0Z"/><path d="M11.249 7.263a1 1 0 1 1 2 0 1 1 0 0 1-2 0Z"/><path d="M15.724 11a1 1 0 1 1 2 0 1 1 0 0 1-2 0Z"/></svg>';
+  const ICON_INFO = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12v4m0-7.375zM21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>';
+  const ICON_CHECK = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 12.5 4.517 5.225.4-.701a28.6 28.6 0 0 1 8.7-9.42L20 7"/></svg>';
 
   /* WebView shows its own broken-image glyph when a stored filename no longer
      resolves. That glyph is especially distracting in the compact Light/Dark
@@ -3488,9 +3649,14 @@
   let compactFontMenuEl = null;
   let compactFontMenuOutsideHandler = null;
   let compactFontMenuResizeHandler = null;
+  let compactFontMenuTimer = null;
   let activeCompactFontRole = "";
 
   function closeCompactFontMenu() {
+    if (compactFontMenuTimer) {
+      clearTimeout(compactFontMenuTimer);
+      compactFontMenuTimer = null;
+    }
     if (compactFontMenuOutsideHandler) {
       document.removeEventListener("pointerdown", compactFontMenuOutsideHandler, true);
       compactFontMenuOutsideHandler = null;
@@ -3559,7 +3725,7 @@
     roleButton.setAttribute("aria-expanded", "false");
     const roleLabel = el("span", "osw-organize-font-role-label");
     const roleChevron = el("span", "osw-organize-font-role-chevron");
-    roleChevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    roleChevron.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9"/></svg>';
     roleButton.appendChild(roleLabel);
     roleButton.appendChild(roleChevron);
     const roleList = el("div", "osw-organize-font-role-list");
@@ -3793,7 +3959,8 @@
     };
     window.addEventListener("resize", compactFontMenuResizeHandler);
 
-    setTimeout(function () {
+    compactFontMenuTimer = setTimeout(function () {
+      compactFontMenuTimer = null;
       compactFontMenuOutsideHandler = function (event) {
         const inFloatingRoleList = menu.__floatingRoleList &&
           menu.__floatingRoleList.contains(event.target);
@@ -3847,34 +4014,14 @@
     });
     return button;
   }
-  // Kept separate from the chrome icons above: Gallery's delete confirmation
-  // explicitly uses Lucide's named check and X glyphs as its two choices.
-  const LUCIDE_CHECK = '<svg class="lucide lucide-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
-  const LUCIDE_X = '<svg class="lucide lucide-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
-  const ICON_UNDO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h9a5 5 0 1 1 0 10H8"/>' +
-    '<path d="M4 10l4-4M4 10l4 4"/></svg>';
+  const ICON_UNDO = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.03 3.916a20.8 20.8 0 0 0-3.885 3.679.64.64 0 0 0-.145.404m4.03 4.084a20.8 20.8 0 0 1-3.885-3.68A.64.64 0 0 1 4 8m0 0h11a5 5 0 1 1 0 10h-3"/></svg>';
   // Sidebar action-button order editor: drag affordance + show/archive state.
-  const OSW_DRAG_HANDLE = '<svg viewBox="0 0 24 24" fill="currentColor">' +
-    '<circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/>' +
-    '<circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>';
-  const OSW_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/>' +
-    '<circle cx="12" cy="12" r="2.6"/></svg>';
-  const OSW_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/>' +
-    '<path d="M9.6 5.7A9.6 9.6 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-2.6 3.4"/>' +
-    '<path d="M6.3 7.9A17 17 0 0 0 2 12s3.6 6.5 10 6.5c1 0 1.9-.1 2.7-.4"/></svg>';
-  const ICON_SWAP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>';
-  const ICON_LINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>' +
-    '<path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
-  const ICON_UNLINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M17 7l3-3a5 5 0 0 1 0 7l-2 2"/>' +
-    '<path d="M7 17l-3 3a5 5 0 0 1 0-7l2-2"/><path d="M3 3l18 18"/></svg>';
+  const OSW_DRAG_HANDLE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
+  const OSW_EYE = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12c0 2-3.5 7-9 7s-9-5-9-7 3.5-7 9-7 9 5 9 7Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>';
+  const OSW_EYE_OFF = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.078 9.578c.6.935.922 1.816.922 2.422 0 2-3.5 7-9 7q-.647 0-1.255-.088m6.548-12.205C15.867 5.712 14.076 5 12 5c-5.5 0-9 5-9 7 0 1.245 1.356 3.653 3.707 5.293M17.293 6.707 22 2m-4.707 4.707L14.12 9.88m-7.414 7.414L2 22m4.707-4.707L9.88 14.12m0 0a3 3 0 1 1 4.243-4.243M9.88 14.12l4.24-4.24"/></svg>';
+  const ICON_SWAP = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.887 12a20.2 20.2 0 0 0-3.747 3.604A.63.63 0 0 0 3 16m3.887 4a20.2 20.2 0 0 1-3.747-3.604A.63.63 0 0 1 3 16m0 0h14m.113-12a20.2 20.2 0 0 1 3.747 3.604c.093.116.14.256.14.396m-3.887 4a20.2 20.2 0 0 0 3.747-3.604A.63.63 0 0 0 21 8m0 0H7"/></svg>';
+  const ICON_LINK = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.121 9.878-4.243 4.243m.708-7.778.707-.707a5 5 0 0 1 7.07 7.07l-.706.708M6.343 10.586l-.707.707a5 5 0 0 0 7.07 7.07l.708-.706"/></svg>';
+  const ICON_UNLINK = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.911 7.422h-3M7.74 4.593v-3m8.4 17.057v3m2.828-5.829h3M5.447 10.957l-.707.707a5 5 0 0 0 7.07 7.071l.708-.707m-2.122-12.02.707-.708a5 5 0 0 1 7.072 7.071l-.707.707"/></svg>';
 
   let gallery = null;   // null when closed
 
@@ -4692,7 +4839,15 @@
     footer.appendChild(importFont);
     footer.appendChild(reset);
     shell.modal.appendChild(footer);
-    search.addEventListener("input", paint);
+    let fontSearchTimer = 0;
+    search.addEventListener("input", function () {
+      if (fontSearchTimer) clearTimeout(fontSearchTimer);
+      if (!search.value.trim()) { paint(); return; }
+      fontSearchTimer = setTimeout(paint, 70);
+    });
+    registerNodeCleanup(shell.modal, function () {
+      if (fontSearchTimer) { clearTimeout(fontSearchTimer); fontSearchTimer = 0; }
+    });
     function commit(font, colorValues) {
       deferringPreviewRefresh = true;
       try {
@@ -4708,6 +4863,8 @@
         });
       } finally { deferringPreviewRefresh = false; }
       refreshSettingsPreviews();
+      refreshPageVisibility();
+      if (document.getElementById("oswProfilePreviewCard")) updateProfileVisibility();
       closeSettingsPicker();
     }
     save.addEventListener("click", function () { commit(selected, drafts); });
@@ -4935,7 +5092,19 @@
     root.addEventListener("mousedown", function (event) { if (event.target === root) closeIconPicker(); });
     document.addEventListener("keydown", onIconPickerKey, true);
 
-    search.addEventListener("input", function () { paintIconGrid(search.value.trim().toLowerCase()); });
+    let iconSearchTimer = 0;
+    search.addEventListener("input", function () {
+      if (iconSearchTimer) clearTimeout(iconSearchTimer);
+      const q = search.value.trim().toLowerCase();
+      if (!q) { paintIconGrid(""); return; }
+      iconSearchTimer = setTimeout(function () {
+        iconSearchTimer = 0;
+        paintIconGrid(search.value.trim().toLowerCase());
+      }, 70);
+    });
+    registerNodeCleanup(root, function () {
+      if (iconSearchTimer) { clearTimeout(iconSearchTimer); iconSearchTimer = 0; }
+    });
     paintIconGrid("");
 
     function buildTile(item) {
@@ -4985,13 +5154,27 @@
 
     function paintIconGrid(filter) {
       grid.innerHTML = "";
-      // One flat grid, no section labels: user icons first, then system
-      // icons. None is the first tile rather than a control bolted on above
-      // the grid — it reads as one of the choices in the list.
       if (!filter) grid.appendChild(buildNoneTile());
-      userIcons.concat(systemIcons)
-        .filter(function (item) { return !filter || iconAssetLabel(item.name).indexOf(filter) !== -1; })
-        .forEach(function (item) { grid.appendChild(buildTile(item)); });
+      const matchesFilter = function (item) {
+        return !filter || iconAssetLabel(item.name).indexOf(filter) !== -1;
+      };
+      const filteredUser = userIcons.filter(matchesFilter);
+      const filteredSolid = systemIcons.filter(function (item) {
+        return item.group !== "duoicons" && matchesFilter(item);
+      });
+      const filteredDuo = systemIcons.filter(function (item) {
+        return item.group === "duoicons" && matchesFilter(item);
+      });
+
+      function appendSection(label, list) {
+        if (!list.length) return;
+        grid.appendChild(el("div", "onigiri-icon-section-title", label));
+        list.forEach(function (item) { grid.appendChild(buildTile(item)); });
+      }
+
+      filteredUser.forEach(function (item) { grid.appendChild(buildTile(item)); });
+      appendSection("Solid", filteredSolid);
+      appendSection("DuoIcons", filteredDuo);
     }
 
     function assign(name) {
@@ -5396,18 +5579,33 @@
      back. Options without a `short` never change. */
   function observeHeaderCompact(head) {
     let ro = null;
+    let raf = 0;
+    let lastWidth = -1;
     let wasConnected = head.isConnected;
     let dispose = function () {};
-    function update() {
+    function measure() {
       if (!head.isConnected) {
         if (wasConnected) dispose();
         return;
       }
       wasConnected = true;
+      const w = head.clientWidth;
+      if (w === lastWidth) return;
+      lastWidth = w;
+      const wasCompact = head.classList.contains("is-compact");
       head.classList.remove("is-compact");
-      if (head.scrollWidth > head.clientWidth + 1) head.classList.add("is-compact");
+      const needCompact = head.scrollWidth > w + 1;
+      if (needCompact) head.classList.add("is-compact");
+      else if (wasCompact) lastWidth = w;
     }
-    update();
+    function update() {
+      if (raf) return;
+      raf = requestAnimationFrame(function () {
+        raf = 0;
+        measure();
+      });
+    }
+    measure();
     if (window.ResizeObserver) {
       ro = new ResizeObserver(update);
       ro.observe(head);
@@ -5415,6 +5613,7 @@
       window.addEventListener("resize", update);
     }
     dispose = registerNodeCleanup(head, function () {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       if (ro) { ro.disconnect(); ro = null; }
       else window.removeEventListener("resize", update);
     });
@@ -6977,23 +7176,29 @@
     const source = CTX.pomodoroState || {};
     const phase = ["focus", "short_break", "long_break"].indexOf(source.phase) >= 0
       ? source.phase : "focus";
+    const focusMode = vals["pomodoro_mode"] === "cards" ? "cards" : "time";
+    const isCardFocus = phase === "focus" && focusMode === "cards";
+    const cardsTarget = Math.max(1, Math.min(500, Number(vals["pomodoro_focus_cards"]) || Number(source.cardsTarget) || 20));
+    const cardsCompleted = (source.running && source.focusMode === "cards")
+      ? Math.max(0, Number(source.cardsCompleted) || 0)
+      : 0;
     const configuredMinutes = {
       focus: Math.max(1, Number(vals["pomodoro_focus"]) || 25),
       short_break: Math.max(1, Number(vals["pomodoro_short_break"]) || 5),
       long_break: Math.max(1, Number(vals["pomodoro_long_break"]) || 15)
     };
     const configuredTotal = configuredMinutes[phase] * 60;
-    const total = source.running
+    const total = (source.running && source.focusMode !== "cards")
       ? Math.max(1, Number(source.total) || configuredTotal)
       : configuredTotal;
-    const elapsed = source.running
+    const elapsed = (source.running && source.focusMode !== "cards")
       ? Math.max(0, Math.floor((Date.now() - Number(source.capturedAtMs || Date.now())) / 1000))
       : 0;
     // A timer cannot persist at exactly zero (PomodoroTimer immediately moves
     // to the next phase). Treat a zero captured during that transition as the
     // freshly prepared phase, matching the native view on its next paint.
     const capturedRemaining = Number(source.remaining);
-    const baselineRemaining = source.running
+    const baselineRemaining = (source.running && source.focusMode !== "cards")
       ? (capturedRemaining > 0 ? capturedRemaining : total)
       : total;
     const remaining = Math.max(0, Math.min(total, baselineRemaining - elapsed));
@@ -7014,6 +7219,13 @@
       const minutes = Math.floor(seconds / 60);
       return String(minutes).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
     }
+    const headerPhaseText = isCardFocus ? str("pomodoro_cards", "Cards") : phaseName(phase);
+    const readoutText = isCardFocus
+      ? (String(cardsCompleted) + "/" + String(cardsTarget))
+      : formatTime(remaining);
+    const progressPct = isCardFocus
+      ? Math.max(0, Math.min(100, (cardsCompleted / cardsTarget) * 100))
+      : ((1 - remaining / total) * 100);
 
     const holder = el("div", "osw-preview-stage-center osw-pomo-preview-holder");
     const windowFrame = el("div", "osw-pomo-window is-" + style);
@@ -7042,14 +7254,14 @@
     island.style.setProperty("--pomo-phase", preset.phase + "px");
     island.style.setProperty("--pomo-play", preset.play + "px");
     island.style.setProperty("--pomo-button", preset.button + "px");
-    island.style.setProperty("--pomo-font", font && font.family ? font.family : "Poppins, sans-serif");
+    island.style.setProperty("--pomo-font", font && font.family ? font.family : "'Allo Variable', sans-serif");
     island.style.backdropFilter = blur > 0 ? "blur(" + ((blur / 100) * 20).toFixed(1) + "px)" : "";
     island.style.WebkitBackdropFilter = island.style.backdropFilter;
     const top = el("div", "osw-pomo-top");
     const timerIcon = designerIconGlyph(iconValue("pomodoro_icon"), color("accent"), preset.icon);
     timerIcon.classList.add("osw-pomo-icon");
     top.appendChild(timerIcon);
-    top.appendChild(el("span", "osw-pomo-phase", phaseName(phase)));
+    top.appendChild(el("span", "osw-pomo-phase", headerPhaseText));
     const topActions = el("span", "osw-pomo-top-actions");
     const statsButton = el("button", "osw-pomo-top-button");
     statsButton.type = "button";
@@ -7062,12 +7274,13 @@
     topActions.appendChild(closeButton);
     top.appendChild(topActions);
     island.appendChild(top);
-    island.appendChild(el("div", "osw-pomo-time", formatTime(remaining)));
+    const timeNode = el("div", "osw-pomo-time" + (readoutText.length > 5 ? " is-compact" : ""), readoutText);
+    island.appendChild(timeNode);
     if (style !== "minimal") {
       const progress = el("div", "osw-pomo-progress");
       const fill = el("i", "", "");
-      fill.style.width = ((1 - remaining / total) * 100).toFixed(3) + "%";
-      if (remaining < total) fill.style.minWidth = "6px";
+      fill.style.width = progressPct.toFixed(3) + "%";
+      if (progressPct > 0) fill.style.minWidth = "6px";
       progress.appendChild(fill);
       island.appendChild(progress);
     }
@@ -7109,6 +7322,13 @@
     stage.appendChild(holder);
 
     stage.__pomoTickDark = isDark;
+    stage.__pomoTickState = {
+      source: source,
+      total: total,
+      hasProgress: style !== "minimal",
+      isCardFocus: isCardFocus,
+      formatTime: formatTime,
+    };
     if (!stage.__pomoTickTimer) {
       stage.__pomoTickTimer = setInterval(function () {
         if (!document.body.contains(stage)) {
@@ -7116,10 +7336,31 @@
           stage.__pomoTickTimer = null;
           return;
         }
-        if (source.running) {
-          PREVIEW_PAINTERS.pomodoro(stage, values, stage.__pomoTickDark);
+        if (document.hidden) return;
+        const st = stage.__pomoTickState;
+        if (!st || !st.source || !st.source.running || st.isCardFocus || st.source.focusMode === "cards") return;
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - Number(st.source.capturedAtMs || Date.now())) / 1000));
+        const capturedRem = Number(st.source.remaining);
+        const baselineRem = capturedRem > 0 ? capturedRem : st.total;
+        const rem = Math.max(0, Math.min(st.total, baselineRem - elapsedSec));
+        const timeEl = stage.querySelector(".osw-pomo-time");
+        if (timeEl) timeEl.textContent = st.formatTime(rem);
+        if (st.hasProgress) {
+          const fillEl = stage.querySelector(".osw-pomo-progress > i");
+          if (fillEl) {
+            fillEl.style.width = ((1 - rem / st.total) * 100).toFixed(3) + "%";
+            fillEl.style.minWidth = rem < st.total ? "6px" : "";
+          }
         }
       }, 1000);
+      if (typeof registerNodeCleanup === "function") {
+        registerNodeCleanup(stage, function () {
+          if (stage.__pomoTickTimer) {
+            clearInterval(stage.__pomoTickTimer);
+            stage.__pomoTickTimer = null;
+          }
+        });
+      }
     }
   };
 
@@ -7627,12 +7868,12 @@
       '<span class="learner-stat-val">' + value + '</span></div>';
   }
 
-  const OSW_CHEVRON_ICON = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  const OSW_CHEVRON_ICON = '<svg width="10" height="10" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a30.6 30.6 0 0 0 5.49 5.817c.3.244.72.244 1.02 0A30.6 30.6 0 0 0 18 9"/></svg>';
   // Same three icons the real widget's switcher uses (learner_stats_widget.py
   // icon_grouped/icon_bars/icon_donut) — reproduced verbatim for pixel parity.
-  const DSTATS_ICON_GROUPED = '<svg width="15" height="15" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" fill="none"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 5h16M4 12h16M4 19h16"/></svg>';
-  const DSTATS_ICON_BARS = '<svg width="15" height="15" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" fill="none"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 5h12M4 12h16M4 19h8" transform="rotate(-90 12 12)"/></svg>';
-  const DSTATS_ICON_DONUT = '<svg width="15" height="15" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" fill="none"/><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"/></svg>';
+  const DSTATS_ICON_GROUPED = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16M4 18h16M4 6h16"/></svg>';
+  const DSTATS_ICON_BARS = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20v-6m6 6V4m6 16V10"/></svg>';
+  const DSTATS_ICON_DONUT = '<svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.15a9.15 9.15 0 0 0 6.698-15.384M12 21.15V15m0 6.15A9.15 9.15 0 0 1 2.85 12m0 0a9.15 9.15 0 0 1 15.848-6.234M2.85 12H9m3 3a3 3 0 0 0 2.34-4.876M12 15a3 3 0 0 1-3-3m0 0a3 3 0 0 1 5.34-1.876m0 0 4.358-4.358"/></svg>';
 
   // Full chart mode's bar/ring is 7 mutually exclusive categories — Unseen is
   // deliberately excluded (it overlaps New), matching full_categories in
@@ -8001,6 +8242,17 @@
     return resolveIconAssetUrl(raw) || iconAssetUrl("system:square.svg");
   }
 
+  function heatmapStrokeMaskUrl(vals) {
+    const raw = String(vals["heatmapShape"] || "").trim();
+    if (raw.indexOf("emoji:") === 0) return "";
+    const map = CTX.heatmapStrokeAssets || {};
+    const assets = CTX.iconAssets || {};
+    if (!raw) return map["system:square.svg"] || "";
+    if (map[raw]) return map[raw];
+    if (raw.indexOf(":") === -1 && !assets[raw] && map["system:" + raw]) return map["system:" + raw];
+    return resolveIconAssetUrl(raw) ? "" : (map["system:square.svg"] || "");
+  }
+
   function heatmapSvgFromAsset(value, fallbackValue, allowEmoji) {
     let raw = String(value || "");
     if (raw.indexOf("emoji:") === 0) {
@@ -8032,6 +8284,7 @@
   function heatmapPreviewConfig(vals) {
     return {
       heatmapShapeMaskUrl: heatmapShapeMaskUrl(vals),
+      heatmapStrokeMaskUrl: heatmapStrokeMaskUrl(vals),
       heatmapStreakIconSvgContent: heatmapSvgFromAsset(
         vals["heatmapStreakIcon"] || "system:fire.svg", "system:fire.svg", false
       ),
@@ -8185,11 +8438,20 @@
       const safeMask = String(shapeMask).replace(/"/g, "%22");
       container.style.setProperty("--heatmap-shape-mask", 'url("' + safeMask + '")');
     }
+    const strokeMask = heatmapStrokeMaskUrl(vals);
+    if (strokeMask) {
+      const safeStrokeMask = String(strokeMask).replace(/"/g, "%22");
+      container.style.setProperty("--heatmap-stroke-mask", 'url("' + safeStrokeMask + '")');
+      container.classList.add("heatmap-has-stroke-hover");
+    } else {
+      container.style.removeProperty("--heatmap-stroke-mask");
+      container.classList.remove("heatmap-has-stroke-hover");
+    }
 
     const hasStreak = HEATMAP_DEMO_STREAK > 0;
     const streakColor = hasStreak ? (vals["heatmapStreakIconColor"] || "#ff6b35") : (vals["heatmapStreakIconZeroColor"] || "#8f8f8f");
     const streakIcon = container.querySelector(".streak-icon");
-    if (streakIcon) streakIcon.setAttribute("style", "color:" + streakColor + ";fill:currentColor;");
+    if (streakIcon) streakIcon.setAttribute("style", "color:" + streakColor + ";");
 
     // Heatmap's compact Fonts menu has a title role and a role for the
     // calendar controls. Apply them inline so the preview matches the live
@@ -8464,7 +8726,7 @@
     const mainFontSize = ovstyleNumber(vals["onigiri_font_size_main"], 14, 8, 72);
     const mainFont = ovstyleFontStack(
       "onigiri_font_main",
-      "'Poppins', -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif"
+      "'Allo Variable', -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif"
     );
     const subtleFont = ovstyleFontStack("onigiri_font_subtle", mainFont);
     const profileType = vals["modern_menu_profile_type"] || "bar";
@@ -8817,6 +9079,7 @@
     let barHeight = Math.max(20, Math.min(300, Number(vals["bbar_bar_height"] || 60)));
     const timerPos = vals["bbar_timer_position"] || "right";
     const stattxtMode = bbarStatTextMode(vals);
+    const showAnswerCounts = vals["bbar_show_answer_counts"] !== false;
     const customEnabled = vals["bbar_custom_enabled"] !== false;
     const reviewerFont = designerFontRole(vals, "reviewer_controls", isDark, "main");
     const fixed = bbarFixedMetrics(vals, reviewerFont.size);
@@ -8830,11 +9093,12 @@
 
     const bar = el("div", "osw-preview-bbar-bar");
     bar.style.containerType = "inline-size";
+    bar.classList.toggle("is-plain-show-answer", !showAnswerCounts);
     bar.classList.toggle("onigiri-bbar-fixed", customEnabled && stattxtMode === "fixed");
     bar.classList.toggle("onigiri-bbar-fixed-question",
       customEnabled && stattxtMode === "fixed" && bbarActiveMode === "pre_answer");
     bar.style.height = barHeight + "px";
-    bar.style.padding = "12px 0";
+    bar.style.padding = customEnabled ? "12px 0" : "0";
     stage.style.minHeight = Math.max(120, barHeight) + "px";
     bar.style.setProperty("--onigiri-bbar-fixed-padding", fixed.padding + "px");
     bar.style.setProperty("--onigiri-bbar-count-height", fixed.countHeight + "px");
@@ -8878,8 +9142,7 @@
       bar.appendChild(buttons);
       bar.appendChild(rightSide);
     } else {
-      const showCounts = customEnabled && stattxtMode !== "off" &&
-        (stattxtMode !== "fixed" || vals["bbar_show_answer_counts"] !== false);
+      const showCounts = customEnabled && stattxtMode !== "off" && showAnswerCounts;
       const hasInsideTimer = customEnabled && stattxtMode !== "off" && timerPos !== "off" && !standaloneTimer;
       const hasPanel = showCounts || hasInsideTimer;
       const otherBtn = el("button", "osw-preview-bbar-btn osw-preview-bbar-btn-other osw-preview-bbar-show" +
@@ -8912,12 +9175,11 @@
             counts.appendChild(pill);
           });
       }
-
       if (hasInsideTimer && timerPos === "left") counts.insertBefore(timerPill, counts.firstChild);
       if (hasInsideTimer && timerPos === "right") counts.appendChild(timerPill);
       otherBtn.appendChild(el("span", "osw-preview-bbar-label onigiri-show-answer-label", str("show_answer", "Show Answer")));
       if (hasPanel) otherBtn.appendChild(counts);
-      if (hasPanel && (stattxtMode === "fixed" || stattxtMode === "inverted")) {
+      if (showCounts && (stattxtMode === "fixed" || stattxtMode === "inverted")) {
         otherBtn.style.background = bbarStatsBarBg(vals, isDark, suffix);
         otherBtn.style.color = vals["bbar_show_answer_hover_text_" + suffix] || (isDark ? "#3a3a3a" : "#f0f0f0");
       }
@@ -10509,10 +10771,12 @@
         if (!spec) return;
         const cfg = extGrid[wid] || {};
         const pos = Number(cfg.grid_position) || 0;
+        const rawDisplay = cfg.display_name || "";
+        const staleProviderName = spec.bento && rawDisplay === "Lofimon";
         state.tiles.push({
           wid: wid, row: Math.floor(pos / state.cols), col: pos % state.cols,
           rowSpan: organizeClampSpan(cfg.row_span, spec, true), colSpan: organizeClampSpan(cfg.column_span, spec, false),
-          displayName: cfg.display_name || spec.name
+          displayName: (!rawDisplay || staleProviderName) ? spec.name : rawDisplay
         });
       });
     }
@@ -10621,56 +10885,6 @@
       canvas.style.setProperty("--osw-organize-preview-card-blur", glass.backdropFilter || "none");
       canvas.style.setProperty("--osw-organize-preview-text-font", textRole.family || "inherit");
       canvas.style.setProperty("--osw-organize-preview-text", previewText);
-
-      const titleTile = canvas.querySelector('[data-wid="stats_title"]');
-      if (titleTile) {
-        const enabled = !!values.modern_menu_title_background_enabled;
-        titleTile.classList.add("is-menu-title-tile");
-        titleTile.classList.toggle("has-title-background", enabled);
-        titleTile.style.borderRadius = glass.borderRadius;
-        titleTile.style.border = enabled ? glass.border : "0 solid transparent";
-        syncTileRemoveRadius(titleTile);
-        titleTile.setAttribute("aria-label", str("menu_title", "Menu Title"));
-        let background = titleTile.querySelector(".osw-organize-title-background");
-        if (!background) {
-          background = el("div", "osw-organize-title-background");
-          titleTile.insertBefore(background, titleTile.firstChild);
-        }
-        background.hidden = !enabled;
-        const kind = values.modern_menu_title_background_type || "color";
-        const blur = organizeClamp(Number(values.modern_menu_title_background_blur) || 0, 0, 40);
-        const opacity = values.modern_menu_title_background_opacity;
-        const tintOpacity = organizeClamp(opacity == null ? 100 : Number(opacity), 0, 100);
-        // Keep backdrop blur visible through a translucent tint, rather than
-        // fading an opaque fill together with the already-covered backdrop.
-        background.style.opacity = kind === "color" ? 1 : tintOpacity / 100;
-        background.style.backgroundColor = kind === "color"
-          ? "color-mix(in srgb, " + (values.modern_menu_title_background_color || "#FFFFFF") + " " + tintOpacity + "%, transparent)"
-          : "transparent";
-        const url = kind === "image" ? imageUrl("main_bg", values.modern_menu_title_background_image) : "";
-        background.style.backgroundImage = url ? 'url("' + url + '")' : "none";
-        background.style.filter = kind === "image" ? "blur(" + blur + "px)" : "none";
-        background.style.backdropFilter = kind === "color" ? "blur(" + blur + "px)" : "none";
-        background.style.webkitBackdropFilter = background.style.backdropFilter;
-        if (values.modern_menu_title_sync_widgets) {
-          background.style.opacity = 1;
-          background.style.backgroundColor = glass.background;
-          background.style.backgroundImage = "none";
-          background.style.filter = "none";
-          background.style.backdropFilter = glass.backdropFilter || "none";
-          background.style.webkitBackdropFilter = background.style.backdropFilter;
-        }
-        const phrase = titleTile.querySelector(".osw-organize-tile-name");
-        const text = values.modern_menu_statsTitle;
-        phrase.textContent = text == null ? ((fieldById.modern_menu_statsTitle || {}).default || "") : String(text);
-        phrase.hidden = !phrase.textContent.trim();
-        const alignment = values.modern_menu_title_alignment || "left";
-        phrase.style.textAlign = ["left", "center", "right"].indexOf(alignment) >= 0 ? alignment : "left";
-        const titleFont = designerFontRole(values, "dashboard_title", isDark, "subtle");
-        phrase.style.fontFamily = titleFont.family || "inherit";
-        phrase.style.color = titleFont.color || previewText;
-        phrase.style.fontSize = Math.max(8, Math.min(72, Number(values.onigiri_font_size_dashboard_title) || 20)) * 0.6 + "px";
-      }
 
       const backdrop = canvas.querySelector(".osw-organize-preview-backdrop");
       if (!backdrop) return true;
@@ -10808,7 +11022,15 @@
       refreshSettingsPreviews();
       syncPreviewControls();
     }, { title: str("reset_widget_appearance", "Reset widget appearance") });
+    const addBtn = el("button", "osw-action-btn osw-organize-add-btn");
+    addBtn.type = "button";
+    const addIcon = el("span", "osw-action-btn-icon");
+    addIcon.innerHTML = ICON_PLUS;
+    addBtn.appendChild(addIcon);
+    addBtn.appendChild(el("span", "osw-action-btn-label", str("add_widget", "Add Widget")));
+    addBtn.addEventListener("click", openWidgetGallery);
     const utility = el("div", "osw-preview-utility-ctl");
+    utility.appendChild(addBtn);
     utility.appendChild(previewThemeBtn);
     utility.appendChild(previewResetBtn);
     const infoBtn = el("button", "osw-organize-font-info osw-organize-grid-info");
@@ -10963,15 +11185,6 @@
       controlActions.appendChild(compactFontMenuButton(section));
     }
 
-    const addBtn = el("button", "osw-action-btn osw-organize-add-btn");
-    addBtn.type = "button";
-    const addIcon = el("span", "osw-action-btn-icon");
-    addIcon.innerHTML = ICON_PLUS;
-    addBtn.appendChild(addIcon);
-    addBtn.appendChild(el("span", "osw-action-btn-label", str("add_widget", "Add Widget")));
-    addBtn.addEventListener("click", openWidgetGallery);
-    controlActions.appendChild(addBtn);
-
     controlBottom.appendChild(controlActions);
     controls.appendChild(controlGroup);
     controls.appendChild(controlBottom);
@@ -11065,13 +11278,6 @@
       // Render grid slot placeholders for every cell in cols x rows
       for (let r = 0; r < rows; r += 1) {
         for (let c = 0; c < state.cols; c += 1) {
-          // A transparent title still has one full widget footprint. Cell
-          // guides inside it would make that footprint look like empty slots.
-          const insideTitle = state.tiles.some(function (tile) {
-            return tile.wid === "stats_title" && r >= tile.row && r < tile.row + tile.rowSpan &&
-              c >= tile.col && c < tile.col + tile.colSpan;
-          });
-          if (insideTitle) continue;
           const slot = el("div", "osw-organize-slot");
           slot.style.gridColumn = (c + 1);
           slot.style.gridRow = (r + 1);
@@ -11084,10 +11290,22 @@
         if (!spec) return;
         const tile = el("div", "osw-organize-tile" +
           (spec.kind !== "onigiri" ? " is-external" : "") +
+          (spec.bento ? " is-bento-native" : "") +
           (selectedWids.has(t.wid) ? " is-selected" : ""));
         tile.setAttribute("data-wid", t.wid);
+        if (spec.bento && spec.color) {
+          tile.style.setProperty("--osw-bento-tile-accent", spec.color);
+          tile.style.setProperty("--osw-bento-tile-soft", rgba(spec.color, 0.14));
+        }
         tile.style.gridColumn = (t.col + 1) + " / span " + t.colSpan;
         tile.style.gridRow = (t.row + 1) + " / span " + t.rowSpan;
+        if (spec.bento && spec.logo) {
+          const tileLogo = document.createElement("img");
+          tileLogo.src = spec.logo;
+          tileLogo.alt = "";
+          tileLogo.className = "osw-organize-tile-logo";
+          tile.appendChild(tileLogo);
+        }
         tile.appendChild(el("span", "osw-organize-tile-name", t.displayName || spec.name));
         const removeBtn = el("button", "osw-organize-tile-remove");
         removeBtn.type = "button";
@@ -11563,6 +11781,20 @@
         menu.appendChild(renameRow);
       }
 
+      if (spec && spec.settingsPage) {
+        const settingsRow = el("div", "osw-organize-menu-row");
+        const settingsBtn = el("button", "osw-action-btn", str("settings", "Settings"));
+        settingsBtn.type = "button";
+        settingsBtn.style.width = "100%";
+        settingsBtn.style.justifyContent = "center";
+        settingsBtn.addEventListener("click", function () {
+          closeTileMenu();
+          showPage(spec.settingsPage);
+        });
+        settingsRow.appendChild(settingsBtn);
+        menu.appendChild(settingsRow);
+      }
+
       const removeRow = el("div", "osw-organize-menu-row");
       const removeBtn = el("button", "osw-organize-menu-remove", str("remove", "Remove"));
       removeBtn.type = "button";
@@ -11656,7 +11888,7 @@
         secHead.appendChild(el("span", "osw-organize-gallery-section-count", list.length + " " + str("available", "available")));
         sec.appendChild(secHead);
 
-      const BENTO_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M0 10.435c0-.256.051-.512.153-.758c.233-.56.854-1.046 2.095-2.018l6.206-4.856c1.241-.972 1.862-1.458 2.577-1.64c.63-.16 1.308-.16 1.938 0c.715.183 1.336.668 2.577 1.64l6.206 4.856c1.241.972 1.862 1.458 2.095 2.018c.102.246.153.502.153.758v3.13c0 .256-.051.512-.153.758c-.233.56-.854 1.046-2.095 2.017l-6.206 4.857c-1.241.972-1.862 1.457-2.577 1.64c-.63.16-1.308.16-1.938 0c-.715-.183-1.336-.668-2.577-1.64L2.248 16.34C1.007 15.37.386 14.883.153 14.323A2 2 0 0 1 0 13.565zm9.34-3.238l.887.694c.62.485.93.728 1.289.82c.315.08.653.08.968 0c.358-.092.668-.335 1.29-.82l.886-.694c.62-.486.93-.729 1.047-1.009a.98.98 0 0 0 0-.758c-.116-.28-.427-.523-1.047-1.008l-.887-.694c-.62-.486-.93-.729-1.289-.82a2 2 0 0 0-.968 0c-.358.091-.668.334-1.29.82l-.886.694c-.62.485-.93.728-1.047 1.008a.98.98 0 0 0 0 .758c.116.28.427.523 1.047 1.009m5.91 4.625l.887.694c.62.486.931.729 1.29.82c.314.08.653.08.968 0c.358-.091.668-.334 1.288-.82l.887-.694c.62-.485.931-.728 1.047-1.008a.98.98 0 0 0 0-.758c-.116-.28-.426-.523-1.047-1.009l-.887-.694c-.62-.485-.93-.728-1.288-.82a2 2 0 0 0-.969 0c-.358.092-.668.335-1.289.82l-.886.694c-.621.486-.931.729-1.047 1.009a.98.98 0 0 0 0 .758c.116.28.426.523 1.047 1.008Zm-11.82 0l6.797 5.32c.62.486.93.728 1.289.82c.315.08.653.08.968 0c.358-.092.668-.334 1.29-.82l.886-.694c.62-.486.93-.729 1.047-1.009a.97.97 0 0 0 0-.758c-.116-.28-.427-.523-1.047-1.008l-6.797-5.32c-.62-.485-.931-.728-1.29-.82a2 2 0 0 0-.968 0c-.358.092-.668.335-1.288.82l-.887.694c-.62.486-.931.729-1.047 1.009a.98.98 0 0 0 0 .758c.116.28.426.523 1.047 1.008"/></svg>';
+      const BENTO_SVG = '<svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.2c0-1.12 0-1.68.218-2.108a2 2 0 0 1 .874-.874C4.52 3 5.08 3 6.2 3h.6c1.12 0 1.68 0 2.108.218a2 2 0 0 1 .874.874C10 4.52 10 5.08 10 6.2v2.6c0 1.12 0 1.68-.218 2.108a2 2 0 0 1-.874.874C8.48 12 7.92 12 6.8 12h-.6c-1.12 0-1.68 0-2.108-.218a2 2 0 0 1-.874-.874C3 10.48 3 9.92 3 8.8z"/><path d="M3 18.5c0-.465 0-.697.038-.89a2 2 0 0 1 1.572-1.572C4.803 16 5.035 16 5.5 16h2c.465 0 .697 0 .89.038a2 2 0 0 1 1.572 1.572c.038.193.038.425.038.89s0 .697-.038.89a2 2 0 0 1-1.572 1.572C8.197 21 7.965 21 7.5 21h-2c-.465 0-.697 0-.89-.038a2 2 0 0 1-1.572-1.572C3 19.197 3 18.965 3 18.5Z"/><path d="M14 5.5c0-.465 0-.697.038-.89a2 2 0 0 1 1.572-1.572C15.803 3 16.035 3 16.5 3h2c.465 0 .697 0 .89.038a2 2 0 0 1 1.572 1.572c.038.193.038.425.038.89s0 .697-.038.89a2 2 0 0 1-1.572 1.572C19.197 8 18.965 8 18.5 8h-2c-.465 0-.697 0-.89-.038a2 2 0 0 1-1.572-1.572C14 6.197 14 5.965 14 5.5Z"/><path d="M14 15.2c0-1.12 0-1.68.218-2.108a2 2 0 0 1 .874-.874C15.52 12 16.08 12 17.2 12h.6c1.12 0 1.68 0 2.108.218a2 2 0 0 1 .874.874C21 13.52 21 14.08 21 15.2v2.6c0 1.12 0 1.68-.218 2.108a2 2 0 0 1-.874.874C19.48 21 18.92 21 17.8 21h-.6c-1.12 0-1.68 0-2.108-.218a2 2 0 0 1-.874-.874C14 19.48 14 18.92 14 17.8z"/></svg>';
 
         const grid = el("div", "osw-organize-gallery-grid");
         list.forEach(function (o) {
@@ -11681,14 +11913,23 @@
 
           const content = el("div", "osw-organize-gallery-item-content");
           const headEl = el("div", "osw-organize-gallery-item-head");
-          const bentoNames = ["global", "sticky", "power", "hours", "berry", "league"];
+          const bentoNames = ["global", "sticky", "power", "hours", "berry", "league", "lofi", "focumon"];
           const isBento = spec.kind === "bento" || bentoNames.some(function (b) {
             return mainTitle.toLowerCase().indexOf(b) !== -1 || (spec.wid || "").toLowerCase().indexOf(b) !== -1;
           });
 
           if (isBento) {
             const iconSpan = el("span", "osw-organize-gallery-item-icon");
-            iconSpan.innerHTML = BENTO_SVG;
+            if (spec.logo) {
+              const logoImg = document.createElement("img");
+              logoImg.src = spec.logo;
+              logoImg.alt = "";
+              logoImg.className = "osw-organize-gallery-logo";
+              iconSpan.appendChild(logoImg);
+            } else {
+              iconSpan.innerHTML = BENTO_SVG;
+            }
+            if (spec.color) tile.style.setProperty("--osw-bento-tile-accent", spec.color);
             headEl.appendChild(iconSpan);
           }
           headEl.appendChild(el("span", "osw-organize-gallery-item-title", mainTitle));
@@ -11935,8 +12176,9 @@
       }
 
       function place(clientX, clientY) {
-        row.style.left = (clientX - grabX) + "px";
-        row.style.top = (clientY - grabY) + "px";
+        row.style.transform =
+          "translate3d(" + (clientX - grabX - startRect.left) + "px," +
+          (clientY - grabY - startRect.top) + "px,0)";
         const under = document.elementFromPoint(clientX, clientY);
         if (!under) return;
         const overRow = under.closest(".osw-btnorder-row");
@@ -11960,6 +12202,10 @@
         }
       }
 
+      let moveRaf = 0;
+      let lastMoveX = 0;
+      let lastMoveY = 0;
+
       function onMove(moveEvent) {
         // Distance, not vertical distance: dragging straight sideways into the
         // other bucket is a real gesture and moves the pointer barely at all
@@ -11969,11 +12215,22 @@
             Math.abs(moveEvent.clientX - startX) < 3) return;
         moved = true;
         moveEvent.preventDefault();
+        lastMoveX = moveEvent.clientX;
+        lastMoveY = moveEvent.clientY;
         lift();
-        place(moveEvent.clientX, moveEvent.clientY);
+        if (!moveRaf) {
+          moveRaf = requestAnimationFrame(function () {
+            moveRaf = 0;
+            place(lastMoveX, lastMoveY);
+          });
+        }
       }
 
       function onUp() {
+        if (moveRaf) {
+          cancelAnimationFrame(moveRaf);
+          moveRaf = 0;
+        }
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", onUp, true);
         window.removeEventListener("pointercancel", onUp, true);
@@ -11986,6 +12243,7 @@
         row.style.position = "";
         row.style.left = "";
         row.style.top = "";
+        row.style.transform = "";
         row.style.width = "";
         row.style.zIndex = "";
         row.style.pointerEvents = "";
@@ -12421,12 +12679,9 @@
 
   // ── message list ──────────────────────────────────────────────────────────
 
-  const ICON_ARROW_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
-  const ICON_ARROW_DOWN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>';
-  const ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>';
+  const ICON_ARROW_UP = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.83a30.2 30.2 0 0 1 5.406-5.62A.95.95 0 0 1 12 4m6 5.83a30.2 30.2 0 0 0-5.406-5.62A.95.95 0 0 0 12 4m0 0v16"/></svg>';
+  const ICON_ARROW_DOWN = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 14.17a30.2 30.2 0 0 0 5.406 5.62c.174.14.384.21.594.21m6-5.83a30.2 30.2 0 0 1-5.406 5.62A.95.95 0 0 1 12 20m0 0V4"/></svg>';
+  const ICON_TRASH = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-1.106-2.211a3.236 3.236 0 0 0-5.788 0L8 6M4 6h16m-10 5v5m4-5v5M6 6h12v9c0 1.864 0 2.796-.305 3.53a4 4 0 0 1-2.164 2.165C14.796 21 13.864 21 12 21s-2.796 0-3.53-.305a4 4 0 0 1-2.166-2.164C6 17.796 6 16.864 6 15z"/></svg>';
 
   /* One message per row, reorderable and removable. The setting is a list, and
      editing it as a textarea made a message with a line break in it impossible
@@ -12629,7 +12884,7 @@
           pin.title = str("onigimon_menu_team_pin", "Show on Main Menu");
           pin.setAttribute("aria-label", str("onigimon_menu_team_pin", "Show on Main Menu") + ": " + pokemon.name);
           pin.setAttribute("aria-pressed", menuPokemonIds.indexOf(String(pokemon.id)) !== -1 ? "true" : "false");
-          pin.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h6m6 0h6"/><circle cx="12" cy="12" r="3"/></svg>';
+          pin.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12.5" r="3"/><path d="M2.6 11.1Q6 12.3 9 12.5M15 12.5Q18 12.3 21.4 11.1"/></svg>';
           pin.addEventListener("click", function (event) {
             event.preventDefault();
             event.stopPropagation();
@@ -12709,80 +12964,119 @@
     });
   }
 
-  const ISLAND_KEY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"' +
-    ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-    '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/>' +
-    '<circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>';
+  const ISLAND_KEY_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.11 12.828a4 4 0 1 1-5.656 5.657 4 4 0 0 1 5.657-5.657Zm0 0 8.486-8.485 2.121 2.121m-4.95.708 1.415 1.414"/></svg>';
 
   // ── Bento games ───────────────────────────────────────────────────────────
 
-  function renderBentoGames(_section) {
+  function renderBridgeHero(section, page) {
+    const accent = section.accent || (page && page.accent) || CTX.accent || "#00a982";
+    const card = el("div", "osw-bento-hero osw-bridge-hero");
+    card.style.setProperty("--osw-bento-accent", accent);
+    card.style.setProperty("--osw-bento-accent-soft", rgba(accent, 0.08));
+    card.style.setProperty("--osw-bento-accent-line", rgba(accent, 0.18));
+
+    const brand = el("div", "osw-bento-hero-brand");
+    if (section.logo) {
+      const img = document.createElement("img");
+      img.className = "osw-bridge-hero-logo";
+      img.src = section.logo;
+      img.alt = (page && page.title) || "";
+      brand.appendChild(img);
+    }
+    const copy = el("div", "osw-bento-hero-copy");
+    copy.appendChild(el("div", "osw-bento-hero-eyebrow", str("bridge_label", "Bridge")));
+    if (section.subtitle) {
+      copy.appendChild(el("div", "osw-bento-hero-sub", section.subtitle));
+    }
+    brand.appendChild(copy);
+    card.appendChild(brand);
+    return card;
+  }
+
+  function renderBentoGames(section) {
     const host = el("div", "osw-bento");
-    host.__syncBento = function () { paintBentoGames(host); };
-    paintBentoGames(host);
+    const bentoIds = Array.isArray(section && section.bentoIds) ? section.bentoIds.map(String) : null;
+    host.__syncBento = function () { paintBentoGames(host, bentoIds); };
+    paintBentoGames(host, bentoIds);
     return host;
   }
 
-  function paintBentoGames(host) {
+  function paintBentoGames(host, bentoIds) {
     host.innerHTML = "";
-    (gamesCtx.bento || []).forEach(function (game) {
+    const all = gamesCtx.bento || [];
+    let items = all;
+    if (bentoIds) {
+      const byId = {};
+      all.forEach(function (game) { byId[String(game.id)] = game; });
+      items = bentoIds.map(function (id) { return byId[String(id)]; }).filter(Boolean);
+    }
+    host.classList.toggle("is-single", items.length === 1);
+    items.forEach(function (game) {
       const card = el("div", "osw-bento-card" + (game.detected ? " is-detected" : ""));
-
-      const column = el("div", "osw-bento-thumb-col");
-      const thumb = el("div", "osw-bento-thumb");
       if (game.accent) {
-        thumb.style.backgroundColor = rgba(game.accent, 0.12);
-        thumb.style.borderColor = rgba(game.accent, 0.24);
+        card.style.setProperty("--osw-bento-accent", game.accent);
+        card.style.setProperty("--osw-bento-soft", rgba(game.accent, 0.12));
+        card.style.setProperty("--osw-bento-line", rgba(game.accent, 0.32));
       }
+
+      const top = el("div", "osw-bento-card-top");
+      const thumb = el("div", "osw-bento-thumb");
       if (game.logo) {
         const img = document.createElement("img");
         img.src = game.logo;
         img.alt = "";
         thumb.appendChild(img);
       }
-      column.appendChild(thumb);
-      const pill = el("div", "osw-bento-pill", game.detected
+      top.appendChild(thumb);
+
+      const status = el("div", "osw-bento-status");
+      status.appendChild(el("span", "osw-bento-status-dot"));
+      status.appendChild(el("span", "", game.detected
         ? str("bento_detected", "Detected")
-        : str("bento_not_found", "Not found"));
-      if (game.detected && game.accent) {
-        pill.style.backgroundColor = rgba(game.accent, 0.18);
-        pill.style.borderColor = rgba(game.accent, 0.28);
-      }
-      column.appendChild(pill);
-      card.appendChild(column);
+        : str("bento_not_found", "Not found")));
+      top.appendChild(status);
+      card.appendChild(top);
 
       const body = el("div", "osw-bento-body");
       body.appendChild(el("div", "osw-bento-title", game.name));
-      body.appendChild(el("div", "osw-row-desc", game.detected
-        ? str("bento_detected_desc", "")
-        : str("bento_missing_desc", "")));
+      if (!game.detected) {
+        const missing = str("bento_missing_desc", "");
+        if (missing) body.appendChild(el("div", "osw-row-desc", missing));
+      }
+      card.appendChild(body);
 
       if (game.has_settings || game.has_open) {
         const actions = el("div", "osw-bento-actions");
         if (game.has_settings) actions.appendChild(bentoButton(str("settings", "Settings"), "bento_settings", game.id));
-        if (game.has_open) actions.appendChild(bentoButton(str("open", "Open"), "bento_open", game.id));
-        body.appendChild(actions);
+        if (game.has_open) {
+          const openBtn = bentoButton(str("open", "Open"), "bento_open", game.id);
+          openBtn.classList.add("is-open");
+          actions.appendChild(openBtn);
+        }
+        card.appendChild(actions);
       }
-      card.appendChild(body);
       host.appendChild(card);
     });
   }
 
-  /* Games launcher: the 2×3 grid on Gamification > Select Games. A card is a
-     link to that game's own page, not a control — the on/off state it shows is
-     read live from the game's own hero switch (values[card.toggle]), which is
-     the same field that page edits, so the two can never disagree. */
+  /* Games launcher: the 2×3 grid on Gamification > Select Games. Clicking the
+     card opens that game's own page; clicking the ON/OFF pill toggles the
+     game's own hero switch (values[card.toggle]) directly in place, so the
+     menu and each game page always share one source of truth. */
   function renderGamesGallery(section) {
     const host = el("div", "osw-gamegrid");
     (section.cards || []).forEach(function (card) {
-      const tile = el("button", "osw-gamecard");
-      tile.type = "button";
+      const tile = el("div", "osw-gamecard");
+      tile.setAttribute("role", "button");
+      tile.tabIndex = 0;
       tile.setAttribute("data-game-card", card.id);
       if (card.accent) tile.style.setProperty("--osw-gamecard-accent", card.accent);
 
       const thumb = el("div", "osw-gamecard-thumb");
       if (card.accent) thumb.style.backgroundColor = rgba(card.accent, 0.14);
-      if (card.image) {
+      if (card.icon) {
+        thumb.innerHTML = card.icon;
+      } else if (card.image) {
         const img = document.createElement("img");
         img.src = card.image;
         img.alt = "";
@@ -12793,16 +13087,38 @@
       const body = el("div", "osw-gamecard-body");
       const head = el("div", "osw-gamecard-head");
       head.appendChild(el("div", "osw-gamecard-title", card.title));
-      const state = el("span", "osw-gamecard-state");
+      const state = el("button", "osw-gamecard-state");
+      state.type = "button";
       state.setAttribute("data-game-state", card.toggle || "");
+      state.setAttribute("data-game-title", card.title || "");
+      state.addEventListener("click", function (event) {
+        event.stopPropagation();
+        if (!card.toggle) return;
+        bridge("osw:haptic:1");
+        setValue(card.toggle, !values[card.toggle]);
+      });
+      state.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.stopPropagation();
+        }
+      });
       body.appendChild(head);
       if (card.desc) body.appendChild(el("div", "osw-gamecard-desc", card.desc));
       head.appendChild(state);
       tile.appendChild(body);
 
-      tile.addEventListener("click", function () {
+      tile.addEventListener("click", function (event) {
+        if (event.target.closest(".osw-gamecard-state")) return;
         bridge("osw:haptic:1");
         showPage(card.page);
+      });
+      tile.addEventListener("keydown", function (event) {
+        if (event.target !== tile) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          bridge("osw:haptic:1");
+          showPage(card.page);
+        }
       });
       host.appendChild(tile);
     });
@@ -12814,9 +13130,14 @@
   function paintGameCardStates(host) {
     Array.prototype.forEach.call(host.querySelectorAll("[data-game-state]"), function (node) {
       const toggleId = node.getAttribute("data-game-state");
+      const title = node.getAttribute("data-game-title") || "";
       const on = !!values[toggleId];
-      node.textContent = on ? str("on", "On") : str("off", "Off");
+      const label = on ? str("on", "On") : str("off", "Off");
+      node.textContent = label;
+      node.disabled = !toggleId;
       node.classList.toggle("is-on", on);
+      node.setAttribute("aria-pressed", on ? "true" : "false");
+      node.setAttribute("aria-label", title ? (title + ": " + label) : label);
       const tile = node.closest(".osw-gamecard");
       if (tile) tile.classList.toggle("is-on", on);
     });
@@ -13263,10 +13584,7 @@
       // Drag grip
       const grip = el("span", "osw-onihud-grip");
       grip.innerHTML =
-        '<svg viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">' +
-        '<circle cx="2.5" cy="3" r="1.2"/><circle cx="7.5" cy="3" r="1.2"/>' +
-        '<circle cx="2.5" cy="8" r="1.2"/><circle cx="7.5" cy="8" r="1.2"/>' +
-        '<circle cx="2.5" cy="13" r="1.2"/><circle cx="7.5" cy="13" r="1.2"/></svg>';
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M7.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 13a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/><path d="M16.5 20a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
       mainRow.appendChild(grip);
 
       // Allied-side Item Bag button (inline in Battle & War)
@@ -13275,9 +13593,7 @@
         bagBtn.type = "button";
         bagBtn.title = str("onigimon_hud_items", "Items");
         bagBtn.innerHTML =
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-          '<path d="M6 8h12l1 12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L6 8Z"/>' +
-          '<path d="M9 8V6a3 3 0 0 1 6 0v2"/><path d="M9 13h6"/></svg>';
+          '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.887 6.988a5.9 5.9 0 0 0-1.85-.298h-2.074q-.482 0-.945.076m4.869.222c6.185 2.031 8.735 13.808.922 14.777a31 31 0 0 1-7.618 0C.007 20.75 3.194 7.875 10.018 6.766m4.869.222 1.777-4.444-.65-.26a3.98 3.98 0 0 0-3.68.384 3.97 3.97 0 0 1-2.985.59l-.977-.195 1.646 3.703"/></svg>';
         bagBtn.appendChild(el("span", "osw-onihud-bag-count", String(companion.itemCount || 6)));
         bagBtn.addEventListener("click", function (e) {
           e.stopPropagation();
@@ -13312,8 +13628,7 @@
         if (spec.owned) {
           const own = el("span", "osw-onihud-owned");
           own.innerHTML =
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
-            '<circle cx="12" cy="12" r="9"/><path d="M3 12h6.2M14.8 12H21"/><circle cx="12" cy="12" r="2.8"/></svg>';
+            '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12.5" r="3"/><path d="M2.6 11.1Q6 12.3 9 12.5M15 12.5Q18 12.3 21.4 11.1"/></svg>';
           head.appendChild(own);
         }
         if (isWar && spec.idTag) head.appendChild(el("span", "osw-onihud-muted", spec.idTag));
@@ -13778,6 +14093,659 @@
     return host;
   }
 
+  function _aisSquirclePath(x, y, size) {
+    const cx = x + size / 2;
+    const cy = y + size / 2;
+    const r = size / 2;
+    const exp = 2 / 4.55;
+    const steps = 96;
+    const parts = [];
+    for (let i = 0; i < steps; i++) {
+      const t = (2 * Math.PI * i) / steps;
+      const ct = Math.cos(t);
+      const st = Math.sin(t);
+      const px = cx + r * Math.sign(ct) * Math.pow(Math.abs(ct), exp);
+      const py = cy + r * Math.sign(st) * Math.pow(Math.abs(st), exp);
+      parts.push((i === 0 ? "M " : "L ") + px.toFixed(1) + "," + py.toFixed(1));
+    }
+    return parts.join(" ") + " Z";
+  }
+
+  const _AIS_SQUIRCLE_D = _aisSquirclePath(4, 4, 992);
+
+  function _aisNormalizeHex(raw, fallback) {
+    const s = String(raw || "").trim();
+    if (/^#?[0-9a-fA-F]{6}$/.test(s)) {
+      return ("#" + s.replace(/^#/, "")).toUpperCase();
+    }
+    return fallback;
+  }
+
+  function _aisDeriveRiceShade(hex) {
+    const h = _aisNormalizeHex(hex, "#FBF5F7").slice(1);
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    let nr, ng, nb;
+    if (lum > 0.25) {
+      nr = Math.round(r * 0.89);
+      ng = Math.round(g * 0.87);
+      nb = Math.round(b * 0.88);
+    } else {
+      nr = Math.min(255, Math.round(r + (255 - r) * 0.18));
+      ng = Math.min(255, Math.round(g + (255 - g) * 0.18));
+      nb = Math.min(255, Math.round(b + (255 - b) * 0.18));
+    }
+    return "#" + [nr, ng, nb].map(function (v) {
+      return Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0");
+    }).join("").toUpperCase();
+  }
+
+  function _aisIsLightHex(hex) {
+    const h = _aisNormalizeHex(hex, "#FFFFFF").slice(1);
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 195;
+  }
+
+  function _aisBuildCustomSvg(vectors, shape, bg, primary, secondary, accent, uid) {
+    const vec = vectors || {};
+    const clipId = "aisSq_" + uid;
+    const flushId = "aisFl_" + uid;
+    const rim = _aisIsLightHex(bg) ? "rgba(0,0,0,0.10)" : "rgba(255,255,255,0.14)";
+    let inner = "";
+    if (shape === "onigiri") {
+      const shade = _aisDeriveRiceShade(primary);
+      inner =
+        '<rect width="1000" height="1000" fill="' + bg + '"/>' +
+        '<g transform="translate(128.94,130.94) scale(5.64)">' +
+        '<path d="' + (vec.onigiriRiceMain || "") + '" fill="' + primary + '"/>' +
+        '<path d="' + (vec.onigiriRiceShade || "") + '" fill="' + shade + '"/>' +
+        '<path d="' + (vec.onigiriNori || "") + '" fill="' + secondary + '"/>' +
+        '<path d="' + (vec.onigiriGrains || "") + '" fill="' + shade + '"/>' +
+        "</g>";
+    } else if (shape === "anki_solid") {
+      inner =
+        '<defs><clipPath id="' + flushId + '"><rect x="112" y="0" width="888" height="874"/></clipPath></defs>' +
+        '<rect width="1000" height="1000" fill="' + bg + '"/>' +
+        '<rect x="112" y="218" width="666" height="656" rx="148" fill="' + secondary + '"/>' +
+        '<g clip-path="url(#' + flushId + ')">' +
+        '<path d="' + (vec.ankiStarEcho || "") + '" fill="' + accent + '"/>' +
+        '<path d="' + (vec.ankiStarMain || "") + '" fill="' + bg + '" stroke="' + bg + '" stroke-width="112" stroke-linejoin="round"/>' +
+        '<path d="' + (vec.ankiStarMain || "") + '" fill="' + primary + '"/>' +
+        "</g>";
+    } else {
+      inner =
+        '<defs><clipPath id="' + flushId + '"><rect x="112" y="0" width="888" height="874"/></clipPath></defs>' +
+        '<rect width="1000" height="1000" fill="' + bg + '"/>' +
+        '<rect x="143" y="249" width="604" height="594" rx="118" fill="none" stroke="' + primary + '" stroke-width="62"/>' +
+        '<g clip-path="url(#' + flushId + ')">' +
+        '<path d="' + (vec.ankiStarEcho || "") + '" fill="' + primary + '"/>' +
+        '<path d="' + (vec.ankiStarMain || "") + '" fill="' + bg + '" stroke="' + bg + '" stroke-width="110" stroke-linejoin="round"/>' +
+        '<path d="' + (vec.ankiStarMain || "") + '" fill="' + primary + '"/>' +
+        "</g>";
+    }
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">' +
+      '<defs><clipPath id="' + clipId + '"><path d="' + _AIS_SQUIRCLE_D + '"/></clipPath></defs>' +
+      '<g clip-path="url(#' + clipId + ')">' + inner + "</g>" +
+      '<path d="' + _AIS_SQUIRCLE_D + '" fill="none" stroke="' + rim + '" stroke-width="10"/>' +
+      "</svg>"
+    );
+  }
+
+  function _aisDefaultAnkiSvg(vectors, uid) {
+    const vec = vectors || {};
+    const clipId = "aisDef_" + uid;
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">' +
+      '<defs>' +
+      '<clipPath id="' + clipId + '"><path d="' + _AIS_SQUIRCLE_D + '"/></clipPath>' +
+      '<linearGradient id="aisDefBg_' + uid + '" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0%" stop-color="#3A3E44"/><stop offset="100%" stop-color="#1E2125"/>' +
+      "</linearGradient>" +
+      '<linearGradient id="aisDefStar_' + uid + '" x1="0.8" y1="0.1" x2="0.2" y2="0.9">' +
+      '<stop offset="0%" stop-color="#5AC8FF"/><stop offset="100%" stop-color="#1B8FE8"/>' +
+      "</linearGradient>" +
+      "</defs>" +
+      '<g clip-path="url(#' + clipId + ')">' +
+      '<rect width="1000" height="1000" fill="url(#aisDefBg_' + uid + ')"/>' +
+      '<path d="' + (vec.ankiStarMain || "") + '" fill="url(#aisDefStar_' + uid + ')" stroke="#FFFFFF" stroke-width="64" stroke-linejoin="round" paint-order="stroke"/>' +
+      "</g>" +
+      '<path d="' + _AIS_SQUIRCLE_D + '" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="10"/>' +
+      "</svg>"
+    );
+  }
+
+  let _aisUidCounter = 0;
+
+  function renderMacAppIcon(field) {
+    const uid = ++_aisUidCounter;
+    const host = el("div", "osw-ais-studio");
+    host.setAttribute("data-field", field.id);
+    host.setAttribute("data-field-type", "mac_app_icon");
+
+    const options = field.options || [];
+    const groups = field.groups || [];
+    const vectors = field.vectors || {};
+    const optionByVal = {};
+    options.forEach(function (o) { optionByVal[o.value] = o; });
+
+    let customImagePreview = field.customPreview || "";
+    let dockDark = !!CTX.dark;
+    let activeTab = (function () {
+      const cur = String(values[field.id] || "default");
+      if (cur === "custom_colors") return "colors";
+      if (cur === "custom_image") return "image";
+      return "presets";
+    })();
+
+    // ── 1. Live macOS Dock Preview Stage ────────────────────────────────────
+    const stage = el("div", "osw-ais-stage");
+    const stageHead = el("div", "osw-ais-stage-head");
+    const stageMeta = el("div", "osw-ais-stage-meta");
+    if (field.badge) {
+      stageMeta.appendChild(el("span", "osw-appicon-badge", field.badge));
+    }
+    const activeNameEl = el("span", "osw-ais-active-name", "");
+    stageMeta.appendChild(activeNameEl);
+    stageHead.appendChild(stageMeta);
+
+    const stageActions = el("div", "osw-ais-stage-actions");
+    const dockThemeBtn = el("button", "osw-ais-pill-btn");
+    dockThemeBtn.type = "button";
+    dockThemeBtn.addEventListener("click", function () {
+      dockDark = !dockDark;
+      paint();
+    });
+    stageActions.appendChild(dockThemeBtn);
+
+    const defaultBtn = el("button", "osw-appicon-default-btn");
+    defaultBtn.type = "button";
+    defaultBtn.setAttribute("data-value", "default");
+    defaultBtn.appendChild(el("span", "osw-appicon-default-dot"));
+    defaultBtn.appendChild(el("span", null, field.defaultLabel || str("mac_app_icon_default", "Default Anki")));
+    defaultBtn.addEventListener("click", function () {
+      bridge("osw:haptic:1");
+      setValue(field.id, "default", { keepDom: true });
+      paint();
+    });
+    stageActions.appendChild(defaultBtn);
+    stageHead.appendChild(stageActions);
+    stage.appendChild(stageHead);
+
+    const dockBackdrop = el("div", "osw-ais-dock-backdrop");
+    const dockTray = el("div", "osw-ais-dock-tray");
+    const ghostLeft1 = el("span", "osw-ais-dock-ghost");
+    const ghostLeft2 = el("span", "osw-ais-dock-ghost is-alt");
+    const activeSlot = el("div", "osw-ais-dock-active");
+    activeSlot.appendChild(el("span", "osw-ais-dock-tooltip", "Anki"));
+    const liveIconBox = el("div", "osw-ais-live-icon");
+    activeSlot.appendChild(liveIconBox);
+    activeSlot.appendChild(el("span", "osw-ais-dock-dot"));
+    const ghostRight1 = el("span", "osw-ais-dock-ghost is-warm");
+    const ghostRight2 = el("span", "osw-ais-dock-ghost");
+    dockTray.appendChild(ghostLeft1);
+    dockTray.appendChild(ghostLeft2);
+    dockTray.appendChild(activeSlot);
+    dockTray.appendChild(ghostRight1);
+    dockTray.appendChild(ghostRight2);
+    dockBackdrop.appendChild(dockTray);
+    stage.appendChild(dockBackdrop);
+    host.appendChild(stage);
+
+    // ── 2. Mode Tabs ────────────────────────────────────────────────────────
+    const tabBar = el("div", "osw-ais-tabs");
+    tabBar.setAttribute("role", "tablist");
+    const tabDefs = [
+      { id: "presets", label: str("mac_app_icon_tab_presets", "Presets") },
+      { id: "colors", label: str("mac_app_icon_tab_colors", "Custom Colors") },
+      { id: "image", label: str("mac_app_icon_tab_image", "Custom Image") },
+    ];
+    const tabButtons = {};
+    tabDefs.forEach(function (t) {
+      const btn = el("button", "osw-ais-tab");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.textContent = t.label;
+      btn.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        activeTab = t.id;
+        if (t.id === "colors" && values[field.id] !== "custom_colors") {
+          setValue(field.id, "custom_colors", { keepDom: true });
+        } else if (t.id === "image" && values.macAppIconImageFile && values[field.id] !== "custom_image") {
+          setValue(field.id, "custom_image", { keepDom: true });
+        }
+        paint();
+      });
+      tabButtons[t.id] = btn;
+      tabBar.appendChild(btn);
+    });
+    host.appendChild(tabBar);
+
+    // ── 3A. Presets Panel ───────────────────────────────────────────────────
+    const presetsPanel = el("div", "osw-ais-panel");
+    const groupsWrap = el("div", "osw-appicon-groups");
+    const tileButtons = [];
+
+    groups.forEach(function (group) {
+      const groupOptions = options.filter(function (opt) { return opt.group === group.id; });
+      if (!groupOptions.length) return;
+      const col = el("div", "osw-appicon-group");
+      col.appendChild(el("div", "osw-appicon-group-title", group.label));
+      const grid = el("div", "osw-appicon-grid");
+      groupOptions.forEach(function (option) {
+        const tile = el("button", "osw-appicon-tile");
+        tile.type = "button";
+        tile.setAttribute("data-value", option.value);
+        tile.setAttribute("aria-label", group.label + " — " + option.label);
+
+        const thumb = el("span", "osw-appicon-thumb");
+        if (option.preview) {
+          const img = document.createElement("img");
+          img.src = option.preview;
+          img.alt = "";
+          img.draggable = false;
+          thumb.appendChild(img);
+        }
+        const check = el("span", "osw-appicon-check");
+        check.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 12.5 4.517 5.225.4-.701a28.6 28.6 0 0 1 8.7-9.42L20 7"/></svg>';
+        thumb.appendChild(check);
+        tile.appendChild(thumb);
+        tile.appendChild(el("span", "osw-appicon-label", option.label));
+
+        tile.addEventListener("click", function () {
+          bridge("osw:haptic:1");
+          setValue(field.id, option.value, { keepDom: true });
+          paint();
+        });
+        tileButtons.push(tile);
+        grid.appendChild(tile);
+      });
+      col.appendChild(grid);
+      groupsWrap.appendChild(col);
+    });
+    presetsPanel.appendChild(groupsWrap);
+    host.appendChild(presetsPanel);
+
+    // ── 3B. Custom Colors Panel ─────────────────────────────────────────────
+    const colorsPanel = el("div", "osw-ais-panel");
+
+    // Shape chooser
+    const shapeBlock = el("div", "osw-ais-block");
+    shapeBlock.appendChild(el("div", "osw-ais-block-title", str("mac_app_icon_shape", "Icon Shape")));
+    const shapeGrid = el("div", "osw-ais-shape-grid");
+    const shapeDefs = [
+      { id: "onigiri", label: str("mac_app_icon_shape_onigiri", "Onigiri") },
+      { id: "anki_solid", label: str("mac_app_icon_shape_anki_solid", "Anki Classic") },
+      { id: "anki_outline", label: str("mac_app_icon_shape_anki_outline", "Anki Outline") },
+    ];
+    const shapeButtons = {};
+    shapeDefs.forEach(function (sdef) {
+      const btn = el("button", "osw-ais-shape-card");
+      btn.type = "button";
+      btn.setAttribute("data-shape", sdef.id);
+      const mini = el("span", "osw-ais-shape-mini");
+      btn.appendChild(mini);
+      btn.appendChild(el("span", "osw-ais-shape-label", sdef.label));
+      btn.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        setValue("macAppIconShape", sdef.id, { keepDom: true });
+        setValue(field.id, "custom_colors", { keepDom: true });
+        paint();
+      });
+      shapeButtons[sdef.id] = { btn: btn, mini: mini };
+      shapeGrid.appendChild(btn);
+    });
+    shapeBlock.appendChild(shapeGrid);
+    colorsPanel.appendChild(shapeBlock);
+
+    // Color pickers
+    const colorBlock = el("div", "osw-ais-block");
+    colorBlock.appendChild(el("div", "osw-ais-block-title", str("mac_app_icon_colors", "Colors")));
+    const colorGrid = el("div", "osw-ais-color-grid");
+
+    function makeColorSlot(fieldId, fallbackHex, activatesCustomColors) {
+      const card = el("div", "osw-ais-color-slot");
+      const labelEl = el("div", "osw-ais-color-label", "");
+      card.appendChild(labelEl);
+
+      const controls = el("div", "osw-ais-color-controls");
+      const swatchBtn = el("button", "osw-ais-color-swatch");
+      swatchBtn.type = "button";
+      swatchBtn.addEventListener("click", function () {
+        const cur = _aisNormalizeHex(values[fieldId], fallbackHex);
+        bridge("osw:color:" + fieldId + ":" + cur);
+      });
+      controls.appendChild(swatchBtn);
+
+      const hexInput = document.createElement("input");
+      hexInput.type = "text";
+      hexInput.className = "osw-ais-hex-input";
+      hexInput.maxLength = 7;
+      hexInput.spellcheck = false;
+      function commitHex() {
+        const cleaned = _aisNormalizeHex(hexInput.value, "");
+        if (!cleaned) {
+          hexInput.value = _aisNormalizeHex(values[fieldId], fallbackHex);
+          return;
+        }
+        hexInput.value = cleaned;
+        if (activatesCustomColors && values[field.id] !== "custom_colors") {
+          setValue(field.id, "custom_colors", { keepDom: true });
+        } else if (!activatesCustomColors && values.macAppIconImageFile && values[field.id] !== "custom_image") {
+          setValue(field.id, "custom_image", { keepDom: true });
+        }
+        setValue(fieldId, cleaned, { keepDom: true });
+        paint();
+      }
+      hexInput.addEventListener("input", function () {
+        if (/^#?[0-9a-fA-F]{6}$/.test(hexInput.value.trim())) {
+          commitHex();
+        }
+      });
+      hexInput.addEventListener("change", commitHex);
+      controls.appendChild(hexInput);
+      card.appendChild(controls);
+
+      return { card: card, labelEl: labelEl, swatchBtn: swatchBtn, hexInput: hexInput, fieldId: fieldId, fallback: fallbackHex };
+    }
+
+    const bgSlot = makeColorSlot("macAppIconBgColor", "#33AEBF", true);
+    const primarySlot = makeColorSlot("macAppIconPrimaryColor", "#FBF5F7", true);
+    const secondarySlot = makeColorSlot("macAppIconSecondaryColor", "#123034", true);
+    const accentSlot = makeColorSlot("macAppIconAccentColor", "#28A4F8", true);
+    [bgSlot, primarySlot, secondarySlot, accentSlot].forEach(function (slot) {
+      colorGrid.appendChild(slot.card);
+    });
+    colorBlock.appendChild(colorGrid);
+    colorsPanel.appendChild(colorBlock);
+
+    // Quick palettes
+    const palettesBlock = el("div", "osw-ais-block");
+    palettesBlock.appendChild(el("div", "osw-ais-block-title", str("mac_app_icon_quick_palettes", "Quick Palettes")));
+    const palettesRow = el("div", "osw-ais-palettes");
+    const quickPalettes = [
+      { name: "Matcha", bg: "#4C8C64", primary: "#FBF7F0", secondary: "#183324", accent: "#88D4A4" },
+      { name: "Midnight", bg: "#1C232B", primary: "#F4F6FA", secondary: "#284F5A", accent: "#52C7FF" },
+      { name: "Lavender", bg: "#8A76D6", primary: "#FDFBFF", secondary: "#2E2154", accent: "#C6B8FF" },
+      { name: "Sunset", bg: "#F27457", primary: "#FFF9F5", secondary: "#3E1F1A", accent: "#FFD0B5" },
+      { name: "Cobalt", bg: "#1D72E8", primary: "#FFFFFF", secondary: "#0F2A54", accent: "#7AC3FF" },
+      { name: "Cream", bg: "#F6EFE4", primary: "#FFFDF9", secondary: "#3A2F26", accent: "#D99559" },
+      { name: "Rose", bg: "#EC6A84", primary: "#FFF8FA", secondary: "#3B1822", accent: "#FFB5C5" },
+      { name: "Obsidian", bg: "#141416", primary: "#4DD6E8", secondary: "#26333A", accent: "#FFFFFF" },
+    ];
+    quickPalettes.forEach(function (pal) {
+      const chip = el("button", "osw-ais-palette-chip");
+      chip.type = "button";
+      const dots = el("span", "osw-ais-palette-dots");
+      const d1 = el("span", "osw-ais-palette-dot");
+      d1.style.background = pal.bg;
+      const d2 = el("span", "osw-ais-palette-dot");
+      d2.style.background = pal.primary;
+      const d3 = el("span", "osw-ais-palette-dot");
+      d3.style.background = pal.secondary;
+      dots.appendChild(d1);
+      dots.appendChild(d2);
+      dots.appendChild(d3);
+      chip.appendChild(dots);
+      chip.appendChild(el("span", null, pal.name));
+      chip.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        setValue("macAppIconBgColor", pal.bg, { keepDom: true });
+        setValue("macAppIconPrimaryColor", pal.primary, { keepDom: true });
+        setValue("macAppIconSecondaryColor", pal.secondary, { keepDom: true });
+        setValue("macAppIconAccentColor", pal.accent, { keepDom: true });
+        setValue(field.id, "custom_colors", { keepDom: true });
+        paint();
+      });
+      palettesRow.appendChild(chip);
+    });
+    palettesBlock.appendChild(palettesRow);
+    colorsPanel.appendChild(palettesBlock);
+    host.appendChild(colorsPanel);
+
+    // ── 3C. Custom Image Panel ──────────────────────────────────────────────
+    const imagePanel = el("div", "osw-ais-panel");
+    const uploadCard = el("div", "osw-ais-upload-card");
+    const uploadThumb = el("div", "osw-ais-upload-thumb");
+    const uploadInfo = el("div", "osw-ais-upload-info");
+    const uploadTitle = el("div", "osw-ais-upload-title", str("mac_app_icon_upload_heading", "Upload Image"));
+    const uploadSub = el("div", "osw-ais-upload-sub", "");
+    uploadInfo.appendChild(uploadTitle);
+    uploadInfo.appendChild(uploadSub);
+
+    const uploadBtns = el("div", "osw-ais-upload-btns");
+    const chooseImgBtn = el("button", "osw-ais-primary-btn");
+    chooseImgBtn.type = "button";
+    chooseImgBtn.addEventListener("click", function () {
+      bridge("osw:haptic:1");
+      call("osw:mac_app_icon_upload:").then(function (res) {
+        if (!res || !res.ok) return;
+        customImagePreview = res.preview || "";
+        values.macAppIconImageFile = res.filename || "";
+        values[field.id] = res.iconId || "custom_image";
+        activeTab = "image";
+        paint();
+      });
+    });
+
+    const removeImgBtn = el("button", "osw-ais-danger-btn");
+    removeImgBtn.type = "button";
+    removeImgBtn.textContent = str("mac_app_icon_remove_image", "Remove");
+    removeImgBtn.addEventListener("click", function () {
+      bridge("osw:haptic:1");
+      call("osw:mac_app_icon_clear_upload:").then(function (res) {
+        if (!res || !res.ok) return;
+        customImagePreview = "";
+        values.macAppIconImageFile = "";
+        values[field.id] = res.iconId || "default";
+        paint();
+      });
+    });
+
+    uploadBtns.appendChild(chooseImgBtn);
+    uploadBtns.appendChild(removeImgBtn);
+    uploadCard.appendChild(uploadThumb);
+    uploadCard.appendChild(uploadInfo);
+    uploadCard.appendChild(uploadBtns);
+    imagePanel.appendChild(uploadCard);
+
+    // Framing + Backdrop controls
+    const framingRow = el("div", "osw-ais-framing-row");
+    const fitBlock = el("div", "osw-ais-block");
+    fitBlock.appendChild(el("div", "osw-ais-block-title", str("mac_app_icon_framing", "Framing")));
+    const fitControl = el("div", "osw-segmented-control");
+    const fitDefs = [
+      { id: "squircle_cover", label: str("mac_app_icon_fit_cover", "Fill Squircle") },
+      { id: "squircle_contain", label: str("mac_app_icon_fit_contain", "Fit Inside") },
+      { id: "raw", label: str("mac_app_icon_fit_raw", "Original") },
+    ];
+    const fitBtns = {};
+    fitDefs.forEach(function (fd) {
+      const btn = el("button", "osw-segment-btn");
+      btn.type = "button";
+      btn.textContent = fd.label;
+      btn.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        setValue("macAppIconImageFit", fd.id, { keepDom: true });
+        if (values.macAppIconImageFile) {
+          setValue(field.id, "custom_image", { keepDom: true });
+        }
+        paint();
+      });
+      fitBtns[fd.id] = btn;
+      fitControl.appendChild(btn);
+    });
+    fitBlock.appendChild(fitControl);
+    framingRow.appendChild(fitBlock);
+
+    const imgBgSlot = makeColorSlot("macAppIconImageBgColor", "#FFFFFF", false);
+    imgBgSlot.labelEl.textContent = str("mac_app_icon_backdrop", "Backdrop");
+    framingRow.appendChild(imgBgSlot.card);
+    imagePanel.appendChild(framingRow);
+    host.appendChild(imagePanel);
+
+    // ── Paint / Sync ────────────────────────────────────────────────────────
+    function paint() {
+      const current = String(values[field.id] || field.default || "default");
+      const shape = String(values.macAppIconShape || "onigiri");
+      const bg = _aisNormalizeHex(values.macAppIconBgColor, "#33AEBF");
+      const primary = _aisNormalizeHex(values.macAppIconPrimaryColor, "#FBF5F7");
+      const secondary = _aisNormalizeHex(values.macAppIconSecondaryColor, "#123034");
+      const accent = _aisNormalizeHex(values.macAppIconAccentColor, "#28A4F8");
+      const imgFile = String(values.macAppIconImageFile || "");
+      const imgFit = String(values.macAppIconImageFit || "squircle_cover");
+      const imgBg = _aisNormalizeHex(values.macAppIconImageBgColor, "#FFFFFF");
+
+      // Dock preview backdrop light/dark
+      dockBackdrop.classList.toggle("is-dark", dockDark);
+      dockThemeBtn.textContent = dockDark
+        ? (field.dockLightLabel || str("mac_app_icon_dock_light", "Light Dock"))
+        : (field.dockDarkLabel || str("mac_app_icon_dock_dark", "Dark Dock"));
+
+      // Default button state
+      const isDefault = current === "default";
+      defaultBtn.classList.toggle("is-active", isDefault);
+      defaultBtn.setAttribute("aria-pressed", isDefault ? "true" : "false");
+
+      // Active icon title & live preview graphic
+      liveIconBox.innerHTML = "";
+      liveIconBox.className = "osw-ais-live-icon";
+      if (isDefault) {
+        activeNameEl.textContent = field.defaultLabel || str("mac_app_icon_default", "Default Anki");
+        liveIconBox.innerHTML = _aisDefaultAnkiSvg(vectors, uid + "_live");
+      } else if (current === "custom_colors") {
+        activeNameEl.textContent = str("mac_app_icon_custom_colors_label", "Custom Colors");
+        liveIconBox.innerHTML = _aisBuildCustomSvg(vectors, shape, bg, primary, secondary, accent, uid + "_live");
+      } else if (current === "custom_image" && customImagePreview) {
+        activeNameEl.textContent = str("mac_app_icon_custom_image_label", "Custom Image");
+        if (imgFit === "raw") {
+          liveIconBox.classList.add("is-raw");
+          const img = document.createElement("img");
+          img.src = customImagePreview;
+          img.alt = "";
+          liveIconBox.appendChild(img);
+        } else {
+          const sq = el("div", "osw-ais-live-squircle" + (imgFit === "squircle_contain" ? " is-contain" : ""));
+          sq.style.background = imgBg;
+          const img = document.createElement("img");
+          img.src = customImagePreview;
+          img.alt = "";
+          sq.appendChild(img);
+          liveIconBox.appendChild(sq);
+        }
+      } else if (optionByVal[current]) {
+        const opt = optionByVal[current];
+        const grp = groups.filter(function (g) { return g.id === opt.group; })[0];
+        activeNameEl.textContent = (grp ? grp.label + " — " : "") + opt.label;
+        const img = document.createElement("img");
+        img.src = opt.preview;
+        img.alt = "";
+        liveIconBox.appendChild(img);
+      } else {
+        activeNameEl.textContent = field.defaultLabel || str("mac_app_icon_default", "Default Anki");
+        liveIconBox.innerHTML = _aisDefaultAnkiSvg(vectors, uid + "_live");
+      }
+
+      // Tabs visibility
+      tabDefs.forEach(function (t) {
+        const isActive = activeTab === t.id;
+        tabButtons[t.id].classList.toggle("is-active", isActive);
+        tabButtons[t.id].setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+      presetsPanel.hidden = activeTab !== "presets";
+      colorsPanel.hidden = activeTab !== "colors";
+      imagePanel.hidden = activeTab !== "image";
+
+      // Preset tiles
+      tileButtons.forEach(function (btn) {
+        const active = btn.getAttribute("data-value") === current;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+
+      // Shape cards with live mini SVG previews
+      shapeDefs.forEach(function (sdef) {
+        const item = shapeButtons[sdef.id];
+        const active = shape === sdef.id;
+        item.btn.classList.toggle("is-active", active);
+        item.btn.setAttribute("aria-pressed", active ? "true" : "false");
+        item.mini.innerHTML = _aisBuildCustomSvg(
+          vectors,
+          sdef.id,
+          bg,
+          primary,
+          secondary,
+          accent,
+          uid + "_s_" + sdef.id
+        );
+      });
+
+      // Dynamic color slot labels & visibility
+      bgSlot.labelEl.textContent = str("mac_app_icon_color_bg", "Background");
+      if (shape === "onigiri") {
+        primarySlot.labelEl.textContent = str("mac_app_icon_color_rice", "Rice");
+        secondarySlot.labelEl.textContent = str("mac_app_icon_color_nori", "Nori");
+        secondarySlot.card.hidden = false;
+        accentSlot.card.hidden = true;
+      } else if (shape === "anki_solid") {
+        primarySlot.labelEl.textContent = str("mac_app_icon_color_star", "Star");
+        secondarySlot.labelEl.textContent = str("mac_app_icon_color_card", "Card");
+        accentSlot.labelEl.textContent = str("mac_app_icon_color_accent", "Accent");
+        secondarySlot.card.hidden = false;
+        accentSlot.card.hidden = false;
+      } else {
+        primarySlot.labelEl.textContent = str("mac_app_icon_color_star", "Star");
+        secondarySlot.card.hidden = true;
+        accentSlot.card.hidden = true;
+      }
+
+      function syncColorSlot(slot, hexVal) {
+        slot.swatchBtn.style.background = hexVal;
+        if (document.activeElement !== slot.hexInput) {
+          slot.hexInput.value = hexVal;
+        }
+      }
+      syncColorSlot(bgSlot, bg);
+      syncColorSlot(primarySlot, primary);
+      syncColorSlot(secondarySlot, secondary);
+      syncColorSlot(accentSlot, accent);
+      syncColorSlot(imgBgSlot, imgBg);
+
+      // Upload panel state
+      uploadThumb.innerHTML = "";
+      if (customImagePreview && imgFile) {
+        const tImg = document.createElement("img");
+        tImg.src = customImagePreview;
+        tImg.alt = "";
+        uploadThumb.appendChild(tImg);
+        uploadThumb.classList.add("has-image");
+        uploadSub.textContent = imgFile;
+        chooseImgBtn.textContent = str("mac_app_icon_replace_image", "Replace Image…");
+        removeImgBtn.hidden = false;
+      } else {
+        uploadThumb.classList.remove("has-image");
+        uploadThumb.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.999 10H21c-1.393 0-2.09 0-2.676.06A11.5 11.5 0 0 0 8.06 20.324c-.02.2-.034.415-.043.665M22 10v3c0 2.8 0 4.2-.545 5.27a5 5 0 0 1-2.185 2.185C18.2 21 16.8 21 14 21h-4c-.756 0-1.41 0-1.983-.01M22 10c-.008-2.15-.068-3.336-.544-4.27a5 5 0 0 0-2.185-2.185C18.2 3 16.8 3 14 3h-4c-2.8 0-4.2 0-5.27.545A5 5 0 0 0 2.545 5.73C2 6.8 2 8.2 2 11v2c0 2.8 0 4.2.545 5.27a5 5 0 0 0 2.185 2.185c.78.398 1.738.505 3.287.534M7.5 9.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
+        uploadSub.textContent = field.uploadFormats || str("mac_app_icon_upload_formats", "PNG, JPG, WebP, SVG, ICO or ICNS");
+        chooseImgBtn.textContent = str("mac_app_icon_choose_image", "Choose Image…");
+        removeImgBtn.hidden = true;
+      }
+
+      // Framing buttons & backdrop color visibility
+      fitDefs.forEach(function (fd) {
+        fitBtns[fd.id].classList.toggle("is-active", imgFit === fd.id);
+      });
+      imgBgSlot.card.hidden = imgFit === "raw";
+    }
+
+    host.__syncAppIcon = paint;
+    paint();
+    return host;
+  }
+
   function renderDeckList(field) {
     const wrap = el("div", "osw-deck-filter");
     wrap.setAttribute("data-field", field.id);
@@ -13799,7 +14767,7 @@
     const available = Array.isArray(CTX.collectionDecks)
       ? CTX.collectionDecks.filter(function (name) { return typeof name === "string" && name.trim(); })
       : [];
-    const availableSet = {};
+    const availableSet = Object.create(null);
     available.forEach(function (name) { availableSet[name] = true; });
 
     let query = "";
@@ -13825,7 +14793,7 @@
     function currentSelection() {
       const raw = values[field.id];
       if (!Array.isArray(raw)) return [];
-      const seen = {};
+      const seen = Object.create(null);
       const out = [];
       raw.forEach(function (name) {
         if (typeof name !== "string" || !name.trim() || seen[name]) return;
@@ -13854,7 +14822,7 @@
 
     function renderItems() {
       const selected = currentSelection();
-      const selectedSet = {};
+      const selectedSet = Object.create(null);
       selected.forEach(function (name) { selectedSet[name] = true; });
 
       const missing = selected.filter(function (name) { return !availableSet[name]; });
@@ -13926,6 +14894,7 @@
     oneko_preview: renderOnekoPreview,
     oneko_coats: renderOnekoCoats,
     oneko_sound_samples: renderOnekoSoundSamples,
+    mac_app_icon: renderMacAppIcon,
     toggle: renderToggle,
     notif_position: renderNotifPosition,
     game_choice: renderGameChoice,
@@ -13948,7 +14917,8 @@
     icon: renderIcon,
     language: renderLanguage,
     action: renderAction,
-    note: renderNote
+    note: renderNote,
+    sticky_stack: renderBentoStickyStack
   };
 
   // ── section renderers ──────────────────────────────────────────────────────
@@ -14029,9 +14999,21 @@
     }
 
     function setLevel(level) {
-      fields.forEach(function (field) {
-        setValue(field.id, field.level <= level);
-      });
+      const prevDefer = deferringPreviewRefresh;
+      deferringPreviewRefresh = true;
+      try {
+        fields.forEach(function (field) {
+          setValue(field.id, field.level <= level);
+        });
+      } finally {
+        deferringPreviewRefresh = prevDefer;
+      }
+      if (!deferringPreviewRefresh) {
+        refreshSettingsPreviews();
+        refreshProfileLevelLinks();
+        refreshPageVisibility();
+        if (document.getElementById("oswProfilePreviewCard")) updateProfileVisibility();
+      }
     }
 
     function paint(level) {
@@ -14046,30 +15028,56 @@
       thumb.style.left = "calc(" + thumbStop + " - 2.5px)";
     }
 
+    let isDragging = false;
+    let ladderRect = null;
+    let ladderRaf = 0;
+    let ladderClientX = 0;
+    let lastLevel = -1;
+
     function levelFromClientX(clientX) {
-      const rect = track.getBoundingClientRect();
+      const rect = ladderRect || track.getBoundingClientRect();
       if (rect.width <= 0) return currentLevel();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       return Math.round(ratio * maxLevel);
     }
 
-    let isDragging = false;
+    function applyDragLevel(clientX) {
+      const next = levelFromClientX(clientX);
+      if (next === lastLevel) return;
+      lastLevel = next;
+      setLevel(next);
+    }
 
     function onPointerDown(e) {
       isDragging = true;
+      ladderRect = track.getBoundingClientRect();
+      lastLevel = currentLevel();
       card.classList.add("is-dragging");
-      setLevel(levelFromClientX(e.clientX));
+      applyDragLevel(e.clientX);
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
       window.addEventListener("pointercancel", onPointerUp);
       window.addEventListener("blur", onPointerUp);
     }
     function onPointerMove(e) {
-      if (isDragging) setLevel(levelFromClientX(e.clientX));
+      if (!isDragging) return;
+      ladderClientX = e.clientX;
+      if (!ladderRaf) {
+        ladderRaf = requestAnimationFrame(function () {
+          ladderRaf = 0;
+          if (isDragging) applyDragLevel(ladderClientX);
+        });
+      }
     }
     function onPointerUp() {
       if (!isDragging) return;
+      if (ladderRaf) {
+        cancelAnimationFrame(ladderRaf);
+        ladderRaf = 0;
+        applyDragLevel(ladderClientX);
+      }
       isDragging = false;
+      ladderRect = null;
       card.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -14147,11 +15155,11 @@
 
     const btnLight = el("button", "osw-font-preview-mode-btn" + (currentPreviewMode === "light" ? " is-active" : ""));
     btnLight.type = "button";
-    btnLight.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><span>' + str("light_mode", "Light") + '</span>';
+    btnLight.innerHTML = '<svg width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 23v-1m-7.778-2.222.707-.707M1 12h1m2.222-7.778.707.707M12 2V1m7.071 3.929.707-.707M22 12h1m-3.929 7.071.707.707M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z"/></svg><span>' + str("light_mode", "Light") + '</span>';
 
     const btnDark = el("button", "osw-font-preview-mode-btn" + (currentPreviewMode === "dark" ? " is-active" : ""));
     btnDark.type = "button";
-    btnDark.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg><span>' + str("dark_mode", "Dark") + '</span>';
+    btnDark.innerHTML = '<svg width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.966A6.5 6.5 0 1 1 12.035 3H12a9 9 0 1 0 9 9z"/></svg><span>' + str("dark_mode", "Dark") + '</span>';
 
     modeSwitcher.appendChild(btnLight);
     modeSwitcher.appendChild(btnDark);
@@ -14261,6 +15269,9 @@
       deferringPreviewRefresh = false;
     }
     refreshSettingsPreviews();
+    refreshProfileLevelLinks();
+    refreshPageVisibility();
+    if (document.getElementById("oswProfilePreviewCard")) updateProfileVisibility();
   }
 
   function promptThemeName(callback) {
@@ -14427,10 +15438,7 @@
       } else if (option.value === "shima") {
         decoration.classList.add("is-shima");
         decoration.innerHTML =
-          '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true">' +
-          '<path d="M0 0h24v24H0z" fill="none"/>' +
-          '<rect width="12" height="20" x="6" y="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" rx="2"/>' +
-          '</svg>';
+          '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 19h4M13 2h-2m2 0c1.977.002 3.013.027 3.816.436a4 4 0 0 1 1.748 1.748C19 5.04 19 6.16 19 8.4v7.2c0 2.24 0 3.36-.436 4.216a4 4 0 0 1-1.748 1.748C15.96 22 14.84 22 12.6 22h-1.2c-2.24 0-3.36 0-4.216-.436a4 4 0 0 1-1.748-1.748C5 18.96 5 17.84 5 15.6V8.4c0-2.24 0-3.36.436-4.216a4 4 0 0 1 1.748-1.748C7.987 2.026 9.024 2.002 11 2m2 0v1h-2V2"/></svg>';
       } else if (option.value === "classic") {
         const iconUrl = (CTX.iconAssets || {})["system:onigiri.svg"] || "";
         decoration.classList.add("is-onigiri");
@@ -14664,7 +15672,7 @@
     });
   }
 
-  function renderThingsTheme(section) {
+  function renderKomeTheme(section) {
     const host = el("div", "osw-things3-config");
     const card = el("div", "osw-designer-preview-card osw-things3-live-card");
     const head = el("div", "osw-designer-preview-head");
@@ -15217,7 +16225,7 @@
           approve.setAttribute("role", "button");
           approve.setAttribute("tabindex", "0");
           approve.setAttribute("aria-label", str("gallery_delete", "Delete image"));
-          approve.innerHTML = LUCIDE_CHECK;
+          approve.innerHTML = ICON_CHECK;
           function approveDelete(event) {
             event.stopPropagation();
             confirming = null;
@@ -15233,7 +16241,7 @@
           cancel.setAttribute("role", "button");
           cancel.setAttribute("tabindex", "0");
           cancel.setAttribute("aria-label", str("cancel", "Cancel"));
-          cancel.innerHTML = LUCIDE_X;
+          cancel.innerHTML = ICON_CLOSE;
           function cancelDelete(event) {
             event.stopPropagation();
             confirming = null;
@@ -15533,10 +16541,6 @@
     return { size: dot, spacing: baseSpacing, compact: true };
   }
 
-  /* Pomodoro's fast setup deliberately renders several bound number fields as
-     one cohesive surface. The schema still owns every value and preset; this
-     renderer exposes tap-friendly chips plus compact custom numeric inputs so
-     any duration or cycle count inside the schema bounds can be entered. */
   function renderPomodoroSetup(section) {
     const root = el("div", "osw-pomo-setup");
     if (section.description) {
@@ -15548,12 +16552,32 @@
       if (field && field.id) fieldMap[field.id] = field;
     });
 
+    const modeBlock = el("div", "osw-pomo-setup-block");
+    modeBlock.appendChild(el("div", "osw-pomo-setup-label", str("pomodoro_focus_mode", "Focus Mode")));
+    const modeSwitch = el("div", "osw-pomo-mode-switch");
+    [
+      { value: "time", label: str("pomodoro_mode_time", "Minutes") },
+      { value: "cards", label: str("pomodoro_mode_cards", "Cards") }
+    ].forEach(function (option) {
+      const btn = el("button", "osw-pomo-mode-btn", option.label);
+      btn.type = "button";
+      btn.setAttribute("data-mode", option.value);
+      btn.addEventListener("click", function () {
+        bridge("osw:haptic:1");
+        setValue("pomodoro_mode", option.value);
+      });
+      modeSwitch.appendChild(btn);
+    });
+    modeBlock.appendChild(modeSwitch);
+    root.appendChild(modeBlock);
+
     const presetBlock = el("div", "osw-pomo-setup-block");
     presetBlock.appendChild(el("div", "osw-pomo-setup-label", str("pomodoro_routines", "Routines")));
     const presetGrid = el("div", "osw-pomo-presets");
     (section.presets || []).forEach(function (preset) {
       const button = el("button", "osw-pomo-preset");
       button.type = "button";
+      if (preset.mode) button.setAttribute("data-mode", preset.mode);
       button.appendChild(el("span", "osw-pomo-preset-name", preset.label));
       button.appendChild(el("span", "osw-pomo-preset-sub", preset.sub || ""));
       button.__presetValues = preset.values || {};
@@ -15574,6 +16598,7 @@
       const minVal = field.min != null ? Number(field.min) : 1;
       const maxVal = field.max != null ? Number(field.max) : 180;
       const groupNode = el("div", "osw-pomo-value-group");
+      if (group.mode) groupNode.setAttribute("data-mode", group.mode);
       const head = el("div", "osw-pomo-value-head");
       head.appendChild(el("div", "osw-pomo-value-label", group.label));
 
@@ -15612,7 +16637,7 @@
       groupNode.appendChild(head);
 
       const chips = el("div", "osw-pomo-value-chips");
-      const options = (group.options || []).slice();
+      const options = group.options || [];
       options.forEach(function (option) {
         const button = el("button", "osw-pomo-value-chip");
         button.type = "button";
@@ -15632,6 +16657,15 @@
     root.appendChild(valuesGrid);
 
     root.__syncPomodoroSetup = function () {
+      const mode = values["pomodoro_mode"] === "cards" ? "cards" : "time";
+      Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-mode-btn"), function (button) {
+        const selected = button.getAttribute("data-mode") === mode;
+        button.classList.toggle("is-selected", selected);
+        button.setAttribute("aria-pressed", selected ? "true" : "false");
+      });
+      Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-preset[data-mode], .osw-pomo-value-group[data-mode]"), function (node) {
+        node.classList.toggle("is-hidden", node.getAttribute("data-mode") !== mode);
+      });
       const chipMatched = {};
       Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-value-chip"), function (button) {
         const fieldId = button.getAttribute("data-field-id");
@@ -15649,8 +16683,9 @@
         if (wrap) wrap.classList.toggle("is-custom", !chipMatched[fieldId]);
       });
       Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-preset"), function (button) {
+        const presetMode = button.getAttribute("data-mode");
         const patch = button.__presetValues || {};
-        const selected = Object.keys(patch).every(function (fieldId) {
+        const selected = (!presetMode || presetMode === mode) && Object.keys(patch).every(function (fieldId) {
           return values[fieldId] === patch[fieldId];
         });
         button.classList.toggle("is-selected", selected);
@@ -15776,6 +16811,570 @@
     return host;
   }
 
+  function renderBentoWidgetHero(section, page) {
+    const wid = section.bentoWidgetId || "";
+    const accent = section.accent || (page && page.accent) || CTX.accent || "#00a982";
+    const card = el("div", "osw-bento-hero");
+    card.style.setProperty("--osw-bento-accent", accent);
+    card.style.setProperty("--osw-bento-accent-soft", rgba(accent, 0.14));
+    card.style.setProperty("--osw-bento-accent-line", rgba(accent, 0.30));
+
+    const brand = el("div", "osw-bento-hero-brand");
+    const logoWrap = el("div", "osw-bento-hero-logo-wrap");
+    if (section.logo) {
+      const img = document.createElement("img");
+      img.className = "osw-bento-hero-logo";
+      img.src = section.logo;
+      img.alt = (page && page.title) || wid;
+      logoWrap.appendChild(img);
+    } else if (section.miniLogo) {
+      const img = document.createElement("img");
+      img.className = "osw-bento-hero-logo is-mini";
+      img.src = section.miniLogo;
+      img.alt = (page && page.title) || wid;
+      logoWrap.appendChild(img);
+    }
+    brand.appendChild(logoWrap);
+
+    const copy = el("div", "osw-bento-hero-copy");
+    copy.appendChild(el("div", "osw-bento-hero-eyebrow", str("bento_widgets", "Bento Widget")));
+    if (section.subtitle) {
+      copy.appendChild(el("div", "osw-bento-hero-sub", section.subtitle));
+    }
+    brand.appendChild(copy);
+    card.appendChild(brand);
+
+    const placed = !!(CTX.bentoPlacement && CTX.bentoPlacement[wid]);
+    const toggleBtn = el("button", "osw-bento-hero-toggle" + (placed ? " is-active" : ""));
+    toggleBtn.type = "button";
+    function paintToggle(isPlaced) {
+      toggleBtn.classList.toggle("is-active", isPlaced);
+      toggleBtn.textContent = isPlaced ? "Shown on menu" : "Add to menu";
+    }
+    paintToggle(placed);
+    toggleBtn.addEventListener("click", function () {
+      const next = !(CTX.bentoPlacement && CTX.bentoPlacement[wid]);
+      toggleBtn.disabled = true;
+      call("osw:bento_action:toggle_grid:" + wid + ":" + (next ? "1" : "0")).then(function (reply) {
+        toggleBtn.disabled = false;
+        if (reply && reply.ok) {
+          CTX.bentoPlacement = reply.bentoPlacement || Object.assign({}, CTX.bentoPlacement, { [wid]: !!reply.placed });
+          paintToggle(!!reply.placed);
+          toast(reply.placed ? ((page && page.title) || wid) + " added to Main Menu." : ((page && page.title) || wid) + " moved to archive.");
+        } else {
+          toast((reply && reply.error) || "Could not update layout.");
+        }
+      }).catch(function () {
+        toggleBtn.disabled = false;
+        toast("Could not update layout.");
+      });
+    });
+    card.appendChild(toggleBtn);
+    return card;
+  }
+
+  function renderBentoWidgetPreview(section, page) {
+    const wid = section.bentoWidgetId || "";
+    const accent = section.accent || (page && page.accent) || CTX.accent || "#00a982";
+    const variants = section.previewVariants || [];
+    let currentVariant = variants.length ? variants[0].value : "";
+    let currentTheme = CTX.dark ? "dark" : "light";
+    let fetchSeq = 0;
+    let debounceTimer = null;
+
+    const card = el("div", "osw-designer-preview-card osw-bento-preview-card");
+    card.style.setProperty("--osw-bento-accent", accent);
+    card.style.setProperty("--osw-bento-accent-soft", rgba(accent, 0.14));
+    card.style.setProperty("--osw-bento-accent-line", rgba(accent, 0.30));
+
+    const head = el("div", "osw-designer-preview-head osw-bento-head");
+    const brand = el("div", "osw-bento-head-brand");
+    if (section.logo) {
+      const logoBox = el("span", "osw-bento-head-logo-wrap");
+      const img = document.createElement("img");
+      img.className = "osw-bento-head-logo";
+      img.src = section.logo;
+      img.alt = "";
+      logoBox.appendChild(img);
+      brand.appendChild(logoBox);
+    }
+    const titleWrap = el("div", "osw-bento-head-title-wrap");
+    titleWrap.appendChild(el("span", "osw-bento-head-title", (page && page.title) || wid));
+    if (section.subtitle) {
+      titleWrap.appendChild(el("span", "osw-bento-head-sub", section.subtitle));
+    }
+    brand.appendChild(titleWrap);
+    head.appendChild(brand);
+
+    const headControls = el("div", "osw-preview-head-controls osw-bento-head-controls");
+
+    if (variants.length > 1) {
+      const vSeg = el("div", "osw-segmented-control osw-preview-seg");
+      variants.forEach(function (v) {
+        const btn = el("button", "osw-segment-btn" + (v.value === currentVariant ? " is-active" : ""), v.label);
+        btn.type = "button";
+        btn.addEventListener("click", function () {
+          currentVariant = v.value;
+          Array.prototype.forEach.call(vSeg.children, function (c) { c.classList.toggle("is-active", c === btn); });
+          loadPreview(true);
+        });
+        vSeg.appendChild(btn);
+      });
+      headControls.appendChild(vSeg);
+    }
+
+    const tSeg = el("div", "osw-segmented-control osw-preview-seg");
+    [["light", "Light"], ["dark", "Dark"]].forEach(function (opt) {
+      const btn = el("button", "osw-segment-btn" + (opt[0] === currentTheme ? " is-active" : ""), opt[1]);
+      btn.type = "button";
+      btn.addEventListener("click", function () {
+        currentTheme = opt[0];
+        Array.prototype.forEach.call(tSeg.children, function (c) { c.classList.toggle("is-active", c === btn); });
+        loadPreview(true);
+      });
+      tSeg.appendChild(btn);
+    });
+    headControls.appendChild(tSeg);
+
+    const placed = !!(CTX.bentoPlacement && CTX.bentoPlacement[wid]);
+    const toggleBtn = el("button", "osw-bento-hero-toggle" + (placed ? " is-active" : ""));
+    toggleBtn.type = "button";
+    function paintToggle(isPlaced) {
+      toggleBtn.classList.toggle("is-active", isPlaced);
+      toggleBtn.textContent = isPlaced ? "On menu" : "Add to menu";
+    }
+    paintToggle(placed);
+    toggleBtn.addEventListener("click", function () {
+      const next = !(CTX.bentoPlacement && CTX.bentoPlacement[wid]);
+      toggleBtn.disabled = true;
+      call("osw:bento_action:toggle_grid:" + wid + ":" + (next ? "1" : "0")).then(function (reply) {
+        toggleBtn.disabled = false;
+        if (reply && reply.ok) {
+          CTX.bentoPlacement = reply.bentoPlacement || Object.assign({}, CTX.bentoPlacement, { [wid]: !!reply.placed });
+          paintToggle(!!reply.placed);
+          toast(reply.placed ? ((page && page.title) || wid) + " added to Main Menu." : ((page && page.title) || wid) + " moved to archive.");
+        } else {
+          toast((reply && reply.error) || "Could not update layout.");
+        }
+      }).catch(function () {
+        toggleBtn.disabled = false;
+        toast("Could not update layout.");
+      });
+    });
+    headControls.appendChild(toggleBtn);
+    head.appendChild(headControls);
+    card.appendChild(head);
+
+    const frame = document.createElement("iframe");
+    frame.className = "osw-bento-preview-frame";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.setAttribute("title", "Widget preview");
+    card.appendChild(frame);
+
+    function loadPreview(immediate) {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      const run = function () {
+        const seq = ++fetchSeq;
+        call("osw:bento_preview:" + JSON.stringify({
+          widget: wid, variant: currentVariant, theme: currentTheme
+        })).then(function (reply) {
+          if (seq !== fetchSeq || !frame.isConnected) return;
+          if (reply && reply.ok && reply.html) {
+            frame.srcdoc = reply.html;
+          }
+        }).catch(function () {});
+      };
+      if (immediate) run();
+      else debounceTimer = setTimeout(run, 140);
+    }
+
+    const refreshFn = function () {
+      if (frame.isConnected) loadPreview(false);
+    };
+    activeBentoPreviewRefresh = refreshFn;
+    let postFn = null;
+    if (wid === "sticky") {
+      postFn = function (msg) {
+        if (!frame.isConnected || !frame.contentWindow) return false;
+        try {
+          frame.contentWindow.postMessage(msg, "*");
+          return true;
+        } catch (_err) {
+          return false;
+        }
+      };
+      activeStickyPreviewPost = postFn;
+    }
+    registerNodeCleanup(card, function () {
+      fetchSeq++;
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+      if (activeBentoPreviewRefresh === refreshFn) activeBentoPreviewRefresh = null;
+      if (postFn && activeStickyPreviewPost === postFn) activeStickyPreviewPost = null;
+      frame.srcdoc = "";
+    }, "bento-preview");
+    loadPreview(true);
+    return card;
+  }
+
+  function renderBentoCompactChoice(field) {
+    const row = el("div", "osw-row osw-bento-inline-choice");
+    row.setAttribute("data-field", field.id);
+    row.setAttribute("data-field-type", "choice");
+    const text = el("div", "osw-row-text");
+    text.appendChild(el("div", "osw-row-label", field.label));
+    if (field.desc) text.appendChild(el("div", "osw-row-desc", field.desc));
+    row.appendChild(text);
+
+    const seg = el("div", "osw-segmented-control osw-preview-seg");
+    const current = values[field.id] != null ? values[field.id] : field.default;
+    (field.options || []).forEach(function (opt) {
+      const btn = el("button", "osw-segment-btn" + (current === opt.value ? " is-active" : ""), opt.label);
+      btn.type = "button";
+      btn.setAttribute("data-value", String(opt.value));
+      btn.setAttribute("aria-pressed", String(current === opt.value));
+      btn.addEventListener("click", function () {
+        Array.prototype.forEach.call(seg.children, function (c) {
+          const active = c === btn;
+          c.classList.toggle("is-active", active);
+          c.setAttribute("aria-pressed", String(active));
+        });
+        setValue(field.id, opt.value);
+      });
+      seg.appendChild(btn);
+    });
+    row.appendChild(seg);
+    return row;
+  }
+
+  function stickySnippet(text) {
+    const collapsed = String(text || "").replace(/\s+/g, " ").trim();
+    if (!collapsed) return "";
+    return collapsed.length <= 48 ? collapsed : collapsed.slice(0, 47).replace(/\s+$/, "") + "…";
+  }
+
+  function refreshStickyStackActivePill() {
+    const row = document.querySelector(".osw-sticky-item.is-active");
+    if (!row) return;
+    const label = row.querySelector(".osw-sticky-item-text");
+    if (label && values.bento_sticky_note_text != null) {
+      const text = stickySnippet(values.bento_sticky_note_text);
+      label.textContent = text || "Empty note";
+      label.classList.toggle("is-empty", !text);
+    }
+    const swatch = row.querySelector(".osw-sticky-swatch");
+    if (swatch && values.bento_sticky_bg_color) {
+      swatch.style.backgroundColor = String(values.bento_sticky_bg_color);
+    }
+  }
+
+  function applyStickyState(st) {
+    if (!st || !st.note) return;
+    if (fieldById.bento_sticky_stack && Array.isArray(st.items)) {
+      fieldById.bento_sticky_stack.items = st.items;
+    }
+    const fieldMap = [
+      ["bento_sticky_note_text", st.note.note_text],
+      ["bento_sticky_text_align", st.note.text_align],
+      ["bento_sticky_font_size", st.note.font_size],
+      ["bento_sticky_font", st.note.font],
+      ["bento_sticky_bg_color", st.note.bg_color],
+      ["bento_sticky_opacity", Math.round(Number(st.note.opacity != null ? st.note.opacity : 1) * 100)],
+    ];
+
+    const deck = document.querySelector(".osw-bento-deck");
+    if (deck) {
+      deck.classList.remove("is-note-switching");
+      void deck.offsetWidth;
+      deck.classList.add("is-note-switching");
+      clearTimeout(deck.__stickySwitchTimer);
+      deck.__stickySwitchTimer = setTimeout(function () {
+        deck.classList.remove("is-note-switching");
+      }, 240);
+    }
+
+    const prevDefer = deferringPreviewRefresh;
+    deferringPreviewRefresh = true;
+    try {
+      fieldMap.forEach(function (pair) {
+        const fid = pair[0];
+        const nextVal = pair[1];
+        values[fid] = nextVal;
+        if (fieldById[fid]) fieldById[fid].value = nextVal;
+        syncField(fid);
+      });
+    } finally {
+      deferringPreviewRefresh = prevDefer;
+    }
+    refreshPairFields();
+    refreshConditionalBlocks();
+
+    if (activeStickyStackUpdate && Array.isArray(st.items)) {
+      activeStickyStackUpdate(st.items, st.mode || "sync");
+    }
+
+    let posted = false;
+    if (activeStickyPreviewPost) {
+      if (st.mode === "select" && typeof st.activeIndex === "number") {
+        posted = activeStickyPreviewPost({ type: "onigiri-sticky-select", index: st.activeIndex });
+      } else if (st.clientState) {
+        posted = activeStickyPreviewPost({ type: "onigiri-sticky-sync", state: st.clientState });
+      }
+    }
+    if (!posted && activeBentoPreviewRefresh) {
+      activeBentoPreviewRefresh();
+    }
+  }
+
+  function renderBentoStickyStack(field) {
+    let items = Array.isArray(field.items) ? field.items : [];
+    let actionBusy = false;
+
+    const host = el("div", "osw-sticky-stack");
+    host.setAttribute("data-field", field.id);
+    host.setAttribute("data-field-type", "sticky_stack");
+    host.setAttribute("role", "group");
+    host.setAttribute("aria-label", field.label || "Stacked notes");
+
+    function invoke(actionCmd) {
+      if (actionBusy) return;
+      actionBusy = true;
+      host.classList.add("is-busy");
+      flushNow().then(function (ok) {
+        if (!ok) {
+          actionBusy = false;
+          host.classList.remove("is-busy");
+          return;
+        }
+        return call("osw:bento_action:" + actionCmd).then(function (reply) {
+          actionBusy = false;
+          host.classList.remove("is-busy");
+          applyActionReply(reply);
+        });
+      }).catch(function () {
+        actionBusy = false;
+        host.classList.remove("is-busy");
+        toast("Could not update stacked notes.");
+      });
+    }
+
+    const head = el("div", "osw-sticky-stack-head");
+    const titleGroup = el("div", "osw-sticky-stack-title-group");
+    titleGroup.appendChild(el("span", "osw-sticky-stack-title", "Notes"));
+    const countBadge = el("span", "osw-sticky-stack-count", String(items.length));
+    titleGroup.appendChild(countBadge);
+    const hintEl = el("span", "osw-sticky-stack-hint", "1st on top");
+    hintEl.hidden = items.length <= 1;
+    titleGroup.appendChild(hintEl);
+    head.appendChild(titleGroup);
+
+    const addBtn = el("button", "osw-sticky-new-btn");
+    addBtn.type = "button";
+    addBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>' +
+      "<span>New note</span>";
+    addBtn.addEventListener("click", function () { invoke("sticky_add"); });
+    head.appendChild(addBtn);
+    host.appendChild(head);
+
+    const list = el("div", "osw-sticky-list");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", field.label || "Stacked notes");
+
+    const makeIconBtn = function (className, title, svg, disabled, onClick) {
+      const btn = el("button", "osw-sticky-row-btn " + className);
+      btn.type = "button";
+      btn.disabled = !!disabled;
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      btn.innerHTML = svg;
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        onClick();
+      });
+      return btn;
+    };
+
+    function paintRows(nextItems, animateIn) {
+      items = Array.isArray(nextItems) ? nextItems : [];
+      countBadge.textContent = String(items.length);
+      hintEl.hidden = items.length <= 1;
+      const prevIds = new Set();
+      Array.prototype.forEach.call(list.querySelectorAll(".osw-sticky-item"), function (node) {
+        prevIds.add(node.getAttribute("data-note-id"));
+      });
+      list.innerHTML = "";
+      items.forEach(function (item, i) {
+        const idx = item.index != null ? Number(item.index) : i;
+        const isActive = !!item.active;
+        const row = el("div", "osw-sticky-item" + (isActive ? " is-active" : ""));
+        if (animateIn && item.id && !prevIds.has(item.id)) {
+          row.classList.add("is-entering");
+        }
+        row.setAttribute("data-index", String(idx));
+        if (item.id) row.setAttribute("data-note-id", item.id);
+
+        const main = el("button", "osw-sticky-item-main");
+        main.type = "button";
+        main.setAttribute("role", "option");
+        main.setAttribute("aria-selected", isActive ? "true" : "false");
+
+        main.appendChild(el("span", "osw-sticky-index", String(idx + 1)));
+
+        const swatch = el("span", "osw-sticky-swatch");
+        swatch.style.backgroundColor = item.bg_color || "#fef3c7";
+        swatch.setAttribute("aria-hidden", "true");
+        main.appendChild(swatch);
+
+        const snippet = String(item.snippet || "").trim();
+        const isEmpty = !!item.isEmpty || !!item.is_empty || !snippet;
+        main.appendChild(el("span", "osw-sticky-item-text" + (isEmpty ? " is-empty" : ""), isEmpty ? "Empty note" : snippet));
+
+        main.addEventListener("click", function () {
+          if (row.classList.contains("is-active")) return;
+          invoke("sticky_select:" + idx);
+        });
+        row.appendChild(main);
+
+        const rowActions = el("div", "osw-sticky-item-actions");
+        if (items.length > 1) {
+          rowActions.appendChild(makeIconBtn(
+            "is-move",
+            "Move up",
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>',
+            idx <= 0,
+            function () { invoke("sticky_move:" + idx + ":-1"); }
+          ));
+          rowActions.appendChild(makeIconBtn(
+            "is-move",
+            "Move down",
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>',
+            idx >= items.length - 1,
+            function () { invoke("sticky_move:" + idx + ":1"); }
+          ));
+        }
+        rowActions.appendChild(makeIconBtn(
+          "is-duplicate",
+          "Duplicate note",
+          '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6"/><path d="M10.5 5.5V4.4A1.4 1.4 0 0 0 9.1 3H4.4A1.4 1.4 0 0 0 3 4.4v4.7a1.4 1.4 0 0 0 1.4 1.4h1.1"/></svg>',
+          false,
+          function () {
+            if (item && item.id) invoke("sticky_duplicate:" + item.id);
+          }
+        ));
+        if (items.length > 1) {
+          rowActions.appendChild(makeIconBtn(
+            "is-delete",
+            "Delete note",
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.4h10.4M6.2 4.4V3h3.6v1.4M4.3 4.4l.6 8.3a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.3"/></svg>',
+            false,
+            function () {
+              if (item && item.id) invoke("sticky_delete:" + item.id);
+            }
+          ));
+        }
+        row.appendChild(rowActions);
+        list.appendChild(row);
+      });
+    }
+
+    function updateInPlace(nextItems, mode) {
+      if (!host.isConnected) return;
+      if (mode === "select" && nextItems.length === items.length) {
+        const rows = list.querySelectorAll(".osw-sticky-item");
+        let allMatched = rows.length === nextItems.length;
+        if (allMatched) {
+          nextItems.forEach(function (item, idx) {
+            const row = rows[idx];
+            if (!row || (item.id && row.getAttribute("data-note-id") !== item.id)) {
+              allMatched = false;
+              return;
+            }
+            const isActive = !!item.active;
+            row.classList.toggle("is-active", isActive);
+            const main = row.querySelector(".osw-sticky-item-main");
+            if (main) main.setAttribute("aria-selected", isActive ? "true" : "false");
+          });
+          if (allMatched) {
+            items = nextItems;
+            const current = list.querySelector(".osw-sticky-item.is-active");
+            if (current && current.scrollIntoView) {
+              current.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+            }
+            return;
+          }
+        }
+      }
+      paintRows(nextItems, true);
+      requestAnimationFrame(function () {
+        const current = list.querySelector(".osw-sticky-item.is-active");
+        if (current && current.scrollIntoView) {
+          current.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+        }
+      });
+    }
+
+    paintRows(items, false);
+    host.appendChild(list);
+
+    activeStickyStackUpdate = updateInPlace;
+    registerNodeCleanup(host, function () {
+      if (activeStickyStackUpdate === updateInPlace) activeStickyStackUpdate = null;
+    }, "sticky-stack");
+
+    requestAnimationFrame(function () {
+      const current = list.querySelector(".osw-sticky-item.is-active");
+      if (current && current.scrollIntoView) {
+        current.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    return host;
+  }
+
+  function renderBentoCompactGrid(section) {
+    const deck = el("div", "osw-designer-deck osw-bento-deck");
+    const compactFontFieldIds = {};
+    const fontRoles = section.fontRoles || [];
+    fontRoles.forEach(function (role) {
+      (role.field_ids || []).forEach(function (fieldId) {
+        compactFontFieldIds[fieldId] = true;
+      });
+    });
+    let fontButtonMounted = false;
+    (section.fields || []).forEach(function (field) {
+      if (field.type === "hidden") return;
+      if (compactFontFieldIds[field.id]) {
+        if (!fontButtonMounted && fontRoles.length) {
+          const btn = compactFontMenuButton(section);
+          btn.classList.add("osw-bento-deck-item", "osw-bento-font-menu-btn");
+          deck.appendChild(btn);
+          fontButtonMounted = true;
+        }
+        return;
+      }
+      let node = null;
+      if (field.type === "choice") {
+        node = renderBentoCompactChoice(field);
+      } else {
+        const renderer = FIELD_RENDERERS[field.type];
+        if (!renderer) return;
+        node = renderer(field);
+      }
+      node.classList.add("osw-bento-deck-item");
+      node.setAttribute("data-field-host", field.id);
+      if (field.type === "color_pair") node.classList.add("is-pair");
+      if (field.type === "slider") node.classList.add("is-slider");
+      if (field.multiline || field.type === "note" || field.type === "sticky_stack") node.classList.add("is-full");
+      deck.appendChild(node);
+    });
+    const host = el("div", "osw-bento-deck-wrap");
+    host.__section = section;
+    host.__fieldsHost = deck;
+    host.appendChild(deck);
+    applyPlainVisibility(host);
+    conditionalBlocks.push(host);
+    return host;
+  }
+
   const SECTION_RENDERERS = {
     ladder: renderLadder,
     color_gallery: renderColorGallery,
@@ -15788,13 +17387,17 @@
     designer_preview: renderDesignerPreview,
     widget_grid: renderWidgetGrid,
     theme_style: renderThemeStyle,
-    things_theme: renderThingsTheme,
+    kome_theme: renderKomeTheme,
     themes: renderThemes,
     onigimon_companions: renderOnigimonCompanions,
     hexagon_keys: renderHexagonKeys,
     bento_games: renderBentoGames,
+    bridge_hero: renderBridgeHero,
     games_gallery: renderGamesGallery,
-    pomodoro_setup: renderPomodoroSetup
+    pomodoro_setup: renderPomodoroSetup,
+    bento_widget_hero: renderBentoWidgetHero,
+    bento_widget_preview: renderBentoWidgetPreview,
+    bento_compact_grid: renderBentoCompactGrid
   };
 
   /* Plain (non-designer) sections that contain at least one conditional field.
@@ -15881,7 +17484,20 @@
         button.setAttribute("data-nav-item", item.id);
         if (item.simpleOnly) button.setAttribute("data-simple-page", "true");
         const icon = el("span", "osw-nav-icon");
-        icon.innerHTML = item.icon || "";
+        if (item.logo) {
+          const logoImg = document.createElement("img");
+          logoImg.src = item.logo;
+          logoImg.alt = "";
+          logoImg.className = "osw-nav-logo";
+          icon.appendChild(logoImg);
+        } else {
+          icon.innerHTML = item.icon || "";
+        }
+        if (item.accent) {
+          button.style.setProperty("--osw-nav-accent", item.accent);
+          button.style.setProperty("--osw-nav-accent-soft", rgba(item.accent, 0.16));
+          button.classList.add("has-custom-accent");
+        }
         button.appendChild(icon);
         button.appendChild(el("span", "osw-nav-label", item.title));
         if (item.legacy) {
@@ -15892,12 +17508,11 @@
           // Replay even when the already-selected page is clicked: the small
           // icon response confirms the press without making navigation move.
           icon.classList.remove("is-activating");
-          void icon.offsetWidth;
-          icon.classList.add("is-activating");
+          requestAnimationFrame(function () { icon.classList.add("is-activating"); });
           const search = document.getElementById("oswSearch");
           if (search && search.value) {
             search.value = "";
-            applySearch("");
+            applySearch("", { skipShowPage: true });
           }
           if (compactRail.matches) {
             compactRailCollapsed = true;
@@ -15981,16 +17596,24 @@
   // the user left it instead of always on the first section.
   const activeTabByPage = {};
   let tabbedFitObserver = null;
+  let activeFitTabs = null;
 
   /* Tabbed page: sub-menu strip on top, one section mounted at a time. Only
      the visible section is in the DOM — a page with five designer previews
      paints one stage instead of five on every value change. */
   function renderTabbedPage(page, host) {
+    const pinnedSections = (page.sections || []).filter(function (s) {
+      return s.pinned && (!s.showWhen || showWhenMatches(s.showWhen));
+    });
     const sections = (page.sections || []).filter(function (s) {
-      return s.title && (!s.showWhen || showWhenMatches(s.showWhen)) &&
+      return s.title && !s.pinned && (!s.showWhen || showWhenMatches(s.showWhen)) &&
         !(s.advancedOnly && !SETTINGS_MODE_PARITY && settingsComplexity !== "advanced");
     });
     if (!sections.length) return false;
+
+    pinnedSections.forEach(function (section) {
+      host.appendChild(renderSectionBlock(section, page, true));
+    });
 
     // The strip lives on the page title's line, not above the content.
     const tabsWrap = document.getElementById("oswPageTabs");
@@ -16120,7 +17743,7 @@
       stopWidgetGridBackgroundSync();
       const section = sections.filter(function (s) { return s.id === sectionId; })[0];
       if (section) body.appendChild(renderSectionBlock(section, page, false));
-      applySettingsComplexity(false);
+      applySettingsComplexity(false, { skipEdgeFade: true });
       const scroller = document.getElementById("oswPageScroll");
       if (scroller) scroller.scrollTop = 0;
       refreshEdgeFades();
@@ -16150,24 +17773,23 @@
     function fitTabs() {
       const row = tabsWrap.parentNode;
       if (!row) return;
-      // Measure with labels visible. Main Menu and Sidebar share the same
-      // compact threshold: all destinations keep their Lucide glyphs, while
-      // the selected destination retains its label.
+      // These two five-destination pages compact before the title itself begins
+      // to crowd out — check this first to avoid measuring expanded labels only
+      // to collapse them immediately afterward.
+      const designerCompact = (page.id === "mainmenu" || page.id === "sidebar") && (
+        window.innerWidth <= 1100 || tabsWrap.clientWidth < 760
+      );
+      if (designerCompact) {
+        tabsWrap.classList.add("is-icons");
+        return;
+      }
       tabsWrap.classList.remove("is-icons");
       if (strip.scrollWidth > tabsWrap.clientWidth + 1) {
         tabsWrap.classList.add("is-icons");
       }
-      // These two five-destination pages benefit from compacting before the
-      // title itself begins to crowd out. Other tabbed pages compact only when
-      // their labels genuinely no longer fit.
-      const designerCompact = (page.id === "mainmenu" || page.id === "sidebar") && (
-        window.innerWidth <= 1100 || tabsWrap.clientWidth < 760
-      );
-      if (designerCompact || strip.scrollWidth > tabsWrap.clientWidth + 1) {
-        tabsWrap.classList.add("is-icons");
-      }
     }
     if (tabbedFitObserver) tabbedFitObserver.disconnect();
+    activeFitTabs = fitTabs;
     if (window.ResizeObserver) {
       tabbedFitObserver = new ResizeObserver(fitTabs);
       tabbedFitObserver.observe(tabsWrap.parentNode || tabsWrap);
@@ -16209,29 +17831,30 @@
     tabsWrap.appendChild(strip);
   }
 
-  function applySettingsComplexity(persist) {
+  function applySettingsComplexity(persist, options) {
+    const opts = options || {};
     document.body.setAttribute("data-settings-complexity", settingsComplexity);
     applySimpleProfileDefaults();
     applySimpleSyncDefaults();
-    Object.keys(fieldById).forEach(function (id) {
-      const field = fieldById[id];
-      const selector = '[data-field-host="' + id + '"]';
-      let nodes = document.querySelectorAll(selector);
-      if (!nodes.length) nodes = document.querySelectorAll('[data-field="' + id + '"]');
-      Array.prototype.forEach.call(nodes, function (node) {
-        const sectionParity = node.closest('[data-mode-parity="true"]');
-        if (field.advanced && !SETTINGS_MODE_PARITY && !sectionParity) node.setAttribute("data-advanced-setting", "true");
-        else node.removeAttribute("data-advanced-setting");
-        if (field.simpleOnly && !SETTINGS_MODE_PARITY && !sectionParity) node.setAttribute("data-simple-setting", "true");
-        else node.removeAttribute("data-simple-setting");
-      });
+    // Single pass over rendered field nodes instead of querying the whole
+    // document once (or twice) per key in fieldById.
+    const scope = persist ? document : document.querySelector(".osw-main") || document;
+    Array.prototype.forEach.call(scope.querySelectorAll("[data-field-host], [data-field]"), function (node) {
+      const id = node.getAttribute("data-field-host") || node.getAttribute("data-field");
+      const field = id && fieldById[id];
+      if (!field) return;
+      const sectionParity = node.closest('[data-mode-parity="true"]');
+      if (field.advanced && !SETTINGS_MODE_PARITY && !sectionParity) node.setAttribute("data-advanced-setting", "true");
+      else node.removeAttribute("data-advanced-setting");
+      if (field.simpleOnly && !SETTINGS_MODE_PARITY && !sectionParity) node.setAttribute("data-simple-setting", "true");
+      else node.removeAttribute("data-simple-setting");
     });
     Array.prototype.forEach.call(document.querySelectorAll("[data-complexity]"), function (button) {
       const active = button.getAttribute("data-complexity") === settingsComplexity;
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", active ? "true" : "false");
     });
-    Array.prototype.forEach.call(document.querySelectorAll(".osw-section"), function (section) {
+    Array.prototype.forEach.call(scope.querySelectorAll(".osw-section"), function (section) {
       // Count every field so a mixed section stays visible when its detailed
       // controls are hidden but ordinary Simple controls remain available.
       const hosts = section.querySelectorAll("[data-field-host], [data-field]");
@@ -16249,8 +17872,9 @@
       section.classList.toggle("is-complexity-empty", !visible);
     });
     refreshConditionalBlocks();
-    refreshEdgeFades();
+    if (!opts.skipEdgeFade) refreshEdgeFades();
     if (persist) bridge("osw:complexity:" + settingsComplexity);
+    if (opts.skipShowPage) return;
     if (
       !SETTINGS_MODE_PARITY && settingsComplexity === "advanced" &&
       pageById[currentPage] &&
@@ -16263,7 +17887,10 @@
     }
   }
 
-  function showPage(pageId) {
+  function showPage(pageId, sectionId) {
+    if (sectionId && pageById[pageId] && (pageById[pageId].sections || []).some(function (section) {
+      return section.id === sectionId;
+    })) activeTabByPage[pageId] = sectionId;
     closeCompactFontMenu();
     if (activeTileMenuClose) activeTileMenuClose();
     let page = pageById[pageId];
@@ -16281,9 +17908,16 @@
       pageId = page.id;
     }
     currentPage = pageId;
+    activeAccentOverride = page.accent || null;
+    activeBentoPreviewRefresh = null;
+    activeStickyPreviewPost = null;
+    activeStickyStackUpdate = null;
+    applyTheme();
     // Live game state is fetched on demand: everything below paints an empty
     // shape now and repaints when it lands.
-    if (page.group === "games" && pageId !== "oneko") ensureGamesContext();
+    const needsGamesContext = (page.group === "games" && pageId !== "oneko") ||
+      (page.sections || []).some(function (section) { return section.layout === "bento_games"; });
+    if (needsGamesContext) ensureGamesContext();
 
     Array.prototype.forEach.call(document.querySelectorAll("[data-nav-item]"), function (node) {
       node.classList.toggle("is-active", node.getAttribute("data-nav-item") === pageId);
@@ -16304,6 +17938,7 @@
     headTabs.innerHTML = "";
     headTabs.classList.remove("is-icons");
     if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
+    activeFitTabs = null;
 
     if (page.tabbed && renderTabbedPage(page, host)) {
       // renderTabbedPage mounted the active section itself.
@@ -16320,7 +17955,7 @@
     const pageScroller = document.getElementById("oswPageScroll");
     pageScroller.scrollTop = 0;
     measureDesc();
-    applySettingsComplexity(false);
+    applySettingsComplexity(false, { skipEdgeFade: true });
     // New content means a new scrollHeight, so the bottom fade has to be
     // recomputed even though the scroll position went back to the top.
     refreshEdgeFades();
@@ -16373,12 +18008,12 @@
   function openSearchRecord(record) {
     if (!SETTINGS_MODE_PARITY && record.advanced && settingsComplexity !== "advanced") {
       settingsComplexity = "advanced";
-      applySettingsComplexity(true);
+      applySettingsComplexity(true, { skipShowPage: true, skipEdgeFade: true });
     }
     if (record.sectionId) activeTabByPage[record.pageId] = record.sectionId;
     const input = document.getElementById("oswSearch");
     input.value = "";
-    applySearch("");
+    applySearch("", { skipShowPage: true });
     showPage(record.pageId);
     requestAnimationFrame(function () {
       const target = document.querySelector('[data-field-host="' + record.fieldId + '"]') ||
@@ -16404,6 +18039,7 @@
     tabs.innerHTML = "";
     tabs.classList.remove("is-icons");
     if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
+    activeFitTabs = null;
     const host = document.getElementById("oswPage");
     disposeSubtree(host);
     host.innerHTML = "";
@@ -16431,7 +18067,11 @@
     refreshEdgeFades();
   }
 
-  function applySearch(query) {
+  let searchInputTimer = 0;
+
+  function applySearch(query, options) {
+    const opts = options || {};
+    if (searchInputTimer) { clearTimeout(searchInputTimer); searchInputTimer = 0; }
     const needle = String(query || "").trim().toLowerCase();
     let visible = 0;
     Array.prototype.forEach.call(document.querySelectorAll("[data-nav-item]"), function (node) {
@@ -16448,32 +18088,59 @@
     const empty = document.getElementById("oswNavEmpty");
     if (empty) empty.style.display = visible ? "none" : "";
     if (needle) renderSearchResults(needle);
-    else if (currentPage) showPage(currentPage);
-    refreshEdgeFades();
+    else if (!opts.skipShowPage && currentPage) showPage(currentPage);
+    if (!opts.skipShowPage) refreshEdgeFades();
   }
 
   // ── scroll edge fade ───────────────────────────────────────────────────────
 
-  /* Keeps --osw-fade-top/bottom in step with how far a scroller actually is from
-     its ends, so content dissolves into the panel edge instead of being cut off
-     square. Proportional on purpose: a fixed fade toggled by a class pops into
-     existence on the first pixel of scroll, and CSS cannot transition a
-     mask-image, so the length itself is the animation. */
+  /* Compositor-only opacity overlays driven from scroll offset, avoiding
+     per-frame mask-image re-rasterization across the entire scrollport. */
   const EDGE_FADE = 30;
+
+  function edgeFadeNodes(node) {
+    if (!node) return null;
+    if (node.__oswEdgeFades) return node.__oswEdgeFades;
+    const wrap = node.parentElement;
+    if (!wrap || !wrap.classList.contains("osw-scroll-wrap")) return null;
+    node.__oswEdgeFades = {
+      top: wrap.querySelector(".osw-edge-fade.is-top"),
+      bottom: wrap.querySelector(".osw-edge-fade.is-bottom"),
+      lastTop: -1,
+      lastBottom: -1,
+    };
+    return node.__oswEdgeFades;
+  }
 
   function updateEdgeFade(node) {
     if (!node) return;
-    const top = Math.min(node.scrollTop, EDGE_FADE);
-    const remaining = node.scrollHeight - node.clientHeight - node.scrollTop;
+    const fades = edgeFadeNodes(node);
+    if (!fades) return;
+    const scrollTop = node.scrollTop;
+    const topOpacity = Math.round(Math.min(1, Math.max(0, scrollTop / EDGE_FADE)) * 100) / 100;
+    const remaining = node.scrollHeight - node.clientHeight - scrollTop;
     // Sub-pixel scroll heights are common; treat anything under 1px as the end.
-    const bottom = Math.min(remaining < 1 ? 0 : remaining, EDGE_FADE);
-    node.style.setProperty("--osw-fade-top", top.toFixed(1) + "px");
-    node.style.setProperty("--osw-fade-bottom", bottom.toFixed(1) + "px");
+    const bottomOpacity = Math.round(Math.min(1, Math.max(0, (remaining < 1 ? 0 : remaining) / EDGE_FADE)) * 100) / 100;
+    if (fades.top && topOpacity !== fades.lastTop) {
+      fades.lastTop = topOpacity;
+      fades.top.style.opacity = String(topOpacity);
+    }
+    if (fades.bottom && bottomOpacity !== fades.lastBottom) {
+      fades.lastBottom = bottomOpacity;
+      fades.bottom.style.opacity = String(bottomOpacity);
+    }
   }
 
   function attachEdgeFade(node) {
     if (!node) return;
-    node.addEventListener("scroll", function () { updateEdgeFade(node); }, { passive: true });
+    let raf = 0;
+    node.addEventListener("scroll", function () {
+      if (raf) return;
+      raf = requestAnimationFrame(function () {
+        raf = 0;
+        updateEdgeFade(node);
+      });
+    }, { passive: true });
     updateEdgeFade(node);
   }
 
@@ -16485,25 +18152,24 @@
   // ── collapsing page description ────────────────────────────────────────────
 
   /* The description folds into the header as the page scrolls, at a 1:1 pace
-     with the scroll itself — driven straight from scrollTop on every scroll
-     event, never a CSS transition — so it always tracks the wheel/finger
-     exactly, with nothing to catch up on and nothing that can pop. Scrolling
-     back to the top reverses it the same way. The fold distance is the
-     description's own natural height, so it reads as the text being carried
-     away by the content beneath it rather than shrinking on an arbitrary
-     timer — a short description tucks away almost immediately, a long one
-     takes longer, both feeling equally "1:1". */
+     with the scroll itself. Skips measuring empty descriptions and skips
+     redundant writes when clamped at 0 or 1. */
   let descMaxHeight = 0;
   let descMarginTop = 0;
+  let lastDescT = -1;
 
   function measureDesc() {
     const desc = document.getElementById("oswPageDesc");
     if (!desc) return;
-    // Clear any inline override from the previous page/scroll position before
-    // reading the natural size, or this measures the already-collapsed state.
     desc.style.maxHeight = "";
     desc.style.marginTop = "";
     desc.style.opacity = "";
+    lastDescT = -1;
+    if (!desc.textContent) {
+      descMaxHeight = 0;
+      descMarginTop = 0;
+      return;
+    }
     descMaxHeight = desc.scrollHeight;
     descMarginTop = parseFloat(getComputedStyle(desc).marginTop) || 0;
     const scroller = document.getElementById("oswPageScroll");
@@ -16515,13 +18181,15 @@
   function updateDescCollapse(scroller) {
     const desc = document.getElementById("oswPageDesc");
     if (!desc || !scroller || !descMaxHeight) return;
-    if (scroller.scrollTop === 0) {
+    const t = scroller.scrollTop <= 0 ? 0 : Math.min(1, scroller.scrollTop / descMaxHeight);
+    if (t === lastDescT) return;
+    lastDescT = t;
+    if (t === 0) {
       desc.style.maxHeight = "";
       desc.style.marginTop = "";
       desc.style.opacity = "";
       return;
     }
-    const t = Math.max(0, Math.min(1, scroller.scrollTop / descMaxHeight));
     desc.style.maxHeight = ((1 - t) * descMaxHeight).toFixed(1) + "px";
     desc.style.marginTop = ((1 - t) * descMarginTop).toFixed(1) + "px";
     desc.style.opacity = (1 - t).toFixed(3);
@@ -16647,7 +18315,16 @@
       bridge("osw:close:");
     });
     document.getElementById("oswSearch").addEventListener("input", function (event) {
-      applySearch(event.target.value);
+      const value = event.target.value;
+      if (searchInputTimer) clearTimeout(searchInputTimer);
+      if (!String(value || "").trim()) {
+        applySearch(value);
+        return;
+      }
+      searchInputTimer = setTimeout(function () {
+        searchInputTimer = 0;
+        applySearch(value);
+      }, 90);
     });
     document.addEventListener("keydown", function (event) {
       // The gallery popover owns the keyboard while it is up — most of all
@@ -16680,8 +18357,13 @@
   attachEdgeFade(mainScroller);
   attachEdgeFade(document.getElementById("oswNav"));
   if (mainScroller) {
+    let descRaf = 0;
     mainScroller.addEventListener("scroll", function () {
-      updateDescCollapse(mainScroller);
+      if (descRaf || !descMaxHeight) return;
+      descRaf = requestAnimationFrame(function () {
+        descRaf = 0;
+        updateDescCollapse(mainScroller);
+      });
     }, { passive: true });
   }
   window.addEventListener("resize", function () {
@@ -16700,8 +18382,30 @@
       if (activeWidgetGridBackgroundReceiver) activeWidgetGridBackgroundReceiver(background);
     },
     afterNativeShow: function () {
+      applyRail(false);
+      if (activeFitTabs) activeFitTabs();
       measureDesc();
       refreshEdgeFades();
+      const shell = document.getElementById("oswShell");
+      if (shell) void shell.getBoundingClientRect();
+      window.__oswFrameReady = false;
+      requestAnimationFrame(function () {
+        if (activeFitTabs) activeFitTabs();
+        measureDesc();
+        refreshEdgeFades();
+        requestAnimationFrame(function () {
+          window.__oswFrameReady = true;
+        });
+      });
+    },
+    finishReveal: function () {
+      applyRail(false);
+      if (activeFitTabs) activeFitTabs();
+      measureDesc();
+      refreshEdgeFades();
+      const shell = document.getElementById("oswShell");
+      if (shell) void shell.getBoundingClientRect();
+      document.documentElement.classList.remove("osw-no-transitions");
     },
     /* Called from Python after a native picker returns a value. */
     setFieldValue: function (id, value) {
@@ -16711,6 +18415,20 @@
       // The native picker has no alpha channel, so a colour that carries one
       // (the level chip's background) would come back opaque.
       const next = chipPreserveAlpha(id, value);
+      if (
+        id === "macAppIconBgColor" ||
+        id === "macAppIconPrimaryColor" ||
+        id === "macAppIconSecondaryColor" ||
+        id === "macAppIconAccentColor"
+      ) {
+        if (values.macAppIcon !== "custom_colors") {
+          setValue("macAppIcon", "custom_colors", { keepDom: true });
+        }
+      } else if (id === "macAppIconImageBgColor" && values.macAppIconImageFile) {
+        if (values.macAppIcon !== "custom_image") {
+          setValue("macAppIcon", "custom_image", { keepDom: true });
+        }
+      }
       setValue(id, next);
       if (linked) setValue(linked.darkField, next);
     }
@@ -16730,6 +18448,7 @@
     if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
     stopWidgetGridBackgroundSync();
     if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
+    activeFitTabs = null;
     document.removeEventListener("visibilitychange", syncProfileContextTimer);
     window.removeEventListener("focus", refreshLiveProfileContext);
     disposeSubtree(null);

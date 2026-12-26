@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html>
+<html data-theme="%%THEME%%">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>%%T:donations_title%%</title>
     <link rel="stylesheet" href="/_addons/%%ADDON_PACKAGE%%/web/info_pages.css">
 </head>
@@ -10,56 +11,132 @@
     <main class="info-scroll" tabindex="0" aria-labelledby="page-title">
         <div class="info-content">
             <header class="page-header">
-                <img class="brand" src="/_addons/%%ADDON_PACKAGE%%/system_files/onigiri_logo.png" width="128" height="33" alt="Onigiri">
+                <img class="brand" src="/_addons/%%ADDON_PACKAGE%%/system_files/onigiri_logo.png" width="112" height="29" alt="Onigiri">
                 <h1 id="page-title">%%T:donations_title%%</h1>
                 <p class="page-intro" id="opening-phrase">%%T:donations_intro%%</p>
             </header>
+
             <section class="creator-panel" aria-labelledby="creator-name">
                 <div class="creator-profile">
                     <div class="creator-copy">
-                        <div class="creator-heading"><h2 id="creator-name">Peace</h2><span class="creator-role">%%T:donations_creator%%</span></div>
-                        <p>%%T:donations_creator_desc%%</p>
+                        <div class="creator-heading">
+                            <h2 id="creator-name">Peace</h2>
+                            <span class="creator-role">%%T:donations_creator%%</span>
+                        </div>
+                        <p class="creator-desc">%%T:donations_creator_desc%%</p>
+                        <div class="creator-projects" aria-hidden="true">
+                            <span class="project-chip" title="Onigiri">
+                                <img src="/_addons/%%ADDON_PACKAGE%%/system_files/onigiri_mini_logo.svg" width="16" height="16" alt="">
+                            </span>
+                            <span class="project-chip project-chip--wide" title="Senchadō">
+                                <img src="/_addons/%%ADDON_PACKAGE%%/system_files/peace_logos/senchado.png" width="41" height="22" alt="">
+                            </span>
+                            <span class="project-chip project-chip--wide" title="lofi.town">
+                                <img src="/_addons/%%ADDON_PACKAGE%%/system_files/peace_logos/lofi_town.png" width="41" height="22" alt="">
+                            </span>
+                            <span class="project-chip project-chip--wide" title="focumon">
+                                <img src="/_addons/%%ADDON_PACKAGE%%/system_files/peace_logos/focumon.png" width="41" height="22" alt="">
+                            </span>
+                        </div>
                     </div>
-                    <span class="creator-avatar" data-eye-tracker aria-hidden="true"><img src="/_addons/%%ADDON_PACKAGE%%/system_files/emojis/onigiri.svg" width="76" height="76" alt=""></span>
+                    <div class="creator-mascot" aria-hidden="true">
+                        <span class="creator-avatar">
+                            <img src="/_addons/%%ADDON_PACKAGE%%/system_files/onigiri_mini_logo.svg" width="76" height="76" alt="">
+                        </span>
+                    </div>
                 </div>
                 <div class="support-actions">
-                    <a class="support-button support-primary" data-donation href="https://buymeacoffee.com/peacemonk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h12v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V9Zm12 0h2a3 3 0 1 1 0 6h-2M8 3v3m4-3v3"/></svg><span>Buy me a Coffee</span><svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
-                    <a class="support-button support-secondary" data-donation href="https://ko-fi.com/peacemonk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 5.5a5 5 0 0 0-7 0L12 7l-1.5-1.5a5 5 0 0 0-7 7L12 21l8.5-8.5a5 5 0 0 0 0-7Z"/></svg><span>Ko-Fi</span><svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+                    <a class="support-button support-primary" data-donation href="https://buymeacoffee.com/peacemonk">
+                        <span class="support-label">
+                            <svg class="platform-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v-.066c0-.375.188-.726.5-.934s.5-.559.5-.934V2m3 2v-.066c0-.375.188-.726.5-.934s.5-.559.5-.934V2m3 2v-.066c0-.375.188-.726.5-.934s.5-.559.5-.934V2m1.916 14q.018-.108.033-.217C18 15.393 18 14.93 18 14v-2.8c0-.498 0-.886-.02-1.2m-.064 6a6 6 0 0 1-5.133 4.949C12.393 21 11.93 21 11 21s-1.393 0-1.783-.051a6 6 0 0 1-5.166-5.166C4 15.393 4 14.93 4 14v-2.8c0-1.12 0-1.68.218-2.108a2 2 0 0 1 .874-.874C5.52 8 6.08 8 7.2 8h7.6c1.12 0 1.68 0 2.108.218a2 2 0 0 1 .874.874c.121.238.175.516.199.908m-.065 6H19a3 3 0 1 0 0-6h-1.02"/></svg>
+                            <span>Buy me a Coffee</span>
+                        </span>
+                        <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                    </a>
+                    <a class="support-button support-secondary" data-donation href="https://ko-fi.com/peacemonk">
+                        <span class="support-label">
+                            <svg class="platform-icon platform-heart" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c1 0 10-5.023 10-12.056 0-5.437-6.837-8.282-10-3.517C8.832.653 2 3.502 2 8.944 2 15.977 11 21 12 21Z"/></svg>
+                            <span>Ko-Fi</span>
+                        </span>
+                        <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                    </a>
                 </div>
             </section>
+
             <section class="team-section" aria-labelledby="team-title">
                 <h2 class="section-title" id="team-title">%%T:donations_more_thanks%%</h2>
                 <ul class="team-list">
                     <li class="team-row">
-                        <div class="team-person"><span class="team-name">loui4raw</span><span class="team-role">%%T:donations_role_sidebar%%</span></div>
-                        <a class="team-link" data-donation href="https://ko-fi.com/loui4raw" aria-label="loui4raw · Ko-Fi">Ko-Fi<svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+                        <div class="team-identity">
+                            <span class="team-avatar team-avatar--teal" aria-hidden="true">L</span>
+                            <div class="team-person">
+                                <span class="team-name">loui4raw</span>
+                                <span class="team-role">%%T:donations_role_sidebar%%</span>
+                            </div>
+                        </div>
+                        <a class="team-link" data-donation href="https://ko-fi.com/loui4raw" aria-label="loui4raw · Ko-Fi">
+                            <svg class="platform-icon platform-heart" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c1 0 10-5.023 10-12.056 0-5.437-6.837-8.282-10-3.517C8.832.653 2 3.502 2 8.944 2 15.977 11 21 12 21Z"/></svg>
+                            <span>Ko-Fi</span>
+                            <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                        </a>
                     </li>
                     <li class="team-row">
-                        <div class="team-person"><span class="team-name">unlucky</span><span class="team-role">%%T:donations_role_ankimon%%</span></div>
-                        <a class="team-link" data-donation href="https://ko-fi.com/unlucky99" aria-label="unlucky · Ko-Fi">Ko-Fi<svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+                        <div class="team-identity">
+                            <span class="team-avatar team-avatar--indigo" aria-hidden="true">U</span>
+                            <div class="team-person">
+                                <span class="team-name">unlucky</span>
+                                <span class="team-role">%%T:donations_role_ankimon%%</span>
+                            </div>
+                        </div>
+                        <a class="team-link" data-donation href="https://ko-fi.com/unlucky99" aria-label="unlucky · Ko-Fi">
+                            <svg class="platform-icon platform-heart" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c1 0 10-5.023 10-12.056 0-5.437-6.837-8.282-10-3.517C8.832.653 2 3.502 2 8.944 2 15.977 11 21 12 21Z"/></svg>
+                            <span>Ko-Fi</span>
+                            <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                        </a>
                     </li>
                     <li class="team-row">
-                        <div class="team-person"><span class="team-name">h0tp</span><span class="team-role">%%T:donations_role_core%%</span></div>
-                        <a class="team-link" data-donation href="https://github.com/h0tp-ftw" aria-label="h0tp · %%T:donations_github_fund%%">%%T:donations_github_fund%%<svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+                        <div class="team-identity">
+                            <span class="team-avatar team-avatar--amber" aria-hidden="true">H</span>
+                            <div class="team-person">
+                                <span class="team-name">h0tp</span>
+                                <span class="team-role">%%T:donations_role_core%%</span>
+                            </div>
+                        </div>
+                        <a class="team-link" data-donation href="https://github.com/h0tp-ftw" aria-label="h0tp · %%T:donations_github_fund%%">
+                            <svg class="platform-icon platform-github" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+                            <span>%%T:donations_github_fund%%</span>
+                            <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                        </a>
                     </li>
                     <li class="team-row">
-                        <div class="team-person"><span class="team-name">Ouranos</span><span class="team-role">%%T:donations_role_feedback%%</span></div>
-                        <a class="team-link" href="https://github.com/OuraN2O" aria-label="Ouranos · GitHub">GitHub<svg class="external-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+                        <div class="team-identity">
+                            <span class="team-avatar team-avatar--rose" aria-hidden="true">O</span>
+                            <div class="team-person">
+                                <span class="team-name">Ouranos</span>
+                                <span class="team-role">%%T:donations_role_feedback%%</span>
+                            </div>
+                        </div>
+                        <a class="team-link" href="https://github.com/OuraN2O" aria-label="Ouranos · GitHub">
+                            <svg class="platform-icon platform-github" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+                            <span>GitHub</span>
+                            <svg class="external-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                        </a>
                     </li>
                 </ul>
             </section>
+
             <p class="donation-note">%%T:donations_footer%%</p>
+
             <div id="donation-phrases" hidden>
-                    <span>%%T:donations_intro%%</span>
-                    <span>%%T:donations_phrase_2%%</span>
-                    <span>%%T:donations_phrase_3%%</span>
-                    <span>%%T:donations_phrase_4%%</span>
-                    <span>%%T:donations_phrase_5%%</span>
-                    <span>%%T:donations_phrase_6%%</span>
+                <span>%%T:donations_intro%%</span>
+                <span>%%T:donations_phrase_2%%</span>
+                <span>%%T:donations_phrase_3%%</span>
+                <span>%%T:donations_phrase_4%%</span>
+                <span>%%T:donations_phrase_5%%</span>
+                <span>%%T:donations_phrase_6%%</span>
             </div>
         </div>
     </main>
-    <script src="/_addons/%%ADDON_PACKAGE%%/web/EyeTracker.js"></script>
     <script src="/_addons/%%ADDON_PACKAGE%%/web/info_pages.js"></script>
 </body>
 </html>

@@ -26,6 +26,102 @@ ADDON_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # shipping the whole ~40-key palette to the page.
 SWATCH_KEYS = ("--bg", "--fg", "--accent-color", "--canvas-inset")
 
+_READY_ICON_KEYS = ("section", "inbox", "warm_up", "today", "cool_down")
+_OVERVIEW_ICON_KEYS = ("study", "options", "custom", "description", "reveal", "rebuild", "empty")
+_SIDEBAR_READY_COLOR_KEYS = (
+    "modern_menu_ready_text_color",
+    "modern_menu_ready_border_color",
+    "modern_menu_ready_button_background",
+)
+_FONT_COLOR_ROLE_PREFIXES = (
+    "onigiri_font_sidebar_small_color",
+    "onigiri_font_deck_title_color",
+    "onigiri_font_deck_names_color",
+    "onigiri_font_action_buttons_color",
+    "onigiri_font_dashboard_title_color",
+    "onigiri_font_widget_title_color",
+    "onigiri_font_widget_small_color",
+    "onigiri_font_heatmap_title_color",
+    "onigiri_font_heatmap_labels_color",
+    "onigiri_font_stats_title_color",
+    "onigiri_font_stats_labels_color",
+    "onigiri_font_stats_values_color",
+    "onigiri_font_profile_name_color",
+    "onigiri_font_overview_title_color",
+    "onigiri_font_overview_text_color",
+    "onigiri_font_congrats_title_color",
+    "onigiri_font_congrats_text_color",
+    "onigiri_font_reviewer_controls_color",
+    "onigiri_font_notifications_color",
+    "swidget_label_font_color",
+    "swidget_value_font_color",
+    "swidget_number_font_color",
+)
+_REVIEWER_NON_THEME_KEYS = frozenset({
+    "onigiri_reviewer_notification_mode",
+    "onigiri_reviewer_notification_position",
+    "onigiri_reviewer_silent_notifications",
+})
+_REPLACED_MAP_KEYS = frozenset({
+    "onigiri_reviewer_dock_icon_colors_light",
+    "onigiri_reviewer_dock_icon_colors_dark",
+    "onigiri_reviewer_dock_icons",
+    "onigiri_reviewer_flag_icons",
+})
+_REVIEWER_BORDER_FAMILIES = ("show_answer", "again", "hard", "good", "easy", "other", "timer")
+_THEME_MODE_COLLECTION_KEYS = (
+    "modern_menu_profile_bg_color_theme_mode",
+    "modern_menu_profile_fill_color_theme_mode",
+    "modern_menu_profile_level_color_theme_mode",
+    "modern_menu_profile_name_color_theme_mode",
+    "modern_menu_profile_picture_color_theme_mode",
+    "modern_menu_profile_picture_icon_color_theme_mode",
+    "onigiri_canvas_inset_color_theme_mode",
+    "onigiri_profile_page_bg_color1_theme_mode",
+    "onigiri_profile_page_bg_color2_theme_mode",
+    "onigiri_sidebar_opaque_tint_color_theme_mode",
+)
+_THEME_MODE_ADDON_KEYS = (
+    "onigiri_overview_bg_color_theme_mode",
+    "onigiri_reviewer_bg_color_theme_mode",
+    "onigiri_sidebar_deck_colors_theme_mode",
+    "onigiri_web_bbar_bg_color_theme_mode",
+    "onigiri_web_ovstyle_color_box_bg_theme_mode",
+    "onigiri_web_ovstyle_color_box_border_theme_mode",
+    "onigiri_web_ovstyle_color_custom_study_button_theme_mode",
+    "onigiri_web_ovstyle_color_description_button_theme_mode",
+    "onigiri_web_ovstyle_color_learn_bubble_theme_mode",
+    "onigiri_web_ovstyle_color_learn_text_theme_mode",
+    "onigiri_web_ovstyle_color_new_bubble_theme_mode",
+    "onigiri_web_ovstyle_color_new_text_theme_mode",
+    "onigiri_web_ovstyle_color_options_button_theme_mode",
+    "onigiri_web_ovstyle_color_review_bubble_theme_mode",
+    "onigiri_web_ovstyle_color_review_text_theme_mode",
+    "onigiri_web_ovstyle_color_study_button_theme_mode",
+    "onigiri_web_rdock_goo_theme_mode",
+)
+
+
+def _all_icon_tint_collection_keys():
+    keys = []
+    for icon_key in ICON_DEFAULTS.keys():
+        keys.append(f"modern_menu_icon_color_{icon_key}")
+        keys.append(f"modern_menu_icon_color_{icon_key}_dark")
+    for ready_key in _READY_ICON_KEYS:
+        keys.append(f"modern_menu_icon_color_ready_{ready_key}")
+        keys.append(f"modern_menu_icon_color_ready_{ready_key}_dark")
+    for ov_key in _OVERVIEW_ICON_KEYS:
+        keys.append(f"onigiri_overview_icon_color_{ov_key}")
+    return keys
+
+
+def _all_font_color_collection_keys():
+    keys = []
+    for prefix in _FONT_COLOR_ROLE_PREFIXES:
+        keys.append(f"{prefix}_light")
+        keys.append(f"{prefix}_dark")
+    return keys
+
 
 def user_themes_dir():
     path = os.path.join(ADDON_ROOT, "user_files", "user_themes")
@@ -56,17 +152,44 @@ def _load_user_theme_file(path):
     return data
 
 
+_USER_THEME_SUMMARY_CACHE = {}
+
+
+def _col_set_if_changed(col, key, value):
+    if _col_get(col, key) != value:
+        _col_set(col, key, value)
+
+
 def list_user_themes():
     out = []
     directory = user_themes_dir()
+    seen_paths = set()
     for filename in sorted(os.listdir(directory)):
         if not filename.lower().endswith(".json"):
             continue
-        data = _load_user_theme_file(os.path.join(directory, filename))
+        path = os.path.join(directory, filename)
+        seen_paths.add(path)
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+        cached = _USER_THEME_SUMMARY_CACHE.get(path)
+        if cached is not None and cached[0] == sig:
+            entry = cached[1]
+            if entry is not None:
+                out.append(entry)
+            continue
+        data = _load_user_theme_file(path)
         if data is None:
+            _USER_THEME_SUMMARY_CACHE[path] = (sig, None)
             continue
         name = os.path.splitext(filename)[0].replace("_", " ").title()
-        out.append({"name": name, "light": _swatch(data.get("light")), "dark": _swatch(data.get("dark"))})
+        entry = {"name": name, "light": _swatch(data.get("light")), "dark": _swatch(data.get("dark"))}
+        _USER_THEME_SUMMARY_CACHE[path] = (sig, entry)
+        out.append(entry)
+    for stale in [p for p in _USER_THEME_SUMMARY_CACHE if p not in seen_paths]:
+        _USER_THEME_SUMMARY_CACHE.pop(stale, None)
     out.sort(key=lambda item: item["name"].lower())
     return out
 
@@ -135,6 +258,8 @@ def theme_customization_key_groups():
         "onigiri_sidebar_opaque_tint_intensity", "onigiri_sidebar_opaque_tint_color_light",
         "onigiri_sidebar_opaque_tint_color_dark",
         "onigiri_profile_level_bar_mode", "onigiri_profile_level_bar_custom_color",
+        "heatmapStreakIconColor", "heatmapStreakIconZeroColor",
+        *_THEME_MODE_ADDON_KEYS,
     ]
     addon_tokens = (
         "bg", "background", "font", "btn", "bar", "color", "blur", "opacity",
@@ -143,8 +268,16 @@ def theme_customization_key_groups():
     addon_keys = [
         key for key in config.DEFAULTS.keys()
         if key != "colors"
-        and (key.startswith("onigiri_") or key.startswith("modern_menu_"))
-        and any(token in key for token in addon_tokens)
+        and (
+            (
+                (key.startswith("onigiri_") or key.startswith("modern_menu_"))
+                and any(token in key for token in addon_tokens)
+            )
+            or (
+                key.startswith("onigiri_reviewer_")
+                and key not in _REVIEWER_NON_THEME_KEYS
+            )
+        )
     ]
     addon_keys.extend(explicit_addon_keys)
     addon_keys.extend(("things_theme", "stats_widgets_style", "deck_stats_style",
@@ -210,7 +343,14 @@ def theme_customization_key_groups():
         "onigiri_sidebar_opaque_tint_intensity", "onigiri_sidebar_opaque_tint_color_light",
         "onigiri_sidebar_opaque_tint_color_dark",
         "onigiri_profile_level_bar_mode", "onigiri_profile_level_bar_custom_color",
+        "modern_menu_profile_fill_dynamic_mode",
+        "modern_menu_profile_fill_color_light", "modern_menu_profile_fill_color_dark",
+        "modern_menu_ready_show_border", "modern_menu_ready_radius", "modern_menu_ready_gap",
     ]
+    collection_keys.extend(_SIDEBAR_READY_COLOR_KEYS)
+    collection_keys.extend(_THEME_MODE_COLLECTION_KEYS)
+    collection_keys.extend(_all_icon_tint_collection_keys())
+    collection_keys.extend(_all_font_color_collection_keys())
     for icon_key in ICON_DEFAULTS.keys():
         collection_keys.append(f"modern_menu_icon_{icon_key}")
         collection_keys.append(f"modern_menu_icon_size_{icon_key}")
@@ -232,7 +372,9 @@ def _asset_config_value(path_value):
 def _merge_theme_values(target, values):
     """Partial imported customizations override only the fields they supply."""
     for key, value in values.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
+        if key in _REPLACED_MAP_KEYS:
+            target[key] = copy.deepcopy(value)
+        elif isinstance(value, dict) and isinstance(target.get(key), dict):
             _merge_theme_values(target[key], value)
         else:
             target[key] = copy.deepcopy(value)
@@ -292,12 +434,30 @@ def _apply_palette_surfaces(cfg, collection, palettes):
         "modern_menu_profile_picture_dynamic_mode": True,
         "modern_menu_profile_name_dynamic_mode": True,
         "modern_menu_profile_fill_dynamic_mode": True,
+        "modern_menu_title_background_color": "#FFFFFF",
         "onigiri_profile_page_bg_mode": "color",
+        "onigiri_sidebar_opaque_tint_color_light": "#FFFFFF",
+        "onigiri_sidebar_opaque_tint_color_dark": "#1D1D1D",
         "onigiri_toolbar_bg_mode": "main",
     })
+    for key in _THEME_MODE_COLLECTION_KEYS:
+        collection[key] = "separate"
+    for key in _THEME_MODE_ADDON_KEYS:
+        cfg[key] = "separate"
     for key in ("onigiri_overview_bg_mode", "onigiri_reviewer_bg_mode",
                 "onigiri_reviewer_bottom_bar_bg_mode", "onigiri_toolbar_bg_mode"):
         cfg[key] = "main"
+    # Clear per-icon tints, Ready-to-go overrides, custom font inks, and dock
+    # icon tint maps before any explicit theme customization is applied, so
+    # switching themes or resetting to default never leaves stale custom colors.
+    cfg["onigiri_reviewer_dock_icon_colors_light"] = {}
+    cfg["onigiri_reviewer_dock_icon_colors_dark"] = {}
+    for key in _SIDEBAR_READY_COLOR_KEYS:
+        collection[key] = ""
+    for key in _all_icon_tint_collection_keys():
+        collection[key] = ""
+    for key in _all_font_color_collection_keys():
+        collection[key] = ""
     kome = cfg.setdefault("things_theme", {})
     for key in ("background_light", "background_dark", "sidebar_background_light",
                 "sidebar_background_dark", "background_image", "heatmap_color",
@@ -332,6 +492,11 @@ def _apply_palette_surfaces(cfg, collection, palettes):
                 cfg[key] = inset
             elif "_fill_" in key:
                 cfg[key] = accent
+        for family in _REVIEWER_BORDER_FAMILIES:
+            cfg[f"onigiri_reviewer_{family}_border_{mode}"] = ""
+        cfg[f"onigiri_reviewer_progress_seg_new_{mode}"] = palette["--new-count-bubble-bg"]
+        cfg[f"onigiri_reviewer_progress_seg_learn_{mode}"] = palette["--learn-count-bubble-bg"]
+        cfg[f"onigiri_reviewer_progress_seg_review_{mode}"] = palette["--review-count-bubble-bg"]
         for role, token in (("again", "learn"), ("hard", "learn"),
                             ("good", "review"), ("easy", "new")):
             fill = palette[f"--{token}-count-bubble-bg"]
@@ -351,6 +516,9 @@ def _apply_palette_surfaces(cfg, collection, palettes):
             "onigiri_toolbar_bg_color": bg,
         }
         level_chip[f"chip_progress_color_{mode}"] = accent
+        cfg[f"onigiri_overview_bg_{mode}_color"] = bg
+        cfg[f"onigiri_reviewer_bg_{mode}_color"] = bg
+        cfg[f"onigiri_reviewer_bottom_bar_bg_{mode}_color"] = bg
         for key, value in collection_colors.items():
             collection[f"{key}_{mode}"] = value
         for number, value in ((1, bg), (2, inset)):
@@ -424,15 +592,19 @@ def apply_theme(store, theme_data, *, write=True, normalize_heatmap_zero=True):
     }
     # The settings preview and the live heatmap both consume this saved token.
     # Imported themes get a contrast adjustment so zero-review cells do not
-    # merge into their card surface. Reset-to-default keeps its authored values.
-    if normalize_heatmap_zero:
-        for palette in palettes.values():
+    # merge into their card surface, while reset-to-default and exported themes
+    # keep their authored values.
+    if normalize_heatmap_zero and not theme_data.get("preserve_heatmap_zero"):
+        source_palettes = {"light": light_palette, "dark": dark_palette}
+        for mode, palette in palettes.items():
+            if "customization" in theme_data and "--heatmap-color-zero" in source_palettes[mode]:
+                continue
             palette["--heatmap-color-zero"] = heatmap_zero_color(palette)
     cfg["colors"] = palettes
     collection = {}
     _apply_palette_surfaces(cfg, collection, palettes)
     for key, value in collection.items():
-        _col_set(mw.col, key, value)
+        _col_set_if_changed(mw.col, key, value)
     touched.update(collection)
     touched.update(cfg)
     for palette in palettes.values():
@@ -447,14 +619,14 @@ def apply_theme(store, theme_data, *, write=True, normalize_heatmap_zero=True):
                 cfg[config_key] = copy.deepcopy(config_value)
                 touched.add(config_key)
             if config_key in collection_key_set or config_key.startswith("modern_menu_"):
-                _col_set(mw.col, config_key, copy.deepcopy(config_value))
+                _col_set_if_changed(mw.col, config_key, copy.deepcopy(config_value))
                 touched.add(config_key)
 
     if isinstance(assets.get("icon_config"), dict):
         for icon_key, icon_value in assets["icon_config"].items():
             conf_key = f"modern_menu_icon_{icon_key}"
             filename = os.path.basename(str(icon_value)) if icon_value else ""
-            _col_set(mw.col, conf_key, "" if not filename or filename == str(icon_key) else filename)
+            _col_set_if_changed(mw.col, conf_key, "" if not filename or filename == str(icon_key) else filename)
             touched.add(conf_key)
 
     if isinstance(assets.get("icons"), dict):
@@ -462,27 +634,26 @@ def apply_theme(store, theme_data, *, write=True, normalize_heatmap_zero=True):
             filename = os.path.basename(icon_value) if icon_value else ""
             if filename:
                 conf_key = f"modern_menu_icon_{icon_key}"
-                _col_set(mw.col, conf_key, filename)
+                _col_set_if_changed(mw.col, conf_key, filename)
                 touched.add(conf_key)
 
     if isinstance(assets.get("font_config"), dict):
         for type_key, font_key in assets["font_config"].items():
             if type_key in ("main", "subtle", "small_title") or (isinstance(type_key, str) and type_key.startswith("size_")):
                 conf_key = f"onigiri_font_{type_key}"
-                _col_set(mw.col, conf_key, font_key)
+                _col_set_if_changed(mw.col, conf_key, font_key)
                 touched.add(conf_key)
-
-    reviewer_settings = theme_data.get("reviewer_settings")
-    if isinstance(reviewer_settings, dict):
-        cfg.update(reviewer_settings)
-        touched.update(reviewer_settings.keys())
 
     if customization_addon:
         _merge_theme_values(cfg, customization_addon)
         touched.update(customization_addon.keys())
+    reviewer_settings = theme_data.get("reviewer_settings")
+    if isinstance(reviewer_settings, dict):
+        cfg.update(copy.deepcopy(reviewer_settings))
+        touched.update(reviewer_settings.keys())
     if customization_collection:
         for key, value in customization_collection.items():
-            _col_set(mw.col, key, copy.deepcopy(value))
+            _col_set_if_changed(mw.col, key, copy.deepcopy(value))
             touched.add(key)
 
     if write:
@@ -519,9 +690,41 @@ def reset_theme_to_default(store):
             f"onigiri_profile_page_bg_{mode}_color2": palette["--profile-export-btn-bg"],
         }
         for key, value in collection_colors.items():
-            _col_set(mw.col, key, value)
+            _col_set_if_changed(mw.col, key, value)
         touched.update(collection_colors)
     for key in REVIEWER_THEME_KEYS:
+        if key in config.DEFAULTS:
+            cfg[key] = copy.deepcopy(config.DEFAULTS[key])
+            touched.add(key)
+    for key in (
+        "onigiri_reviewer_dock_goo_color_light",
+        "onigiri_reviewer_dock_goo_color_dark",
+        "onigiri_reviewer_dock_icon_colors_light",
+        "onigiri_reviewer_dock_icon_colors_dark",
+        "onigiri_reviewer_progress_fill_light",
+        "onigiri_reviewer_progress_fill_dark",
+        "onigiri_reviewer_progress_fill_end_light",
+        "onigiri_reviewer_progress_fill_end_dark",
+        "onigiri_reviewer_progress_track_light",
+        "onigiri_reviewer_progress_track_dark",
+        "onigiri_reviewer_progress_text_light",
+        "onigiri_reviewer_progress_text_dark",
+        "onigiri_reviewer_progress_seg_new_light",
+        "onigiri_reviewer_progress_seg_new_dark",
+        "onigiri_reviewer_progress_seg_learn_light",
+        "onigiri_reviewer_progress_seg_learn_dark",
+        "onigiri_reviewer_progress_seg_review_light",
+        "onigiri_reviewer_progress_seg_review_dark",
+        "onigiri_overview_bg_light_color",
+        "onigiri_overview_bg_dark_color",
+        "onigiri_reviewer_bg_light_color",
+        "onigiri_reviewer_bg_dark_color",
+        "onigiri_reviewer_bottom_bar_bg_light_color",
+        "onigiri_reviewer_bottom_bar_bg_dark_color",
+        "heatmapStreakIconColor",
+        "heatmapStreakIconZeroColor",
+        "markerColors",
+    ):
         if key in config.DEFAULTS:
             cfg[key] = copy.deepcopy(config.DEFAULTS[key])
             touched.add(key)
@@ -629,6 +832,11 @@ def build_export_payload(store):
 
     addon_keys, collection_keys = theme_customization_key_groups()
     addon_config = {key: copy.deepcopy(cfg[key]) for key in addon_keys if key in cfg}
+    # Preserve dynamic/separate color-mode flags written by the WebUI for
+    # reviewer bottom bar and overviewer colors even when absent from DEFAULTS.
+    for key, value in cfg.items():
+        if key.startswith("onigiri_web_") and key.endswith("_theme_mode"):
+            addon_config[key] = copy.deepcopy(value)
     collection_config = {}
     if mw and mw.col:
         for key in collection_keys:
@@ -639,6 +847,7 @@ def build_export_payload(store):
     theme_data = {
         "light": light_palette,
         "dark": dark_palette,
+        "preserve_heatmap_zero": True,
         "reviewer_settings": reviewer_settings,
         "customization": {"addon_config": addon_config, "collection_config": collection_config},
         "assets": {"fonts": {}, "images": {}, "icons": {}, "font_config": {}, "icon_config": {}},
@@ -713,7 +922,8 @@ def import_theme(parent=None):
                 return None, "The .onigiri file is missing theme.json."
 
             assets = theme_data.get("assets", {})
-            theme_name = os.path.splitext(filename)[0]
+            raw_theme_name = os.path.splitext(filename)[0]
+            theme_name = raw_theme_name.strip().lower().replace(" ", "_") or "imported_theme"
 
             def extract(archive_path, default_dir):
                 parts = archive_path.split("/")

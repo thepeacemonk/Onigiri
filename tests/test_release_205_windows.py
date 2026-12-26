@@ -98,7 +98,7 @@ class WindowsP1(unittest.TestCase):
    return 'custom page'
   def native(db,**kw):calls.append(('native',kw));return 'native page'
   env={'__package__':'p1fixture','mw':mw,'config':types.SimpleNamespace(get_config_readonly=lambda:cfg),
-       '_things_theme_selected':lambda *_:False,'_shima_theme_selected':lambda *_:False,
+       '_kome_theme_selected':lambda *_:False,'_shima_theme_selected':lambda *_:False,
        '_close_things_inline_embeds':Mock(),'_anki_render_page':native,
        'onigiri_renderer':types.SimpleNamespace(render_onigiri_deck_browser=custom),
        'patcher':types.SimpleNamespace(_set_web_visible=lambda web,v:calls.append((web,v)),_update_toolbar_visibility=Mock(),_onigiri_render_deck_node=lambda *_:'custom row'),
@@ -125,7 +125,7 @@ class WindowsP1(unittest.TestCase):
 
  def test_fallback_does_not_reapply_broken_kome_content(self):
   env,db,calls,error,cfg=self.fallback_env();db._onigiri_native_fallback=True
-  env['_things_theme_selected']=lambda: self.fail('must not load optional Kome')
+  env['_kome_theme_selected']=lambda: self.fail('must not load optional Kome')
   env['on_things_deck_browser_will_render_content'](db,object())
 
  def test_later_refreshes_keep_native_renderer_until_profile_reopen(self):

@@ -16,7 +16,7 @@ by responsibility:
 | `decks/` | Deck tree, move and drag-and-drop operations |
 | `gamification/` | Games, rewards and companion logic |
 | `settings_web/` | Settings schema, state, rendering and commands |
-| `things_theme/`, `things_stats/` | Kome and its statistics |
+| `kome_theme/`, `kome_stats/` | Kome and its statistics |
 | `web/` | Webview HTML, CSS and JavaScript |
 | `system_files/` | Bundled artwork, fonts, icons, sounds and the Onigiri logo |
 | `tools/`, `tests/`, `docs/` | Maintenance utilities, regression checks and setup documentation |

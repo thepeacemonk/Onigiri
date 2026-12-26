@@ -1,14 +1,9 @@
 /* Local font URLs remain relative to the stylesheet for renamed add-on packages. */
 @font-face {
-  font-family: Nook Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf');
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: Nook Poppins;
-  src: url('../../../system_files/fonts/system_fonts/Poppins/Poppins-Bold.ttf');
-  font-weight: 700;
+  font-family: 'Allo Variable';
+  src: url('../../../system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
   font-display: swap;
 }
 
@@ -61,7 +56,7 @@ body, body.nightMode, body.night_mode {
   padding: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 14px/1.6 'Nook Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 14px/1.6 'Allo Variable', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 button { font: inherit; cursor: pointer; }
 button, img { -webkit-user-drag: none; }
@@ -113,7 +108,7 @@ h2 { font-size: 20px; line-height: 1.35; letter-spacing: -.025em; }
 .nook-app .wallet:active { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; height: 44px; min-height: 44px; padding: 7px 10px !important; border: 1px solid var(--line) !important; border-radius: 12px !important; background: var(--card) !important; white-space: nowrap; line-height: 28px !important; }
 .wallet strong { font-size: 16px; font-variant-numeric: tabular-nums; }
 .wallet span { font-size: 9px; color: var(--muted); }
-.wallet span:first-of-type { margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--line); }
+.wallet span:first-of-type { margin-inline-start: 6px; padding-inline-start: 10px; border-inline-start: 1px solid var(--line); }
 .coin { width: 28px; height: 28px; object-fit: contain; }
 .page { display: none; }
 .page.is-active { display: block; animation: enter .2s ease-out; }
@@ -143,7 +138,7 @@ h2 { font-size: 20px; line-height: 1.35; letter-spacing: -.025em; }
 .xp-value { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .progress-track { width: 100%; height: 7px; border-radius: 8px; background: var(--surface); overflow: hidden; margin-top: 13px; }
 .progress-track i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
-.nook-stage { display: grid; grid-template-rows: minmax(260px, 1fr) auto; margin: 12px; margin-left: 0; border-radius: 17px; overflow: hidden; position: relative; background: var(--scene-bg); }
+.nook-stage { display: grid; grid-template-rows: minmax(260px, 1fr) auto; margin: 12px; margin-inline-start: 0; border-radius: 17px; overflow: hidden; position: relative; background: var(--scene-bg); }
 .stage-art { display: grid; place-items: center; position: relative; min-width: 0; min-height: 0; isolation: isolate; }
 .stage-art img { position: absolute; width: 88%; height: 93%; object-fit: contain; filter: none; }
 .nook-stage figcaption { z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 18px 20px; text-align: center; }
@@ -216,7 +211,7 @@ h2 { font-size: 20px; line-height: 1.35; letter-spacing: -.025em; }
 .legendary { --rarity-color: #d4a549; }
 .history { padding: 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); margin-top: 22px; }
 .rarity-counts { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
-.count b { padding-left: 5px; border-left: 1px solid var(--line); }
+.count b { padding-inline-start: 5px; border-inline-start: 1px solid var(--line); }
 .history-list article { display: grid; grid-template-columns: 95px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 16px 0; border-top: 1px solid var(--line); }
 .history-list .rarity { justify-self: start; }
 .history-list h3 { font-size: 13px; margin-bottom: 4px; }
@@ -232,7 +227,7 @@ h2 { font-size: 20px; line-height: 1.35; letter-spacing: -.025em; }
 .collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 20px; padding: 4px 0; }
 .collection-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; width: max-content; max-width: 100%; padding: 4px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .collection-tab { display: inline-flex !important; align-items: center; justify-content: center; gap: 7px; padding: 9px 14px; border: 1px solid transparent !important; border-radius: 12px !important; }
-.collection-tab svg { flex: 0 0 16px; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.collection-tab svg { flex: 0 0 16px; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .nook-app .collection-tab.is-active,
 .nook-app .collection-tab.is-active:hover,
 .nook-app .collection-tab.is-active:focus,
@@ -274,7 +269,7 @@ h2 { font-size: 20px; line-height: 1.35; letter-spacing: -.025em; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 12px; margin-bottom: 22px; }
   .tabs { order: 3; flex-basis: 100%; justify-content: flex-start; width: 100%; overflow: auto; }
   .tab { flex: 0 0 auto; }
-  .wallet { margin-left: auto; }
+  .wallet { margin-inline-start: auto; }
   .hero-copy { padding: 24px; }
   .hero-card { min-height: 340px; grid-template-columns: 1.05fr 1fr; }
   .stage-art { min-height: 240px; }

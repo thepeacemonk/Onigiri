@@ -29,7 +29,9 @@ ACCENTS = {
     "onigimon": "#F2B705",
     "hexagon": "#1F6FE0",
     "oneko": "#76538F",
-    "bento": "#6A40E0",
+    "bento": "#D96B43",
+    "lofimon": "#C96A45",
+    "senchado": "#3F6D49",
     "dango": "#9D3D64",
     "mochi": "#00935C",
     "focused": "#5b8dee",
@@ -261,6 +263,12 @@ GAME_CARDS = (
 )
 
 
+def _settings_icon(name):
+    from .render import icon_svg
+
+    return icon_svg(name) if name else ""
+
+
 def _game_cards():
     """The launcher tiles, resolved for the page. `toggle` names a field that
     lives on the game's own page — settings.js reads its live value, so a card
@@ -274,6 +282,7 @@ def _game_cards():
             "desc": tr(*card["desc_key"]),
             "image": _asset(card["asset"]) if "asset" in card else _image(card["image"]),
             "accent": ACCENTS[card["accent"]],
+            "icon": _settings_icon(card.get("icon")),
         }
         for card in GAME_CARDS
     ]
@@ -598,6 +607,14 @@ def _nook_page():
                             "fresh pick for today - today's card progress is kept.",
                         ),
                     ),
+                ],
+            },
+            {
+                "id": "nook_recovery",
+                "title": tr("onigiri_storage_notice"),
+                "fields": [
+                    _action("g_nook_restore", tr("nook_restore"), tr("nook_backups"),
+                            "nook_restore", neutral=True),
                 ],
             },
             {
@@ -1120,26 +1137,74 @@ def _hexagon_page():
     }
 
 
-# ── page 5: Bento Games ───────────────────────────────────────────────────────
+# ── bridge pages: Lofimon & Senchado ─────────────────────────────────────────
 
 
-def _bento_page():
+def _bridge_page(page_id, title, logo_rel, accent_key, description, bento_ids, subtitle, legacy_name=""):
+    logo = _asset(logo_rel)
+    accent = ACCENTS[accent_key]
     return {
-        "id": "bento_games",
-        "legacy_name": "Bento Games",
-        "title": tr("bento_games_title"),
-        "icon": "bento.svg",
-        "group": "games",
-        "description": tr("bento_games_desc"),
+        "id": page_id,
+        "legacy_name": legacy_name or title,
+        "title": title,
+        "group": "widgets",
+        "accent": accent,
+        "logo_uri": logo,
+        "mini_logo_uri": logo,
+        "description": description,
         "sections": [
             {
-                "id": "bento_list",
+                "id": f"{page_id}_hero",
+                "title": "",
+                "layout": "bridge_hero",
+                "accent": accent,
+                "logo": logo,
+                "subtitle": subtitle,
+                "fields": [],
+            },
+            {
+                "id": f"{page_id}_bridges",
                 "title": "",
                 "layout": "bento_games",
+                "bento_ids": list(bento_ids),
                 "fields": [],
             },
         ],
     }
+
+
+def _lofimon_page():
+    return _bridge_page(
+        page_id="lofimon",
+        title="Lofimon",
+        logo_rel="system_files/peace_logos/lofimon.png",
+        accent_key="lofimon",
+        description=tr("lofimon_bridge_desc", "lofi.town and Focumon bridges for Onigiri."),
+        bento_ids=("1799253175", "516325516"),
+        subtitle="lofi.town · Focumon",
+        legacy_name="Bento Games",
+    )
+
+
+def _senchado_page():
+    return _bridge_page(
+        page_id="senchado",
+        title="Senchado",
+        logo_rel="system_files/peace_logos/senchado_mini_logo.svg",
+        accent_key="senchado",
+        description=tr("senchado_bridge_desc", "Senchado Tea Timer bridge for Onigiri."),
+        bento_ids=("585575504",),
+        subtitle="Senchado Tea Timer",
+        legacy_name="Senchado",
+    )
+
+
+def build_bridge_pages():
+    """External bridged add-ons shown alongside Bento Widgets in Settings."""
+    return [
+        _lofimon_page(),
+        _senchado_page(),
+    ]
 
 
 def _oneko_page():
@@ -1566,7 +1631,6 @@ def build_pages():
         _onigimon_page(),
         _hexagon_page(),
         _oneko_page(),
-        _bento_page(),
         _focus_dango_page(),
         _mochi_page(),
     ]

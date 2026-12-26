@@ -10,7 +10,7 @@ custom_body_template = """
         /* The sidebar already supplies the outer gutter. Adding another
            header-only inset left the toolbar visibly short of the deck rows
            in the live Deck Browser. */
-        padding-right: 0;
+        padding-inline-end: 0;
         margin-top: 0;
         margin-bottom: 15px;
         min-height: 24px;
@@ -97,11 +97,11 @@ custom_body_template = """
     }
 
     .sidebar-left .icon {
-        margin-right: 12px !important;
+        margin-inline-end: 12px !important;
         flex-shrink: 0;
     }
     .sidebar-left .deck-focus-btn .icon {
-        margin-right: 0 !important;
+        margin-inline-end: 0 !important;
     }
     
     /* --- Deck List Click Area Fix --- */
@@ -194,6 +194,10 @@ custom_body_template = """
         transition: transform 120ms ease;
     }
 
+    [dir="rtl"] .onigiri-tag-toggle:not([aria-expanded="true"]) svg {
+        transform: rotate(180deg);
+    }
+
     .onigiri-tag-toggle[aria-expanded="true"] svg {
         transform: rotate(90deg);
     }
@@ -268,7 +272,7 @@ custom_body_template = """
     }
 </style>
 <div class="container modern-main-menu {container_extra_class}">
-    <div class="sidebar-left skeleton-loading {sidebar_initial_class}" style="{sidebar_style}">
+    <div class="sidebar-left {sidebar_initial_class}" style="{sidebar_style}">
         
         <div class="sidebar-expanded-content">
             <section class="onigiri-sidebar-section onigiri-sidebar-profile-section">
@@ -287,7 +291,7 @@ custom_body_template = """
                         <span class="onigiri-search-icon" aria-hidden="true"></span>
                         <input type="text" id="onigiri-deck-search-input" placeholder="{sidebar_search_placeholder}" autocomplete="off" spellcheck="false" />
                         <button id="onigiri-deck-search-close" aria-label="Close" type="button">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 18 6-6m0 0 6-6m-6 6L6 6m6 6 6 6"/></svg>
                         </button>
                     </div>
                     <div class="deck-header-actions">

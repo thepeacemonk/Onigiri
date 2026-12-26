@@ -548,6 +548,12 @@ class _OnigiriPalettePopup(QFrame):
 
         if event.type() == QEvent.Type.MouseButtonPress:
             global_pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.globalPos()
+            # Check our own bounding box first: on Windows with high-DPI scaling
+            # and a WA_TranslucentBackground host, QApplication.widgetAt() can
+            # miss clicks inside the popup and spuriously dismiss it.
+            local_pos = self.mapFromGlobal(global_pos)
+            if self.rect().contains(local_pos):
+                return False
             widget = QApplication.widgetAt(global_pos)
             while widget:
                 if widget is self:

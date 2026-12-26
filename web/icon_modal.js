@@ -60,8 +60,8 @@ window.OnigiriIconChooser = (function () {
     // --icon-color like every other deck icon SVG. Python stores it as "".
     const THEME_COLOR = "";
 
-    const SUN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>';
-    const MOON_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>';
+    const SUN_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 23v-1m-7.778-2.222.707-.707M1 12h1m2.222-7.778.707.707M12 2V1m7.071 3.929.707-.707M22 12h1m-3.929 7.071.707.707M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z"/></svg>';
+    const MOON_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.966A6.5 6.5 0 1 1 12.035 3H12a9 9 0 1 0 9 9z"/></svg>';
 
     const state = {
         deckId: "",
@@ -655,41 +655,55 @@ window.OnigiriIconChooser = (function () {
     }
 
     function xIconSvg(size = 14) {
-        return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+        return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 18 6-6m0 0 6-6m-6 6L6 6m6 6 6 6"/></svg>`;
     }
 
     function renderSvgGrid(grid, items, filter) {
         grid.innerHTML = "";
-        // One flat grid, no section labels. `items` already lists the user's
-        // own icons before the system ones (see webview_handlers._icon_payload).
-        items
-            .filter(item => !filter || (item.label || item.name).toLowerCase().includes(filter))
-            .forEach(item => {
-                const cell = document.createElement("div");
-                cell.className = "onigiri-icon-cell" + (state.selectedIcon === item.name ? " selected" : "");
-                cell.dataset.iconName = item.name;
-                cell.title = item.label || item.name;
+        const matches = items.filter(item => !filter || (item.label || item.name).toLowerCase().includes(filter));
+        const customItems = matches.filter(item => !item.system);
+        const solidItems = matches.filter(item => item.system && item.group !== "duoicons");
+        const duoItems = matches.filter(item => item.system && item.group === "duoicons");
 
-                const icon = document.createElement("div");
-                icon.className = "onigiri-icon-mask";
-                icon.style.maskImage = `url("${item.url}")`;
-                icon.style.webkitMaskImage = `url("${item.url}")`;
-                cell.appendChild(icon);
+        function appendTile(item) {
+            const cell = document.createElement("div");
+            cell.className = "onigiri-icon-cell" + (state.selectedIcon === item.name ? " selected" : "");
+            cell.dataset.iconName = item.name;
+            cell.title = item.label || item.name;
 
-                if (!item.system) {
-                    const del = document.createElement("span");
-                    del.className = "onigiri-icon-delete";
-                    del.innerHTML = xIconSvg(11);
-                    del.addEventListener("click", event => {
-                        event.stopPropagation();
-                        py(`onigiri_icon_chooser_delete_icon:${state.deckId}:${item.name}`);
-                    });
-                    cell.appendChild(del);
-                }
+            const icon = document.createElement("div");
+            icon.className = "onigiri-icon-mask";
+            icon.style.maskImage = `url("${item.url}")`;
+            icon.style.webkitMaskImage = `url("${item.url}")`;
+            cell.appendChild(icon);
 
-                cell.addEventListener("click", () => selectIcon(item.name));
-                grid.appendChild(cell);
-            });
+            if (!item.system) {
+                const del = document.createElement("span");
+                del.className = "onigiri-icon-delete";
+                del.innerHTML = xIconSvg(11);
+                del.addEventListener("click", event => {
+                    event.stopPropagation();
+                    py(`onigiri_icon_chooser_delete_icon:${state.deckId}:${item.name}`);
+                });
+                cell.appendChild(del);
+            }
+
+            cell.addEventListener("click", () => selectIcon(item.name));
+            grid.appendChild(cell);
+        }
+
+        function appendSection(label, list) {
+            if (!list.length) return;
+            const title = document.createElement("div");
+            title.className = "onigiri-icon-section-title";
+            title.textContent = label;
+            grid.appendChild(title);
+            list.forEach(appendTile);
+        }
+
+        customItems.forEach(appendTile);
+        appendSection("Solid", solidItems);
+        appendSection("DuoIcons", duoItems);
     }
 
     function buildIconsPane(data) {

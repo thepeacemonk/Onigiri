@@ -162,11 +162,52 @@ def _has_marker(menu: QMenu, marker: str) -> bool:
     return any(action.property("bento_marker") == marker for action in menu.actions())
 
 
+def get_onigiri_menu() -> Optional[QMenu]:
+    from ..ui_kit import menu_buttons
+
+    return menu_buttons.get_onigiri_menu()
+
+
+def register_menu_submenu(
+    title: str,
+    actions,
+    *,
+    marker: str = "external:submenu",
+    before_settings: bool = True,
+) -> Optional[QMenu]:
+    """Attach (or refresh) a submenu inside the top-level Onigiri menu."""
+    from ..ui_kit import menu_buttons
+
+    return menu_buttons.register_submenu(
+        title,
+        actions,
+        marker=marker,
+        before_settings=before_settings,
+    )
+
+
+def unregister_menu_submenu(marker: str) -> bool:
+    """Remove a submenu previously attached via ``register_menu_submenu``."""
+    from ..ui_kit import menu_buttons
+
+    return menu_buttons.unregister_submenu(marker)
+
+
+def _has_standalone_bento_widgets() -> bool:
+    return any(
+        isinstance(widget, dict)
+        and widget.get("provider")
+        not in ("Lofimon", "Senchado", "Astra", "League", "8BitDo_Studies", "Maki_Study_Mixer")
+        for widget in get_bento_widgets().values()
+    )
+
+
 def ensure_bento_shortcut() -> Optional[QAction]:
     # An empty Bento menu is a dead toolbar affordance.  Do not create it until
-    # at least one Bento widget has registered, and clean up our old shortcut
-    # if the last widget was removed between Anki sessions.
-    if not get_bento_widgets():
+    # at least one standalone Bento widget has registered (Lofimon mounts its
+    # own submenu inside the Onigiri menu instead), and clean up our old
+    # shortcut if no standalone widgets remain.
+    if not _has_standalone_bento_widgets():
         existing = _find_bento_menu()
         if existing:
             for existing_action in list(existing.actions()):
@@ -199,6 +240,9 @@ def register_api() -> dict:
         "version": get_version(),
         "open_settings": open_settings,
         "open_gamification_settings": open_gamification_settings,
+        "get_onigiri_menu": get_onigiri_menu,
+        "register_menu_submenu": register_menu_submenu,
+        "unregister_menu_submenu": unregister_menu_submenu,
         "get_bento_widgets": get_bento_widgets,
         "get_game_widgets": get_game_widgets,
         "get_widget_radius": get_widget_radius,
@@ -233,10 +277,12 @@ def get_bento_widgets() -> Dict[str, dict]:
     if not isinstance(widgets, dict):
         widgets = {}
     # Byte still publishes its bridge; Onigiri no longer discovers it.
+    # Berry, Global, Hours, Power and Sticky are now built into Onigiri directly.
+    absorbed_ids = {"Byte", "73838120", "519723565", "691162538", "643961895", "629799722"}
     return {
         addon_id: widget
         for addon_id, widget in widgets.items()
-        if str(addon_id).split(".")[0] != "Byte"
+        if str(addon_id).split(".")[0] not in absorbed_ids
     }
 
 

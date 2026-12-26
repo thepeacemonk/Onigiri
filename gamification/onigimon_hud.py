@@ -571,6 +571,169 @@ def build_inventory_snapshot(addon_package: Optional[str] = None) -> Dict[str, A
     }
 
 
+_HUD_JSON_CAUGHT_CACHE: Dict[str, Any] = {"sig": None, "ids": frozenset()}
+
+
+def _collect_ids_from_json_file(path: str) -> set:
+    found = set()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return found
+    if isinstance(data, list):
+        for entry in data:
+            if isinstance(entry, dict):
+                raw = (
+                    entry.get("pokedex_id")
+                    or entry.get("pokemon_id")
+                    or entry.get("species_id")
+                    or entry.get("id")
+                )
+                pid = _safe_int(raw, -1)
+                if pid > 0:
+                    found.add(pid)
+            else:
+                pid = _safe_int(entry, -1)
+                if pid > 0:
+                    found.add(pid)
+    elif isinstance(data, dict):
+        for key in ("caught", "pokedex_caught", "pokemon", "owned"):
+            sub = data.get(key)
+            if isinstance(sub, list):
+                for entry in sub:
+                    raw = (
+                        entry.get("pokedex_id")
+                        or entry.get("pokemon_id")
+                        or entry.get("species_id")
+                        or entry.get("id")
+                        if isinstance(entry, dict)
+                        else entry
+                    )
+                    pid = _safe_int(raw, -1)
+                    if pid > 0:
+                        found.add(pid)
+    return found
+
+
+def _json_caught_ids(resolved_pkg: Optional[str]) -> frozenset:
+    """Fallback for older Ankimon builds that store caught Pokémon in JSON files."""
+    candidate_paths: List[str] = []
+    if resolved_pkg:
+        resources = _get_ankimon_module(resolved_pkg, "resources")
+        if resources is not None:
+            for attr in ("mypokemon_path", "pokedex_path", "caught_pokemon_path"):
+                raw_path = getattr(resources, attr, None)
+                if raw_path:
+                    p = str(raw_path)
+                    if p not in candidate_paths:
+                        candidate_paths.append(p)
+        addons_root = os.path.dirname(_ADDON_ROOT)
+        user_dir = os.path.join(addons_root, resolved_pkg, "user_files")
+        for fname in ("mypokemon.json", "pokedex.json", "caught_pokemon.json"):
+            p = os.path.join(user_dir, fname)
+            if p not in candidate_paths:
+                candidate_paths.append(p)
+
+    sig_parts = []
+    existing_paths = []
+    for p in candidate_paths:
+        try:
+            st = os.stat(p)
+            sig_parts.append((p, st.st_mtime_ns, st.st_size))
+            existing_paths.append(p)
+        except OSError:
+            continue
+    sig = tuple(sig_parts)
+    if sig == _HUD_JSON_CAUGHT_CACHE["sig"]:
+        return _HUD_JSON_CAUGHT_CACHE["ids"]
+
+    ids = set()
+    for p in existing_paths:
+        ids.update(_collect_ids_from_json_file(p))
+    frozen = frozenset(ids)
+    _HUD_JSON_CAUGHT_CACHE["sig"] = sig
+    _HUD_JSON_CAUGHT_CACHE["ids"] = frozen
+    return frozen
+
+
+def _resolve_enemy_owned(
+    reviewer_mgr: Any,
+    enemy_pokemon: Any,
+    services: Any,
+    resolved_pkg: Optional[str],
+) -> bool:
+    """Determine whether the current enemy species has already been caught."""
+    ownership_cache = getattr(reviewer_mgr, "_ownership_cache", None)
+    raw_id = getattr(enemy_pokemon, "id", None)
+    raw_pokedex_id = getattr(enemy_pokemon, "pokedex_id", None)
+    candidate_ids = []
+    for candidate in (raw_id, raw_pokedex_id):
+        if candidate is None:
+            continue
+        if candidate not in candidate_ids:
+            candidate_ids.append(candidate)
+        coerced = _safe_int(candidate, -1)
+        if coerced > 0 and coerced not in candidate_ids:
+            candidate_ids.append(coerced)
+    if not candidate_ids:
+        return False
+
+    if isinstance(ownership_cache, dict):
+        for cid in candidate_ids:
+            cached = ownership_cache.get(cid)
+            if cached is not None:
+                return bool(cached)
+
+    int_ids = {cid for cid in candidate_ids if isinstance(cid, int) and cid > 0}
+    checked_source = False
+    is_owned = False
+
+    db = getattr(services, "db", None) if services is not None else None
+    if db is None and mw is not None:
+        db = getattr(mw, "ankimon_db", None)
+
+    if db is not None:
+        if hasattr(db, "get_caught_ids"):
+            try:
+                caught = db.get_caught_ids() or ()
+                checked_source = True
+                caught_ints = {_safe_int(x, -1) for x in caught}
+                is_owned = bool(int_ids & caught_ints) or any(c in caught for c in candidate_ids)
+            except Exception:
+                pass
+        if not is_owned and hasattr(db, "get_my_pokemon"):
+            try:
+                my_pokes = db.get_my_pokemon() or ()
+                checked_source = True
+                for entry in my_pokes:
+                    if not isinstance(entry, dict):
+                        continue
+                    eid = _safe_int(
+                        entry.get("pokedex_id")
+                        or entry.get("pokemon_id")
+                        or entry.get("species_id")
+                        or entry.get("id"),
+                        -1,
+                    )
+                    if eid in int_ids:
+                        is_owned = True
+                        break
+            except Exception:
+                pass
+
+    if not is_owned and not checked_source:
+        json_ids = _json_caught_ids(resolved_pkg)
+        if json_ids:
+            checked_source = True
+            is_owned = bool(int_ids & json_ids)
+
+    if isinstance(ownership_cache, dict) and checked_source:
+        for cid in candidate_ids:
+            ownership_cache[cid] = is_owned
+    return is_owned
+
+
 def build_hud_payload(
     reviewer_mgr: Any,
     pkg: Optional[str] = None,
@@ -614,19 +777,7 @@ def build_hud_payload(
         getattr(main_pokemon, "hp", 0), getattr(main_pokemon, "max_hp", 1)
     )
 
-    ownership_cache = getattr(reviewer_mgr, "_ownership_cache", None)
-    enemy_id = getattr(enemy_pokemon, "id", None)
-    is_owned = ownership_cache.get(enemy_id) if isinstance(ownership_cache, dict) else None
-    if is_owned is None:
-        is_owned = False
-        try:
-            db = getattr(services, "db", None)
-            if db is not None and hasattr(db, "get_caught_ids"):
-                is_owned = enemy_id in db.get_caught_ids()
-                if isinstance(ownership_cache, dict):
-                    ownership_cache[enemy_id] = is_owned
-        except Exception:
-            pass
+    is_owned = _resolve_enemy_owned(reviewer_mgr, enemy_pokemon, services, resolved_pkg)
 
     image_format = "gif" if style_cfg["motion"] == "animated" else "png"
     enemy_sprite_url = _resolve_sprite_url(enemy_pokemon, "front", image_format, addon_package)
@@ -805,6 +956,7 @@ def _record_ankimon_event(event_type: str, fields: Dict[str, Any]) -> None:
     etype = str(event_type or "").strip().lower()
     if etype == "catch":
         _queue_outcome("catch", pokemon=fields.get("pokemon"))
+        invalidate_hud_caches()
     elif etype == "defeat":
         _queue_outcome("victory", pokemon=fields.get("pokemon"))
     elif etype == "faint":
@@ -862,6 +1014,21 @@ def invalidate_hud_caches() -> None:
     _HUD_TEAM_CYCLE_CACHE["ts"] = 0.0
     _HUD_INVENTORY_CACHE["ts"] = 0.0
     _HUD_INVENTORY_CACHE["val"] = None
+    _HUD_JSON_CAUGHT_CACHE["sig"] = None
+    _HUD_JSON_CAUGHT_CACHE["ids"] = frozenset()
+    try:
+        pkg = _find_ankimon_package()
+        if pkg:
+            services = getattr(_get_ankimon_module(pkg, "services"), "services", None)
+            reviewer_mgr = getattr(services, "reviewer", None) if services else None
+            if reviewer_mgr is None:
+                singletons = _get_ankimon_module(pkg, "singletons")
+                reviewer_mgr = getattr(singletons, "reviewer_obj", None) if singletons else None
+            cache = getattr(reviewer_mgr, "_ownership_cache", None) if reviewer_mgr is not None else None
+            if isinstance(cache, dict):
+                cache.clear()
+    except Exception:
+        pass
 
 
 def classify_ankimon_tooltip(msg: Any, color: Any = "", x: int = 0) -> Dict[str, Any]:

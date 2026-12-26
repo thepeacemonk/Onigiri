@@ -23,15 +23,14 @@ def _replace_children(nodes_collection, nodes):
         pass
 
 
-def _sort_lookups(saved_order=None):
-    """Favorites and custom order, read once per tree instead of per subtree."""
-    saved_order = [str(value) for value in (saved_order or [])]
-    favorites = {str(did) for did in config.get_collection_config("onigiri_favorite_decks", [])}
-    custom_order = {
-        str(did): index
-        for index, did in enumerate(saved_order or config.get_collection_config("onigiri_custom_deck_order", []))
-    }
-    return favorites, custom_order
+def _sort_lookups(sort_mode, saved_order=None):
+    """Read only the collection key needed by this sort, once per tree."""
+    if sort_mode == "favorites_first":
+        return {str(did) for did in config.get_collection_config("onigiri_favorite_decks", [])}, {}
+    if sort_mode == "custom":
+        order = saved_order or config.get_collection_config("onigiri_custom_deck_order", [])
+        return set(), {str(did): index for index, did in enumerate(order)}
+    return set(), {}
 
 
 def _sort_tree_nodes(nodes, sort_mode, saved_order=None, is_top_level=True, lookups=None):
@@ -41,10 +40,10 @@ def _sort_tree_nodes(nodes, sort_mode, saved_order=None, is_top_level=True, look
 
     # The recursion sorts every subtree; without a shared lookups tuple a deck
     # tree with 80 folders re-read both collection keys 160 times per render.
-    favorites, custom_order = lookups if lookups is not None else _sort_lookups(saved_order)
+    favorites, custom_order = lookups if lookups is not None else _sort_lookups(sort_mode, saved_order)
 
     def leaf_name(node):
-        return node.name.split("::")[-1].lower()
+        return node.name.rsplit("::", 1)[-1].lower()
 
     sorted_nodes = list(nodes)
     if sort_mode == "alphabetical_az":
@@ -65,8 +64,10 @@ def _sort_tree_nodes(nodes, sort_mode, saved_order=None, is_top_level=True, look
 
 
 def _apply_sort_recursive(nodes_collection, sort_mode, saved_order=None, is_top_level=True, lookups=None):
-    if lookups is None and sort_mode and sort_mode != "default":
-        lookups = _sort_lookups(saved_order)
+    if not sort_mode or sort_mode == "default":
+        return
+    if lookups is None:
+        lookups = _sort_lookups(sort_mode, saved_order)
     sorted_nodes = _sort_tree_nodes(nodes_collection, sort_mode, saved_order, is_top_level, lookups)
     _replace_children(nodes_collection, sorted_nodes)
     for node in nodes_collection:
@@ -81,9 +82,11 @@ def _prune_archived_descendants(nodes_collection, archived_ids):
     for node in list(nodes_collection):
         if str(node.deck_id) in archived_ids:
             continue
-        _prune_archived_descendants(node.children, archived_ids)
+        if node.children:
+            _prune_archived_descendants(node.children, archived_ids)
         kept.append(node)
-    _replace_children(nodes_collection, kept)
+    if len(kept) != len(nodes_collection):
+        _replace_children(nodes_collection, kept)
 
 
 def _prune_internal_ready_decks(nodes_collection):
@@ -94,9 +97,11 @@ def _prune_internal_ready_decks(nodes_collection):
     for node in list(nodes_collection):
         if ready_to_go.is_internal_deck_name(getattr(node, "name", "")):
             continue
-        _prune_internal_ready_decks(node.children)
+        if node.children:
+            _prune_internal_ready_decks(node.children)
         kept.append(node)
-    _replace_children(nodes_collection, kept)
+    if len(kept) != len(nodes_collection):
+        _replace_children(nodes_collection, kept)
 
 
 def _archived_roots(nodes, archived_ids):
@@ -174,8 +179,7 @@ def _apply_tree_preferences(tree_data) -> None:
     _prune_internal_ready_decks(tree_data.children)
     sort_mode = mw.col.conf.get("onigiri_sort_mode", "default")
     if sort_mode != "default":
-        saved_order = [str(value) for value in config.get_collection_config("onigiri_custom_deck_order", [])]
-        _apply_sort_recursive(tree_data.children, sort_mode, saved_order, is_top_level=True)
+        _apply_sort_recursive(tree_data.children, sort_mode)
     apply_archive_filter(tree_data)
     _apply_active_filters(tree_data)
 
@@ -218,7 +222,13 @@ def _render_deck_search_html(deck_browser: DeckBrowser, query: str) -> str:
         deck_browser._render_data = None
         return _render_deck_tree_html_only(deck_browser)
 
-    tree_data = deck_browser.mw.col.sched.deck_due_tree()
+    if hasattr(deck_browser, '_render_data') and deck_browser._render_data:
+        raw_tree = deck_browser._render_data.tree
+    else:
+        raw_tree = deck_browser.mw.col.sched.deck_due_tree()
+        deck_browser._render_data = onigiri_renderer.RenderData(tree=raw_tree)
+
+    tree_data = _TreeNodeProxy(raw_tree)
     _apply_tree_preferences(tree_data)
     ctx = RenderDeckNodeContext(current_deck_id=deck_browser.mw.col.decks.get_current_id())
     rows = []
@@ -226,8 +236,7 @@ def _render_deck_search_html(deck_browser: DeckBrowser, query: str) -> str:
     def collect_matches(nodes):
         for node in nodes:
             name = node.name or ""
-            leaf = name.split("::")[-1]
-            if normalized in name.lower() or normalized in leaf.lower():
+            if normalized in name.lower():
                 rows.append(deck_browser._render_deck_node(node, ctx))
             elif node.children:
                 collect_matches(node.children)
@@ -336,7 +345,7 @@ def _render_tag_row(
                              pycmd('onigiri_tag_collapse:{encoded_tag}:{desired_state}')">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
                      stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                     aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                     aria-hidden="true"><path d="M9 18a30.6 30.6 0 0 0 5.817-5.49.8.8 0 0 0 0-1.02A30.6 30.6 0 0 0 9 6"/></svg>
             </button>
         """
     else:
@@ -368,7 +377,7 @@ def _render_tag_icon(
     addon_package: str,
     exists_cache: Optional[dict[str, bool]] = None,
 ) -> str:
-    """Render a tag's selected icon, falling back to bundled Lucide Tags."""
+    """Render a tag's selected icon, falling back to the bundled tag icon."""
     entry = icon_config if isinstance(icon_config, dict) else {}
     icon_value = str(entry.get("icon", "") or "")
     light_color = str(

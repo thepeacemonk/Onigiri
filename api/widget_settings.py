@@ -22,7 +22,7 @@ import urllib.parse
 from typing import Callable, Dict, Iterable, List, Optional
 
 from aqt import mw
-from ..core.translations import tr, web_localization_script, render_html_strings
+from ..core.translations import tr, web_direction_script, web_localization_script, render_html_strings
 from aqt.qt import QColor, QDialog, QLabel, QTimer, Qt, QVBoxLayout
 from aqt.theme import theme_manager
 from aqt.utils import openLink
@@ -517,7 +517,7 @@ class BentoSettingsDialog(QDialog):
             "footprint": self._footprint_context(),
         }
         return (
-            template.replace("</head>", web_localization_script() + "</head>").replace("/*__BWS_CSS__*/", _read_asset("bento_settings.css"))
+            template.replace("</head>", web_direction_script() + web_localization_script() + "</head>").replace("/*__BWS_CSS__*/", _read_asset("bento_settings.css"))
             .replace("/*__BWS_CONTEXT__*/null", safe_json(context))
             .replace("/*__BWS_JS__*/", _read_asset("bento_settings.js"))
             .replace("/*__BWS_BOOT_BG__*/", context["palette"]["outer"])

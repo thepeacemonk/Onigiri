@@ -13,12 +13,25 @@ from .store import _col_set
 
 
 def _modes(store):
+    from .. import apply_full_hide_mode
     from ..integrations import mac_titlebar
     from ..rendering import patcher
 
     patcher.apply_synapsepro_sidebar_visibility(store.config)
     patcher._update_toolbar_visibility(mw.state, mw.state)
+    apply_full_hide_mode()
     mac_titlebar.apply(bool(store.read("hideMacTitleBar")))
+
+
+def _mac_app_icon(store):
+    from ..integrations import mac_app_icon
+
+    if mac_app_icon.is_supported():
+        mac_app_icon.apply_from_settings(
+            store.read("macAppIcon"),
+            bool(store.read("macAppIconPersist")),
+            custom_cfg=store.config.get("macAppIconCustom"),
+        )
 
 
 def _language(store):
@@ -222,8 +235,54 @@ def _hexagon_land(store):
         store.write_config()
 
 
+def _bento_berry(_store):
+    from ..bento_widgets import berry
+
+    berry.refresh_devices_async()
+
+
+_GLOBAL_FETCH_KEY = {"last": None}
+
+
+def _bento_global(store):
+    from ..bento_widgets import global_weather
+
+    cfg = store.config.get("bento_global", {}) or {}
+    key = (cfg.get("units"), bool(cfg.get("use_custom_url")), str(cfg.get("custom_api_url") or "").strip())
+    if _GLOBAL_FETCH_KEY["last"] == key:
+        return
+    _GLOBAL_FETCH_KEY["last"] = key
+    global_weather.invalidate_cache(clear_data=True)
+    global_weather.refresh_weather_async(force=True)
+
+
+def _bento_hours(store):
+    cfg = store.config.setdefault("bento_hours", {})
+    mode = cfg.get("background_type")
+    if mode not in ("Solid", "Gradient", "Image"):
+        return
+    desired = (mode == "Solid", mode == "Gradient", mode == "Image")
+    current = (bool(cfg.get("use_bg_color")), bool(cfg.get("use_bg_gradient")), bool(cfg.get("use_bg_image")))
+    if current != desired:
+        cfg["use_bg_color"], cfg["use_bg_gradient"], cfg["use_bg_image"] = desired
+        store.write_config()
+
+
+def _bento_sticky(store):
+    from ..bento_widgets import sticky
+
+    raw = store.config.get("bento_sticky")
+    if not isinstance(raw, dict):
+        return
+    synced = sticky.sync_active_note_from_top_level(raw)
+    if raw != synced:
+        store.config["bento_sticky"] = synced
+        store.write_config()
+
+
 HOOKS = {
     "modes": _modes,
+    "mac_app_icon": _mac_app_icon,
     "language": _language,
     "profile": _profile,
     "sidebar": _sidebar,
@@ -234,6 +293,10 @@ HOOKS = {
     "onigimon_hud": _onigimon_hud,
     "oneko": _oneko,
     "nook_level": _nook_level,
+    "bento_berry": _bento_berry,
+    "bento_global": _bento_global,
+    "bento_hours": _bento_hours,
+    "bento_sticky": _bento_sticky,
     "mochi_messages": _mochi_messages,
     "hexagon_land": _hexagon_land,
     "reviewer_progress": _reviewer_progress,
@@ -267,9 +330,9 @@ def refresh_anki():
 
         if config.get_config_readonly().get("onigiri_ui_theme", "classic") != "things3":
             pkg = __package__.rsplit(".", 1)[0]
-            things_mod = sys.modules.get(f"{pkg}.things_theme")
-            if things_mod is not None and hasattr(things_mod, "close_all_inline_embeds"):
-                things_mod.close_all_inline_embeds()
+            kome_mod = sys.modules.get(f"{pkg}.kome_theme")
+            if kome_mod is not None and hasattr(kome_mod, "close_all_inline_embeds"):
+                kome_mod.close_all_inline_embeds()
     except Exception:
         pass
     try:

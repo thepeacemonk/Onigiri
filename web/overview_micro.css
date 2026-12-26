@@ -109,7 +109,8 @@
 .onigiri-micro-overview .onigiri-learning-due-notice p { margin: 0; }
 
 /* A single frame contains the real Island and the Micro card. */
-.overview-center-container.micro-overview.has-micro-island { padding-top: 14px; }
+.overview-center-container.micro-overview.has-micro-island,
+.overview-center-container.micro-overview:has(#onigiri-reviewer-header.is-island) { padding-top: 14px; }
 .onigiri-micro-island-group {
     width: min(360px, 100%);
     max-width: 360px;

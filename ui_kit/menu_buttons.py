@@ -10,10 +10,88 @@ from ..core.translations import tr
 from ..core.study_tool_visibility import tool_visible
 
 # A module-level variable to hold the addon path, set once on setup.
+ONIGIRI_MENU_OBJECT = "onigiriMenu"
 _addon_path = None
+_onigiri_menu = None
+_settings_action = None
+_external_submenus = {}
 _study_tool_actions = []
 _study_tools_menu = None
 _pomodoro_shortcut = None
+
+
+def get_onigiri_menu():
+    """Return the top-level Onigiri QMenu, creating nothing if absent."""
+    global _onigiri_menu
+    if _onigiri_menu is not None:
+        return _onigiri_menu
+    menubar = getattr(getattr(mw, "form", None), "menubar", None)
+    if menubar is None:
+        return None
+    for action in menubar.actions():
+        menu = action.menu()
+        if menu and menu.objectName() == ONIGIRI_MENU_OBJECT:
+            _onigiri_menu = menu
+            return menu
+    return None
+
+
+def _mount_external_submenu(marker, title, actions, before_settings=True):
+    menu = get_onigiri_menu()
+    if menu is None:
+        return None
+
+    submenu = None
+    for action in menu.actions():
+        candidate = action.menu()
+        if candidate and candidate.property("onigiri_marker") == marker:
+            submenu = candidate
+            submenu.setTitle(title)
+            submenu.clear()
+            break
+
+    if submenu is None:
+        submenu = QMenu(title, mw)
+        submenu.setProperty("onigiri_marker", marker)
+        if before_settings and _settings_action is not None:
+            menu.insertMenu(_settings_action, submenu)
+        else:
+            menu.addMenu(submenu)
+
+    for label, callback in actions:
+        if label == "-":
+            submenu.addSeparator()
+            continue
+        action = QAction(label, mw)
+        action.triggered.connect(lambda _checked=False, cb=callback: cb())
+        submenu.addAction(action)
+
+    return submenu
+
+
+def register_submenu(title, actions, *, marker="external:submenu", before_settings=True):
+    """Attach (or refresh) a submenu inside the Onigiri dropdown.
+
+    Safe to call before or after ``setup_onigiri_menu``: entries registered
+    early are queued and mounted as soon as the menu is created.
+    """
+    action_list = list(actions)
+    _external_submenus[marker] = (title, action_list, before_settings)
+    return _mount_external_submenu(marker, title, action_list, before_settings=before_settings)
+
+
+def unregister_submenu(marker):
+    """Remove a previously registered external submenu from the Onigiri dropdown."""
+    _external_submenus.pop(marker, None)
+    menu = get_onigiri_menu()
+    if menu is None:
+        return False
+    for action in list(menu.actions()):
+        candidate = action.menu()
+        if candidate and candidate.property("onigiri_marker") == marker:
+            menu.removeAction(action)
+            return True
+    return False
 
 
 def refresh_study_tool_visibility():
@@ -150,14 +228,10 @@ def _show_welcome_message():
                 style.id = "onigiri-welcome-style";
                 style.innerHTML = `
                     @font-face {
-                        font-family: 'OnigiriPoppins';
-                        src: url('/_addons/1011095603/system_files/fonts/system_fonts/Poppins/Poppins-Regular.ttf');
-                        font-weight: 400;
-                    }
-                    @font-face {
-                        font-family: 'OnigiriPoppins';
-                        src: url('/_addons/1011095603/system_files/fonts/system_fonts/Poppins/Poppins-Medium.ttf');
-                        font-weight: 500 900;
+                        font-family: 'OnigiriAllo';
+                        src: url('/_addons/1011095603/system_files/fonts/system_fonts/AlloVariable.ttf') format('truetype');
+                        font-weight: 100 900;
+                        font-style: normal;
                     }
                     #onigiri-welcome-overlay {
                         position: fixed; inset: 0; z-index: 2147483647;
@@ -165,12 +239,12 @@ def _show_welcome_message():
                         backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
                         background: rgba(0, 0, 0, 0.55);
                         color: white;
-                        font-family: 'OnigiriPoppins', -apple-system, BlinkMacSystemFont, sans-serif;
+                        font-family: 'OnigiriAllo', -apple-system, BlinkMacSystemFont, sans-serif;
                         opacity: 0; transition: opacity 0.4s ease;
                     }
                     #onigiri-welcome-overlay .btn-continue {
                         margin-top: 36px; padding: 16px 48px; font-size: 21px; font-weight: 700;
-                        font-family: 'OnigiriPoppins', sans-serif; color: #123034; background: white;
+                        font-family: 'OnigiriAllo', sans-serif; color: #123034; background: white;
                         border: none; border-radius: 40px; cursor: pointer;
                         box-shadow: 0 4px 12px rgba(0,0,0,0.2); transition: transform 0.2s, box-shadow 0.2s;
                     }
@@ -214,11 +288,15 @@ def setup_onigiri_menu(addon_path):
     Creates and adds the 'Onigiri' top-level menu to Anki's main window.
     This menu will contain actions for general settings, profile settings, and viewing the profile.
     """
-    global _addon_path, _study_tool_actions, _study_tools_menu, _pomodoro_shortcut
+    global _addon_path, _onigiri_menu, _settings_action
+    global _study_tool_actions, _study_tools_menu, _pomodoro_shortcut
     _addon_path = addon_path
 
     # Create the top-level menu with the Onigiri icon
     onigiri_menu = QMenu(tr("onigiri_menu"), mw)
+    onigiri_menu.setObjectName(ONIGIRI_MENU_OBJECT)
+    _onigiri_menu = onigiri_menu
+    mw.onigiri_menu = onigiri_menu
 
     # Create Gamification submenu
     gamification_menu = QMenu(tr("gamification"), mw)
@@ -295,7 +373,12 @@ def setup_onigiri_menu(addon_path):
     # Create the 'Settings' action (opens settings to General tab, index 0)
     settings_action = QAction(tr("onigiri_settings"), mw)
     settings_action.triggered.connect(lambda _: open_settings(0))
+    _settings_action = settings_action
     onigiri_menu.addAction(settings_action)
+
+    # Mount any external bridge submenus registered before setup_onigiri_menu ran.
+    for marker, (title, actions, before_settings) in list(_external_submenus.items()):
+        _mount_external_submenu(marker, title, actions, before_settings=before_settings)
 
     onigiri_menu.addSeparator()
 

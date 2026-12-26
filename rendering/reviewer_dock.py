@@ -43,60 +43,25 @@ _icon_data_cache: dict[tuple[str, int], str] = {}
 
 _DOCK_ICONS = {
     "decks": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<path d="m12 3 8 4.5-8 4.5L4 7.5 12 3Z"/>'
-        '<path d="m4 12 8 4.5 8-4.5"/>'
-        '<path d="m4 16.5 8 4.5 8-4.5"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12h10M7 16h7m6.998-8q.003.366.002.8v6.4c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C18.72 20 17.88 20 16.2 20H7.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C3 17.72 3 16.88 3 15.2V8.8q0-.434.002-.8m17.996 0c-.008-1.165-.055-1.831-.325-2.362a3 3 0 0 0-1.311-1.311C18.72 4 17.88 4 16.2 4H7.8c-1.68 0-2.52 0-3.162.327a3 3 0 0 0-1.311 1.311c-.27.53-.317 1.197-.325 2.362m17.996 0H3.002"/></svg>'
     ),
     "add": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<rect x="4" y="4" width="16" height="16" rx="4"/>'
-        '<path d="M12 8v8M8 12h8"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v-7m0 0V5m0 7H5m7 0h7"/></svg>'
     ),
     "browse": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<circle cx="11" cy="11" r="6.5"/>'
-        '<path d="m20 20-4.2-4.2"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-6.05-6.05m0 0a7 7 0 1 0-9.9-9.9 7 7 0 0 0 9.9 9.9Z"/></svg>'
     ),
     "stats": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<path d="M5 19v-5"/>'
-        '<path d="M12 19V5"/>'
-        '<path d="M19 19v-9"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20v-6m6 6V4m6 16V10"/></svg>'
     ),
     "sync": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<path d="M21 12a9 9 0 0 0-15.5-6.3L3 8"/>'
-        '<path d="M3 3v5h5"/>'
-        '<path d="M3 12a9 9 0 0 0 15.5 6.3L21 16"/>'
-        '<path d="M16 16h5v5"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 2.474A15 15 0 0 1 18.548 6.2a.48.48 0 0 1-.297.515l-.181.07M6.5 21.527A15 15 0 0 1 5.45 17.8a.48.48 0 0 1 .297-.515l.182-.07M14.5 7.67a15 15 0 0 0 3.57-.884m0 0a8 8 0 0 0-13.912 6.797m15.75-2.79A8 8 0 0 1 5.93 17.215m3.57-.885a15 15 0 0 0-3.57.884"/></svg>'
     ),
     "hashi_notes": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<path d="M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/>'
-        '<path d="M14 3v5h5"/>'
-        '<path d="M8 13h8"/>'
-        '<path d="M8 17h5"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.3 19.6 13.3 4M7.9 21 20 7.5"/></svg>'
     ),
     "pomodoro": (
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<circle cx="12" cy="13" r="8"/>'
-        '<path d="M12 9v4l2.5 2"/>'
-        '<path d="M9 2h6"/>'
-        "</svg>"
+        '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4m0 0a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm-2-4h4m5.366 3.322 1.06 1.06M14.639 11.1l-2.829 2.83m2.842-2.83-2.829 2.828"/></svg>'
     ),
 }
 
@@ -202,16 +167,16 @@ def _icon_data_uri(path: Path | None) -> str:
         return ""
     try:
         mtime = path.stat().st_mtime_ns
-        cache_key = (str(path), mtime)
-        cached = _icon_data_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        path_key = str(path)
+        cached = _icon_data_cache.get(path_key)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
         mime = "image/png" if path.suffix.lower() == ".png" else "image/svg+xml"
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         uri = f"data:{mime};base64,{encoded}"
-        if len(_icon_data_cache) >= 128:
+        if len(_icon_data_cache) >= 128 and path_key not in _icon_data_cache:
             _icon_data_cache.pop(next(iter(_icon_data_cache)))
-        _icon_data_cache[cache_key] = uri
+        _icon_data_cache[path_key] = (mtime, uri)
         return uri
     except OSError:
         return ""

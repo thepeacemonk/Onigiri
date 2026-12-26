@@ -95,8 +95,8 @@ def _status_detail(key: str, companion: Dict[str, Any], needs: Dict[str, Any]) -
     return str(int(companion.get(fields.get(key, key), needs.get(key, 0)) or 0))
 
 
-def onigimon_payload() -> Dict[str, Any]:
-    raw = manager.widget_payload(refresh_bridge=True)
+def onigimon_payload(refresh_bridge: bool = True) -> Dict[str, Any]:
+    raw = manager.widget_payload(refresh_bridge=refresh_bridge)
     companion = raw.get("companion")
     color_mode = "dark" if config.effective_night_mode() else "light"
     if not companion:
@@ -308,6 +308,7 @@ class OnigimonWebDialog(QDialog):
         except OSError:
             asset_version = 1
         asset_root = f"/_addons/{package}/web/gamification/onigimon"
+        from ..core.translations import web_direction_script
         self.web.stdHtml(
             body,
             css=[
@@ -317,17 +318,18 @@ class OnigimonWebDialog(QDialog):
             ],
             js=[f"{asset_root}/onigimon.js?v={asset_version}"],
             head=(
-                f"<script>window.ONIGIRI_ONIGIMON_DATA={payload};"
+                web_direction_script()
+                + f"<script>window.ONIGIRI_ONIGIMON_DATA={payload};"
                 "document.documentElement.dataset.onigimonTheme="
                 "window.ONIGIRI_ONIGIMON_DATA.colorMode;</script>"
             ),
             context=self,
         )
 
-    def _push(self, notice: Dict[str, Any] | None = None) -> None:
+    def _push(self, notice: Dict[str, Any] | None = None, refresh_bridge: bool = True) -> None:
         if self._cleaned_up:
             return
-        payload = json.dumps(onigimon_payload(), ensure_ascii=False).replace("</", "<\\/")
+        payload = json.dumps(onigimon_payload(refresh_bridge=refresh_bridge), ensure_ascii=False).replace("</", "<\\/")
         try:
             self.web.eval(f"window.onOnigimonData && window.onOnigimonData({payload}, {json.dumps(notice or {}, ensure_ascii=False)});")
         except RuntimeError:
@@ -339,14 +341,14 @@ class OnigimonWebDialog(QDialog):
         kind: str = "success",
         item_key: str = "",
     ) -> None:
-        self._refresh_deck_browser()
+        refreshed = self._refresh_deck_browser()
         notice = {"message": _short_message(message), "kind": kind}
         if item_key in ITEMS:
             notice.update({
                 "icon": _item_asset_url(ITEMS[item_key]),
                 "itemLabel": _label(item_key),
             })
-        self._push(notice)
+        self._push(notice, refresh_bridge=not refreshed)
 
     def _on_bridge(self, command: str) -> bool:
         if command.startswith("haptic:"):
@@ -420,12 +422,15 @@ class OnigimonWebDialog(QDialog):
                 self._push({"message": tr("redeem_failed", "Could not redeem this code."), "kind": "error"})
         mw.taskman.run_in_background(request, done)
 
-    def _refresh_deck_browser(self) -> None:
+    def _refresh_deck_browser(self) -> bool:
         try:
             from .onigimon import render_widget_html
             web = getattr(mw, "web", None) or getattr(getattr(mw, "deckBrowser", None), "web", None)
             if web:
-                replacement = json.dumps(render_widget_html())
+                row_span, col_span = _configured_widget_span()
+                replacement = json.dumps(
+                    render_widget_html(row_span=row_span, col_span=col_span)
+                )
                 web.eval(
                     "(function(){"
                     "var widget=document.querySelector('.onigimon-card');"
@@ -438,8 +443,35 @@ class OnigimonWebDialog(QDialog):
                     "widget.replaceWith(next);"
                     "})();"
                 )
+                return True
         except Exception as exc:
             print(f"Onigimon: Error refreshing deck browser: {exc}")
+        return False
+
+
+def _configured_widget_span() -> tuple[int, int]:
+    """Read the Onigimon widget's saved dashboard grid span."""
+    conf = config.get_config_readonly() or {}
+    layout = conf.get("onigiriWidgetLayout") if isinstance(conf, dict) else None
+    if not isinstance(layout, dict):
+        return 2, 1
+    grid = layout.get("grid")
+    entry = grid.get("onigimon") if isinstance(grid, dict) else None
+    if not isinstance(entry, dict):
+        return 2, 1
+    try:
+        col_count = max(1, int(layout.get("column_count", 4)))
+    except (TypeError, ValueError):
+        col_count = 4
+    try:
+        row_span = max(1, min(4, int(entry.get("row", 2))))
+    except (TypeError, ValueError):
+        row_span = 2
+    try:
+        col_span = max(1, min(2, min(col_count, int(entry.get("col", 1)))))
+    except (TypeError, ValueError):
+        col_span = 1
+    return row_span, col_span
 
 
 _dialog = None

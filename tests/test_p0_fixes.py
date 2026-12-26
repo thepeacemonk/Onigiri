@@ -152,7 +152,7 @@ class P0FixesTests(unittest.TestCase):
         self.assertIn("self._renderBottom()", patcher_src)
 
     def test_395_kome_decklist_css_widens_count_columns(self):
-        css = (ADDON_ROOT / "things_theme/web/decklist.css").read_text(encoding="utf-8")
+        css = (ADDON_ROOT / "kome_theme/web/decklist.css").read_text(encoding="utf-8")
         self.assertIn("--ad-count-cols: 48px 88px 80px;", css)
 
 

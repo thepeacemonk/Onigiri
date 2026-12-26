@@ -190,6 +190,7 @@ REVIEWER_THEME_KEYS = [
     "onigiri_reviewer_show_answer_bar_bg_sync",
     "onigiri_reviewer_show_answer_bar_bg_light",
     "onigiri_reviewer_show_answer_bar_bg_dark",
+    "onigiri_reviewer_show_answer_counts",
     "onigiri_reviewer_stattxt_color_light",
     "onigiri_reviewer_stattxt_color_dark",
     "onigiri_reviewer_timer_position",

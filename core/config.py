@@ -182,6 +182,18 @@ DEFAULTS = {
     "settings_complexity": "advanced",
     "fullHideMode": False,
     "hideMacTitleBar": False,
+    "macAppIcon": "default",
+    "macAppIconPersist": False,
+    "macAppIconCustom": {
+        "shape": "onigiri",
+        "bg_color": "#33AEBF",
+        "primary_color": "#FBF5F7",
+        "secondary_color": "#123034",
+        "accent_color": "#28A4F8",
+        "image_file": "",
+        "image_fit": "squircle_cover",
+        "image_bg_color": "#FFFFFF",
+    },
     "hideSynapseProSidebar": False,
     "sidebarCollapsed": False,
     "sidebarPosition": "left",
@@ -206,6 +218,7 @@ DEFAULTS = {
     "onigiriThemeMode": "system",
     # Empty slots use Onigiri's flag icon; keys are Anki's seven flag numbers.
     "onigiri_reviewer_flag_icons": {},
+    # Keep the persisted Kome keys (things3 and things_theme) for existing profiles and presets.
     "things_theme": {
         # Kome keeps one calm, fixed spacing system. Its small settings
         # surface only exposes visibility and the Active Cards palette.
@@ -450,13 +463,97 @@ DEFAULTS = {
         "retention": {"pos": 7, "row": 1, "col": 1},
         "heatmap": {"pos": 8, "row": 2, "col": 4}
         },
-    "archive": ["favorites", "onigimon", "ankimon_team", "hexagon_land", "deck_stats", "prep_station", "hashi_notes", "ready_to_go"],
+    "archive": ["favorites", "onigimon", "ankimon_team", "hexagon_land", "deck_stats", "prep_station", "hashi_notes", "ready_to_go", "berry", "global", "hours", "power", "sticky"],
     "grid_width": 250,
     "grid_alignment": "center",
     "widget_height": 150,
     },
     "externalWidgetLayout": {}, 
     "onigiriDecklineAutoEmbed": True,
+    "bento_migrated": [],
+    "bento_berry": {
+        "widget_title": "Berry",
+        "background_opacity_percent": 100,
+        "theme": "system",
+        "match_onigiri_theme": True,
+        "show_disconnected": True,
+        "device_visibility": {},
+        "known_devices": {},
+        "colors": {
+            "light": {
+                "background": "#e8e8ed",
+                "title": "#1d1d1f",
+                "item_background": "rgba(0, 0, 0, 0.05)",
+                "item_text": "#1d1d1f",
+                "icon": "#6e6e73",
+                "empty_text": "#86868b",
+                "connected_background": "rgba(52, 199, 89, 0.22)",
+                "connected_dot": "#34C759",
+            },
+            "dark": {
+                "background": "#2c2d30",
+                "title": "#f5f5f7",
+                "item_background": "rgba(255, 255, 255, 0.1)",
+                "item_text": "#f5f5f7",
+                "icon": "#f5f5f7",
+                "empty_text": "#a1a1a6",
+                "connected_background": "rgba(48, 209, 88, 0.24)",
+                "connected_dot": "#30D158",
+            },
+        },
+    },
+    "bento_global": {
+        "units": "metric",
+        "use_custom_url": False,
+        "custom_api_url": "",
+        "manual_location": None,
+        "enable_gradients": True,
+        "card_opacity": 1.0,
+        "colors": {
+            "light": {"card_background": "#FFFFFF"},
+            "dark": {"card_background": "#2C2F33"},
+        },
+    },
+    "bento_hours": {
+        "style": "Classic",
+        "font": "System",
+        "clock_color": "#FFFFFF",
+        "second_hand_color": "#ff4d4d",
+        "use_bg_color": True,
+        "bg_color": "#333333",
+        "use_bg_gradient": False,
+        "bg_gradient_start": "#6a11cb",
+        "bg_gradient_end": "#2575fc",
+        "use_bg_image": False,
+        "bg_image": "",
+        "bg_gallery": [],
+        "bg_opacity": 0.85,
+        "time_format": "24-Hour",
+        "gmt_offset_hours": 0,
+    },
+    "bento_power": {
+        "layout": "layout1",
+        "theme": "auto",
+        "bg_opacity": 100,
+        "layout1_light_fg": "#02FF68",
+        "layout1_dark_fg": "#02FF68",
+        "layout2_light_fg": "#a855f7",
+        "layout2_dark_fg": "#c084fc",
+        "layout3_light_fg": "#22c55e",
+        "layout3_dark_fg": "#4ade80",
+        "bg_light_color": "#ffffff",
+        "bg_dark_color": "#202020",
+    },
+    "bento_sticky": {
+        "note_text": "Welcome to Sticky! Open settings to edit this note.",
+        "font": "system",
+        "font_size": "Medium",
+        "text_align": "Left",
+        "bg_color": "#fef3c7",
+        "opacity": 1.0,
+        "active_index": 0,
+        "notes": [],
+    },
 
     # --- NEW: Sidebar Action Buttons Mode ---
     # "list" (default), "collapsed" (toolbar icons), "archived" (hidden)
@@ -1382,6 +1479,14 @@ def get_config():
     return copy.deepcopy(_cached_config())
 
 
+def _discard_legacy_weather_cache(config):
+    # Older profiles and sync snapshots included the source computer's location.
+    weather = config.get("bento_global")
+    if isinstance(weather, dict):
+        weather.pop("last_weather_data", None)
+        weather.pop("last_fetch_time", None)
+
+
 def _build_config():
     # Even callers that run before profile_did_open may migrate or repair a
     # save. Preserve the actual old files before the first such read.
@@ -1428,7 +1533,8 @@ def _build_config():
             legacy_config = shared_config
             if isinstance(legacy_config, dict) and legacy_config:
                 print(f"Migrating legacy settings to {settings_path}")
-                user_config = legacy_config
+                user_config = copy.deepcopy(legacy_config)
+                _discard_legacy_weather_cache(user_config)
                 # Save immediately to establish the new file
                 safe_storage.atomic_write_json(settings_path, user_config)
         except Exception as e:
@@ -1437,6 +1543,7 @@ def _build_config():
     # Merge user settings into defaults.
     if user_config:
         merge_config(clean_config, user_config)
+    _discard_legacy_weather_cache(clean_config)
     if "oneko" not in user_config and getattr(mw, "col", None):
         legacy_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "Oneko")
         if os.path.isfile(os.path.join(legacy_dir, "manifest.json")):
@@ -1448,6 +1555,20 @@ def _build_config():
                     clean_config["oneko"] = sanitize(legacy_oneko)
             except Exception as exc:
                 print(f"Onigiri: could not read old Oneko settings: {exc}")
+    try:
+        from ..bento_widgets import migrate_legacy_configs as _migrate_bento_configs
+
+        _migrate_bento_configs(clean_config, user_config)
+    except Exception as exc:
+        print(f"Onigiri: could not migrate legacy Bento widget settings: {exc}")
+    try:
+        from ..bento_widgets import sticky as _sticky_widget
+
+        clean_config["bento_sticky"] = _sticky_widget.normalize_config(
+            clean_config.get("bento_sticky")
+        )
+    except Exception as exc:
+        print(f"Onigiri: could not normalize Sticky widget settings: {exc}")
     if clean_config["heatmapDefaultView"] == "terrain":
         if "heatmapTerrainEnabled" not in user_config:
             clean_config["heatmapTerrainEnabled"] = True
@@ -1675,30 +1796,14 @@ def _build_config():
     if settings_path and isinstance(legacy_restaurant, dict) and "taiyaki_coins" in legacy_restaurant:
         game_path = os.path.join(os.path.dirname(settings_path),
                                  os.path.basename(settings_path).replace("settings_", "gamification_", 1))
-        if not os.path.exists(game_path):
-            shared_game_path = os.path.join(os.path.dirname(settings_path), "gamification.json")
-            if os.path.exists(shared_game_path):
-                # Match the game loader's legacy-file adoption before seeding
-                # anything, so we never mask the older shared progress file.
-                try:
-                    import shutil
-                    shutil.copy2(shared_game_path, game_path)
-                except OSError as exc:
-                    print(f"Could not adopt legacy Onigiri progress: {exc}")
-                    return clean_config
-        game_data = safe_storage.read_json(game_path, default={}, label="Your Onigiri progress")
+        game_data = safe_storage.read_progress_json(game_path)
         game_restaurant = game_data.setdefault("restaurant_level", {})
-        if "taiyaki_coins" not in game_restaurant:
+        if game_restaurant.get("taiyaki_coins") is None and legacy_restaurant["taiyaki_coins"] is not None:
             game_restaurant["taiyaki_coins"] = legacy_restaurant["taiyaki_coins"]
             if not safe_storage.atomic_write_json(game_path, game_data):
                 # Retain the source if the transfer could not be persisted.
                 return clean_config
-
-    # FORCE CLEANUP: Remove taiyaki_coins from config if present
-    # It is now stored exclusively in gamification.json
-    if "restaurant_level" in clean_config:
-        if "taiyaki_coins" in clean_config["restaurant_level"]:
-            del clean_config["restaurant_level"]["taiyaki_coins"]
+        del clean_config["restaurant_level"]["taiyaki_coins"]
 
     # --- NEW FIX: Enforce Archive Exclusivity ---
     # Ensure items in 'archive' are NOT in 'grid'. The merge process might have
@@ -1729,7 +1834,7 @@ def _build_config():
             archived_ids = set(archive_conf)
         else:
             archived_ids = set()
-        for missing_widget_id in ("deck_stats", "ankimon_team", "ready_to_go"):
+        for missing_widget_id in ("deck_stats", "ankimon_team", "ready_to_go", "berry", "global", "hours", "power", "sticky"):
             if isinstance(grid_conf, dict) and missing_widget_id not in grid_conf and missing_widget_id not in archived_ids:
                 if isinstance(archive_conf, list):
                     archive_conf.append(missing_widget_id)
@@ -1807,6 +1912,49 @@ def _build_config():
                         external_archive.pop(hook_id, None)
                     elif isinstance(external_archive, list):
                         external_archive[:] = [item for item in external_archive if item != hook_id]
+                # Migrate any legacy standalone Bento Widget placements into
+                # the native grid and drop their old external hook entries.
+                try:
+                    from ..bento_widgets import legacy_widget_id_for_hook
+
+                    for hook_id in list(external_grid.keys()):
+                        bento_wid = legacy_widget_id_for_hook(hook_id)
+                        if not bento_wid:
+                            continue
+                        old_position = external_grid.pop(hook_id, {})
+                        if bento_wid not in grid_conf:
+                            try:
+                                pos = int(old_position.get("grid_position", 0))
+                            except (AttributeError, TypeError, ValueError):
+                                pos = 0
+                            try:
+                                row = max(1, int(old_position.get("row_span", 2)))
+                            except (AttributeError, TypeError, ValueError):
+                                row = 2
+                            try:
+                                col = max(1, int(old_position.get("column_span", 1)))
+                            except (AttributeError, TypeError, ValueError):
+                                col = 1
+                            grid_conf[bento_wid] = {"pos": pos, "row": row, "col": col}
+                        if isinstance(archive_conf, dict):
+                            archive_conf.pop(bento_wid, None)
+                        elif isinstance(archive_conf, list):
+                            archive_conf[:] = [item for item in archive_conf if item != bento_wid]
+                        layout_conf["archive"] = archive_conf
+                        if isinstance(external_archive, dict):
+                            external_archive.pop(hook_id, None)
+                        elif isinstance(external_archive, list):
+                            external_archive[:] = [item for item in external_archive if item != hook_id]
+                    if isinstance(external_archive, dict):
+                        for hook_id in list(external_archive.keys()):
+                            if legacy_widget_id_for_hook(hook_id):
+                                external_archive.pop(hook_id, None)
+                    elif isinstance(external_archive, list):
+                        external_archive[:] = [
+                            item for item in external_archive if not legacy_widget_id_for_hook(item)
+                        ]
+                except Exception as exc:
+                    print(f"Onigiri: could not migrate Bento layout entries: {exc}")
             if "grid" in external_layout:
                 external_layout["grid"] = external_grid
                 external_layout["archive"] = external_archive
@@ -1855,6 +2003,7 @@ def _build_config():
 
 def write_config(config) -> bool:
     """Save profile settings atomically and report whether they reached disk."""
+    _discard_legacy_weather_cache(config)
     settings_path = _get_settings_path()
     if not settings_path or not safe_storage.atomic_write_json(settings_path, config):
         return False

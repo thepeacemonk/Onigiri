@@ -139,6 +139,20 @@
   overflow: visible !important;
   transition: none !important;
 }
+/* Plain Show Answer mode (onigiri_reviewer_show_answer_counts = False): keep
+   Fixed intervals on the ease buttons without pinning counts onto Show Answer. */
+:is(#outer, .osw-preview-bbar-bar).is-plain-show-answer button.onigiri-show-answer-btn .onigiri-count-pill,
+:is(#outer, .osw-preview-bbar-bar).is-plain-show-answer button.onigiri-show-answer-btn .onigiri-pre-answer-counts:not(:has(.onigiri-timer-pill)) {
+  display: none !important;
+}
+:is(#outer, .osw-preview-bbar-bar).is-plain-show-answer button.onigiri-show-answer-btn:not(:has(.onigiri-timer-pill)) {
+  justify-content: center !important;
+  padding-inline: 16px !important;
+}
+:is(#outer, .osw-preview-bbar-bar).is-plain-show-answer button.onigiri-show-answer-btn:not(:has(.onigiri-timer-pill)) .onigiri-show-answer-label {
+  text-align: center !important;
+  flex: 1 1 auto !important;
+}
 :is(#outer, .osw-preview-bbar-bar) button.onigiri-show-answer-btn.is-fixed .onigiri-count-pill,
 :is(#outer, .osw-preview-bbar-bar) button.onigiri-show-answer-btn.is-fixed .onigiri-timer-pill {
   flex: 0 0 auto !important;
