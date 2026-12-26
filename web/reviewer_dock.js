@@ -757,6 +757,54 @@
     }
   }
 
+  let overviewOffsetCleanup = null;
+
+  function syncOverviewHeaderOffset() {
+    if (overviewOffsetCleanup) {
+      overviewOffsetCleanup();
+      overviewOffsetCleanup = null;
+    }
+    const center = document.querySelector && document.querySelector(".overview-center-container");
+    if (!center) return;
+    const directHeader = Array.from(center.children || []).find(
+      (child) => child && (child.id === "onigiri-reviewer-header" || child.id === "onigiri-overview-header")
+    );
+    if (!directHeader) {
+      if (center.style && typeof center.style.removeProperty === "function") {
+        center.style.removeProperty("--onigiri-overview-header-offset");
+      }
+      return;
+    }
+    const updateOffset = () => {
+      const styles = window.getComputedStyle
+        ? window.getComputedStyle(directHeader)
+        : null;
+      const marginTop = styles ? (parseFloat(styles.marginTop) || 0) : 0;
+      const marginBottom = styles ? (parseFloat(styles.marginBottom) || 0) : 0;
+      const height = Number(directHeader.offsetHeight) || 0;
+      if (height <= 0) {
+        if (center.style && typeof center.style.removeProperty === "function") {
+          center.style.removeProperty("--onigiri-overview-header-offset");
+        }
+        return;
+      }
+      const nextOffset = Math.ceil(height + marginTop + marginBottom);
+      if (center.style && typeof center.style.setProperty === "function") {
+        center.style.setProperty("--onigiri-overview-header-offset", `${nextOffset}px`);
+      }
+    };
+    updateOffset();
+    const resizeObserver = typeof ResizeObserver === "function"
+      ? new ResizeObserver(updateOffset)
+      : null;
+    if (resizeObserver) resizeObserver.observe(directHeader);
+    window.addEventListener("resize", updateOffset);
+    overviewOffsetCleanup = () => {
+      if (resizeObserver) resizeObserver.disconnect();
+      window.removeEventListener("resize", updateOffset);
+    };
+  }
+
   function mount(root) {
     if (activeCleanup) {
       activeCleanup();
@@ -821,6 +869,7 @@
     }
 
     syncMicroOverview();
+    syncOverviewHeaderOffset();
     mount(headerRoot);
     if (typeof window.onigiriRefreshReviewerHeaderOffset === "function") {
       window.onigiriRefreshReviewerHeaderOffset();
@@ -831,12 +880,14 @@
     mount,
     mountCompactActions,
     syncMicroOverview,
+    syncOverviewHeaderOffset,
     replaceHeader
   };
 
   function scheduleMount() {
     window.setTimeout(() => {
       syncMicroOverview();
+      syncOverviewHeaderOffset();
       if (!activeCleanup) mount();
       document.querySelectorAll(".onigiri-overview-segments").forEach(mountCompactActions);
     }, 0);
@@ -849,6 +900,10 @@
   }
   window.addEventListener("pagehide", () => {
     compactCleanups.forEach((cleanup) => cleanup());
+    if (overviewOffsetCleanup) {
+      overviewOffsetCleanup();
+      overviewOffsetCleanup = null;
+    }
     if (activeCleanup) {
       activeCleanup();
       activeCleanup = null;

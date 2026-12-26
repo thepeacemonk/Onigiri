@@ -25,8 +25,17 @@ body {
     width: 100%;
     min-width: 0;
     box-sizing: border-box;
-    /* MODIFIED: Increased top padding to make space for the absolutely positioned header */
     padding: 0px 20px 20px 20px;
+}
+
+/* Reserve space for the fixed floating top bar (Static, Minimal, or Island)
+   when mounted directly inside the overview container so tall or nearly-full
+   overviews never hide the deck title beneath it. When Micro + Island merges
+   the header into .onigiri-micro-island-group, it is no longer a direct
+   child and overview_micro.css keeps its compact 14px top padding. */
+.overview-center-container:has(> #onigiri-reviewer-header),
+.overview-center-container:has(> #onigiri-overview-header) {
+    padding-top: var(--onigiri-overview-header-offset, 58px);
 }
 
 /* Ensure external overview add-ons can expand normally */
