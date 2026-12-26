@@ -2196,7 +2196,7 @@ def _pomodoro_page():
                     {"field": "pomodoro_focus", "label": tr("pomodoro_focus", "Focus"), "unit": tr("pomodoro_unit_min", "min"), "options": [15, 25, 45, 50, 60]},
                     {"field": "pomodoro_short_break", "label": tr("pomodoro_short_break", "Short Break"), "unit": tr("pomodoro_unit_min", "min"), "options": [5, 10, 15, 20]},
                     {"field": "pomodoro_long_break", "label": tr("pomodoro_long_break", "Long Break"), "unit": tr("pomodoro_unit_min", "min"), "options": [10, 15, 20, 30]},
-                    {"field": "pomodoro_cycle", "label": tr("pomodoro_sessions", "Sessions"), "unit": "", "options": [2, 3, 4, 5, 6]},
+                    {"field": "pomodoro_cycle", "label": tr("pomodoro_sessions", "Sessions"), "unit": "", "options": [2, 3, 4, 5, 6, 8]},
                 ],
                 "fields": [
                     {"id": "pomodoro_focus", "type": "number", "label": tr("pomodoro_focus", "Focus"), "bind": path("focus_minutes"), "default": 25, "min": 1, "max": 180, "suffix": tr("pomodoro_unit_min", "min")},

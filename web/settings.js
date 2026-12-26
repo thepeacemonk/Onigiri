@@ -7067,13 +7067,22 @@
       island.appendChild(progress);
     }
     const dots = el("div", "osw-pomo-dots");
-    for (let index = 0; index < cycleTotal; index += 1) {
-      const filled = index < Math.min(focusCount, cycleTotal);
-      const dot = designerIconGlyph(
-        iconValue("pomodoro_icon"), filled ? color("accent") : color("icon"), preset.dot
-      );
-      if (!filled) dot.style.opacity = ".35";
-      dots.appendChild(dot);
+    const availableDotWidth = preset.width - 16 - preset.pad[0] - preset.pad[2];
+    const dotLayout = computePomodoroDotLayout(cycleTotal, preset.dot, availableDotWidth, 5, 8, 2);
+    dots.style.gap = dotLayout.spacing + "px";
+    const filledCount = Math.min(focusCount, cycleTotal);
+    if (dotLayout.compact) {
+      dots.appendChild(designerIconGlyph(iconValue("pomodoro_icon"), color("accent"), preset.dot));
+      dots.appendChild(el("span", "osw-pomo-dots-count", filledCount + " / " + cycleTotal));
+    } else {
+      for (let index = 0; index < cycleTotal; index += 1) {
+        const filled = index < filledCount;
+        const dot = designerIconGlyph(
+          iconValue("pomodoro_icon"), filled ? color("accent") : color("icon"), dotLayout.size
+        );
+        if (!filled) dot.style.opacity = ".35";
+        dots.appendChild(dot);
+      }
     }
     island.appendChild(dots);
     if (style !== "minimal") {
@@ -15355,14 +15364,41 @@
     return wrap;
   }
 
+  function computePomodoroDotLayout(total, baseDot, availableWidth, baseSpacing, minDot, minSpacing) {
+    const count = Math.max(1, Math.floor(Number(total) || 1));
+    const dot = Math.max(minDot, Math.floor(Number(baseDot) || minDot));
+    const width = Math.max(1, Math.floor(Number(availableWidth) || 1));
+    if (count * dot + (count - 1) * baseSpacing <= width) {
+      return { size: dot, spacing: baseSpacing, compact: false };
+    }
+    for (let spacing = baseSpacing - 1; spacing >= minSpacing; spacing -= 1) {
+      if (count * dot + (count - 1) * spacing <= width) {
+        return { size: dot, spacing: spacing, compact: false };
+      }
+    }
+    if (count > 1) {
+      const maxDot = Math.floor((width - (count - 1) * minSpacing) / count);
+      if (maxDot >= minDot) {
+        return { size: Math.min(dot, maxDot), spacing: minSpacing, compact: false };
+      }
+    }
+    return { size: dot, spacing: baseSpacing, compact: true };
+  }
+
   /* Pomodoro's fast setup deliberately renders several bound number fields as
      one cohesive surface. The schema still owns every value and preset; this
-     renderer only turns them into tap-friendly chips. */
+     renderer exposes tap-friendly chips plus compact custom numeric inputs so
+     any duration or cycle count inside the schema bounds can be entered. */
   function renderPomodoroSetup(section) {
     const root = el("div", "osw-pomo-setup");
     if (section.description) {
       root.appendChild(el("div", "osw-pomo-setup-desc", section.description));
     }
+
+    const fieldMap = {};
+    (section.fields || []).forEach(function (field) {
+      if (field && field.id) fieldMap[field.id] = field;
+    });
 
     const presetBlock = el("div", "osw-pomo-setup-block");
     presetBlock.appendChild(el("div", "osw-pomo-setup-label", str("pomodoro_routines", "Routines")));
@@ -15386,15 +15422,49 @@
 
     const valuesGrid = el("div", "osw-pomo-values");
     (section.groups || []).forEach(function (group) {
+      const field = fieldMap[group.field] || {};
+      const minVal = field.min != null ? Number(field.min) : 1;
+      const maxVal = field.max != null ? Number(field.max) : 180;
       const groupNode = el("div", "osw-pomo-value-group");
-      groupNode.appendChild(el("div", "osw-pomo-value-label", group.label));
+      const head = el("div", "osw-pomo-value-head");
+      head.appendChild(el("div", "osw-pomo-value-label", group.label));
+
+      const customWrap = el("label", "osw-pomo-custom");
+      const input = document.createElement("input");
+      input.type = "number";
+      input.className = "osw-pomo-custom-input";
+      input.setAttribute("data-field-id", group.field);
+      input.setAttribute("aria-label", field.label || group.label);
+      input.min = String(minVal);
+      input.max = String(maxVal);
+      input.step = "1";
+      input.inputMode = "numeric";
+      const clampGroupValue = function (raw) {
+        return Math.max(minVal, Math.min(maxVal, Math.round(raw)));
+      };
+      input.addEventListener("input", function () {
+        const raw = parseFloat(input.value);
+        if (isNaN(raw)) return;
+        setValue(group.field, clampGroupValue(raw), { keepDom: true, debounce: true });
+      });
+      input.addEventListener("change", function () {
+        const raw = parseFloat(input.value);
+        const fallback = Number(values[group.field]);
+        const next = isNaN(raw)
+          ? (Number.isFinite(fallback) ? clampGroupValue(fallback) : minVal)
+          : clampGroupValue(raw);
+        input.value = String(next);
+        setValue(group.field, next, { keepDom: true });
+      });
+      customWrap.appendChild(input);
+      if (group.unit) {
+        customWrap.appendChild(el("span", "osw-pomo-custom-unit", group.unit));
+      }
+      head.appendChild(customWrap);
+      groupNode.appendChild(head);
+
       const chips = el("div", "osw-pomo-value-chips");
       const options = (group.options || []).slice();
-      const current = Number(values[group.field]);
-      if (Number.isFinite(current) && options.indexOf(current) === -1) {
-        options.push(current);
-        options.sort(function (a, b) { return Number(a) - Number(b); });
-      }
       options.forEach(function (option) {
         const button = el("button", "osw-pomo-value-chip");
         button.type = "button";
@@ -15414,11 +15484,21 @@
     root.appendChild(valuesGrid);
 
     root.__syncPomodoroSetup = function () {
+      const chipMatched = {};
       Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-value-chip"), function (button) {
         const fieldId = button.getAttribute("data-field-id");
         const selected = String(values[fieldId]) === button.getAttribute("data-value");
+        if (selected) chipMatched[fieldId] = true;
         button.classList.toggle("is-selected", selected);
         button.setAttribute("aria-pressed", selected ? "true" : "false");
+      });
+      Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-custom-input"), function (input) {
+        const fieldId = input.getAttribute("data-field-id");
+        if (document.activeElement !== input && values[fieldId] != null) {
+          input.value = String(values[fieldId]);
+        }
+        const wrap = input.closest(".osw-pomo-custom");
+        if (wrap) wrap.classList.toggle("is-custom", !chipMatched[fieldId]);
       });
       Array.prototype.forEach.call(root.querySelectorAll(".osw-pomo-preset"), function (button) {
         const patch = button.__presetValues || {};
