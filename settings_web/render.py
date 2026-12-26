@@ -470,6 +470,28 @@ def _strings():
         "onigimon_hud_preview_disabled",
         "Using Ankimon's default HUD",
     )
+    out["ready_warm_up_decks_search"] = tr(
+        "ready_warm_up_decks_search", "Filter decks…"
+    )
+    out["ready_warm_up_decks_empty"] = tr(
+        "ready_warm_up_decks_empty", "No decks available."
+    )
+    out["ready_warm_up_decks_missing_tag"] = tr(
+        "ready_warm_up_decks_missing_tag", "Missing"
+    )
+    out["ready_warm_up_decks_selected_none"] = tr(
+        "ready_warm_up_decks_selected_none", "None selected"
+    )
+    out["ready_warm_up_decks_selected_count"] = tr(
+        "ready_warm_up_decks_selected_count", "{n} selected"
+    )
+    out["ready_warm_up_decks_no_match"] = tr(
+        "ready_warm_up_decks_no_match", "No decks match your search."
+    )
+    out["ready_warm_up_no_decks_selected"] = tr(
+        "ready_warm_up_no_decks_selected",
+        "Select at least one deck for Warm up in Settings.",
+    )
     return out
 
 
@@ -1155,6 +1177,16 @@ def things_preview_context(localization_script=None):
     return out
 
 
+def collection_deck_names_context():
+    """Sorted non-internal deck names for Settings deck-filter pickers."""
+    try:
+        from ..study_tools import ready_to_go
+
+        return ready_to_go.list_user_deck_names()
+    except Exception:
+        return []
+
+
 def build_context(store, pages, initial_page=None, localization_script=None):
     dark = is_dark()
     nav = []
@@ -1293,6 +1325,7 @@ def build_context(store, pages, initial_page=None, localization_script=None):
         "themeGallery": theme_gallery_context(),
         "thingsPreview": things_preview_stub(),
         "organizeCatalogue": organize_context(),
+        "collectionDecks": collection_deck_names_context(),
         "iconAssets": icon_assets,
         "iconPicker": pickable_icons_context(icon_assets=icon_assets),
         # The production heatmap renderer formats month/day labels with
