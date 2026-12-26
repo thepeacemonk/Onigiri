@@ -239,17 +239,11 @@ class GamificationData:
             return None
 
         final_data = {}
-        if (
-            has_saved_baseline
-            and (
-                getattr(self, "_last_saved_stat", None) is None
-                or current_stat == self._last_saved_stat
-            )
-        ):
+        if has_saved_baseline and current_stat == self._last_saved_stat:
             final_data = dict(self._last_saved_data)
         elif os.path.exists(data_path):
             final_data = safe_storage.read_json(
-                data_path, default={}, label="Your Onigiri progress"
+                data_path, default={}, label="Your Onigiri progress", include_pending=False
             ) or {}
 
         previous_restaurant = final_data.get('restaurant_level', {})
@@ -262,6 +256,8 @@ class GamificationData:
         final_data.update(new_data)
         self._last_saved_path = data_path
         self._last_saved_data = final_data
+        # Cache only against the disk revision used for this merge.
+        self._last_saved_stat = current_stat
         return final_data
 
     def save(self, immediate: bool = False) -> bool:
@@ -282,7 +278,6 @@ class GamificationData:
                 current_stat = self._file_stat(data_path)
                 if current_stat is not None and current_stat[1] > 2:
                     return False
-            self._last_saved_stat = None
             return safe_storage.schedule_write_json_factory(
                 data_path, lambda p=data_path: self._build_save_payload(p)
             )

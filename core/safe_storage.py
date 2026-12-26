@@ -494,7 +494,7 @@ def recovery_candidates(path):
     return sorted(recoveries, key=modified, reverse=True)
 
 
-def read_json(path, default=None, label=None, validator=None):
+def read_json(path, default=None, label=None, validator=None, *, include_pending=True):
     """
     Load ``path``, falling back through ``.bak``, dated snapshots and the
     external mirror before giving up.
@@ -512,8 +512,8 @@ def read_json(path, default=None, label=None, validator=None):
         except Exception:
             return False
 
-    # A write queued by schedule_write_json() is newer than anything on disk.
-    queued = pending_payload(path)
+    # A queued serializer merging with disk must not call itself via pending_payload.
+    queued = pending_payload(path) if include_pending else None
     if queued is not None and valid(queued):
         try:
             return json.loads(json.dumps(queued))

@@ -110,6 +110,60 @@ class TaiyakiCoinSafetyTests(unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
+    def test_first_deferred_review_persists_existing_profile_on_timer(self):
+        path = self.write("gamification_Learner.json", {
+            "extension": {"keep": True},
+            "restaurant_level": {
+                "total_xp": 16200, "level": 18, "taiyaki_coins": 100,
+                "owned_items": ["default", "cafe"], "custom": "preserve",
+            },
+        })
+        callbacks = []
+        self.mw.progress.single_shot = lambda ms, fn, *args: callbacks.append(fn)
+        manager = self.games.get_gamification_manager()
+        manager.update_restaurant_data({"total_xp": 16205})
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(json.loads(path.read_text())["restaurant_level"]["total_xp"], 16200)
+        callbacks.pop()()
+        self.assertEqual(json.loads(path.read_text())["restaurant_level"]["total_xp"], 16205)
+        self.assertIsNone(self.storage.pending_payload(path))
+        reopened = self.games.GamificationData(str(self.root)).get_restaurant_data()
+        self.assertEqual(reopened["total_xp"], 16205)
+        self.assertEqual(reopened["taiyaki_coins"], 100)
+        self.assertEqual(reopened["owned_items"], ["default", "cafe"])
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["extension"], {"keep": True})
+        self.assertEqual(saved["restaurant_level"]["custom"], "preserve")
+        self.assertEqual(json.loads(Path(self.storage._mirror_path_for(str(path))).read_text()), saved)
+
+    def test_pending_xp_is_readable_and_flush_preserves_other_writers(self):
+        path = self.write("gamification_Learner.json", {"restaurant_level": {"total_xp": 100}})
+        manager = self.games.get_gamification_manager()
+        manager.update_restaurant_data({"total_xp": 105})
+        manager.update_restaurant_data({"total_xp": 110})
+        self.assertEqual(self.storage.read_progress_json(str(path))["restaurant_level"]["total_xp"], 110)
+        saved = json.loads(path.read_text())
+        saved["other"] = "added after reading the queue"
+        path.write_text(json.dumps(saved))
+        self.assertTrue(self.storage.flush_pending())
+        result = json.loads(path.read_text())
+        self.assertEqual(result["other"], saved["other"])
+        self.assertEqual(result["restaurant_level"]["total_xp"], 110)
+
+    def test_failed_deferred_review_retries_for_the_original_profile(self):
+        path = self.write("gamification_Learner.json", {"restaurant_level": {"total_xp": 40}})
+        other = self.write("gamification_Other.json", {"restaurant_level": {"total_xp": 75}})
+        manager = self.games.get_gamification_manager()
+        manager.update_restaurant_data({"total_xp": 45})
+        with patch.object(self.storage.os, "replace", side_effect=OSError("locked")):
+            self.assertFalse(self.storage.flush_pending())
+        self.assertEqual(json.loads(path.read_text())["restaurant_level"]["total_xp"], 40)
+        self.mw.pm.name = "Other"
+        self.games.get_gamification_manager()
+        self.assertEqual(json.loads(path.read_text())["restaurant_level"]["total_xp"], 45)
+        self.assertEqual(json.loads(other.read_text())["restaurant_level"]["total_xp"], 75)
+        self.assertIsNone(self.storage.pending_payload(path))
+
     def test_redeemed_coins_survive_queued_write_restart_and_mirror(self):
         # Seed profile with 0 coins and a legacy security token, plus a queued
         # delayed write (simulating a review answered right before redeeming).
@@ -284,6 +338,7 @@ class TaiyakiCoinSafetyTests(unittest.TestCase):
                 "get_daily_special_status",
                 "_was_day_completed_in_db",
                 "_apply_recipe_rush_missed_penalty",
+                "invalidate_daily_cache",
                 "_check_and_reset_daily_special",
                 "_sync_daily_progress_with_db",
                 "_update_recipe_rush_stage",
