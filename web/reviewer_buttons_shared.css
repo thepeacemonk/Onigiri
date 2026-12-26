@@ -59,6 +59,17 @@
   transform: none !important;
   transition: filter 120ms ease-out !important;
 }
+:is(#outer, .osw-preview-bbar-bar) button.onigiri-show-answer-btn.is-fixed:not(.onigiri-has-pre-answer-counts) {
+  justify-content: center !important;
+  padding-inline: 16px !important;
+  font-weight: 500 !important;
+  line-height: 1.25 !important;
+  text-align: center !important;
+}
+:is(#outer, .osw-preview-bbar-bar) button.onigiri-show-answer-btn.is-fixed:not(.onigiri-has-pre-answer-counts) .onigiri-show-answer-label {
+  flex: 0 1 auto !important;
+  text-align: center !important;
+}
 :is(#outer, .osw-preview-bbar-bar) button.onigiri-show-answer-btn.is-fixed:hover {
   filter: brightness(.97);
 }
@@ -69,11 +80,11 @@
    including its font, padding and border allowances. */
 /* Anki nests Show Answer in #middle's .stat2 cell. Its native 10px
    top padding moves the button 5px below the two side actions. */
-#outer.onigiri-bbar-fixed-question #middle table {
+#outer #middle table {
   border-collapse: collapse !important;
   border-spacing: 0 !important;
 }
-#outer.onigiri-bbar-fixed-question #middle td.stat2 {
+#outer #middle td.stat2 {
   padding-block: 0 !important;
 }
 :is(#outer, .osw-preview-bbar-bar).onigiri-bbar-fixed-question :is(

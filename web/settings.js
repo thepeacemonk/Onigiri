@@ -8820,7 +8820,7 @@
     bar.classList.toggle("onigiri-bbar-fixed-question",
       customEnabled && stattxtMode === "fixed" && bbarActiveMode === "pre_answer");
     bar.style.height = barHeight + "px";
-    bar.style.padding = "6px 0 18px";
+    bar.style.padding = "12px 0";
     stage.style.minHeight = Math.max(120, barHeight) + "px";
     bar.style.setProperty("--onigiri-bbar-fixed-padding", fixed.padding + "px");
     bar.style.setProperty("--onigiri-bbar-count-height", fixed.countHeight + "px");
@@ -8864,8 +8864,12 @@
       bar.appendChild(buttons);
       bar.appendChild(rightSide);
     } else {
+      const showCounts = customEnabled && stattxtMode !== "off" &&
+        (stattxtMode !== "fixed" || vals["bbar_show_answer_counts"] !== false);
+      const hasInsideTimer = customEnabled && stattxtMode !== "off" && timerPos !== "off" && !standaloneTimer;
+      const hasPanel = showCounts || hasInsideTimer;
       const otherBtn = el("button", "osw-preview-bbar-btn osw-preview-bbar-btn-other osw-preview-bbar-show" +
-        (customEnabled ? " onigiri-show-answer-btn onigiri-has-pre-answer-counts is-" + stattxtMode : " is-off"));
+        (customEnabled ? " onigiri-show-answer-btn" + (hasPanel ? " onigiri-has-pre-answer-counts" : "") + " is-" + stattxtMode : " is-off"));
       otherBtn.type = "button";
       otherBtn.style.background = customEnabled
         ? (vals["bbar_show_answer_bg_" + suffix] || (isDark ? "#3a3a3a" : "#ffffff"))
@@ -8884,20 +8888,22 @@
       );
 
       const counts = el("div", "osw-preview-bbar-counts onigiri-pre-answer-counts");
-      [["new_bubble", "new_text", "12"], ["learn_bubble", "learn_text", "4"], ["review_bubble", "review_text", "23"]]
-        .forEach(function (spec) {
-          const pill = el("span", "osw-preview-bbar-count-pill onigiri-count-pill" +
-            (spec[0] === "learn_bubble" ? " is-current-card" : ""), spec[2]);
-          pill.style.background = vals["ovstyle_color_" + spec[0] + "_" + suffix] || "#888888";
-          pill.style.color = vals["ovstyle_color_" + spec[1] + "_" + suffix] || "#ffffff";
-          counts.appendChild(pill);
-        });
+      if (showCounts) {
+        [["new_bubble", "new_text", "12"], ["learn_bubble", "learn_text", "4"], ["review_bubble", "review_text", "23"]]
+          .forEach(function (spec) {
+            const pill = el("span", "osw-preview-bbar-count-pill onigiri-count-pill" +
+              (spec[0] === "learn_bubble" ? " is-current-card" : ""), spec[2]);
+            pill.style.background = vals["ovstyle_color_" + spec[0] + "_" + suffix] || "#888888";
+            pill.style.color = vals["ovstyle_color_" + spec[1] + "_" + suffix] || "#ffffff";
+            counts.appendChild(pill);
+          });
+      }
 
-      if (customEnabled && timerPos === "left") counts.insertBefore(timerPill, counts.firstChild);
-      if (customEnabled && timerPos === "right") counts.appendChild(timerPill);
+      if (hasInsideTimer && timerPos === "left") counts.insertBefore(timerPill, counts.firstChild);
+      if (hasInsideTimer && timerPos === "right") counts.appendChild(timerPill);
       otherBtn.appendChild(el("span", "osw-preview-bbar-label onigiri-show-answer-label", str("show_answer", "Show Answer")));
-      if (customEnabled && stattxtMode !== "off") otherBtn.appendChild(counts);
-      if (customEnabled && (stattxtMode === "fixed" || stattxtMode === "inverted")) {
+      if (hasPanel) otherBtn.appendChild(counts);
+      if (hasPanel && (stattxtMode === "fixed" || stattxtMode === "inverted")) {
         otherBtn.style.background = bbarStatsBarBg(vals, isDark, suffix);
         otherBtn.style.color = vals["bbar_show_answer_hover_text_" + suffix] || (isDark ? "#3a3a3a" : "#f0f0f0");
       }

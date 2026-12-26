@@ -655,6 +655,7 @@ DEFAULTS = {
 
     # --- Stat Text (.stattxt) Colors (intervals like "10m", "4d" and "+" signs) ---
     "onigiri_reviewer_stattxt_mode": "hover",  # "hover" | "inverted" | "fixed" | "off"
+    "onigiri_reviewer_show_answer_counts": True,
     "onigiri_reviewer_stattxt_color_light": "#666666",
     "onigiri_reviewer_stattxt_color_dark": "#aaaaaa",
 
