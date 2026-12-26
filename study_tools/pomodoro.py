@@ -59,6 +59,19 @@ MAX_HISTORY = 500
 SOUNDS_SUBDIR = "pomodoro_sounds"
 DEFAULT_ICON = "system:pomodoro.svg"
 
+MIN_FOCUS_MINUTES = 1
+MAX_FOCUS_MINUTES = 180
+MIN_SHORT_BREAK_MINUTES = 1
+MAX_SHORT_BREAK_MINUTES = 60
+MIN_LONG_BREAK_MINUTES = 1
+MAX_LONG_BREAK_MINUTES = 90
+MIN_SESSIONS_UNTIL_LONG_BREAK = 1
+MAX_SESSIONS_UNTIL_LONG_BREAK = 12
+ISLAND_OUTER_MARGIN = 8
+DOT_BASE_SPACING = 5
+DOT_MIN_SIZE = 8
+DOT_MIN_SPACING = 2
+
 # The two user-facing timer styles share the same shell machinery. Legacy
 # size presets stay available for existing profiles, while the style setting
 # picks the intentional layouts exposed in Appearance.
@@ -285,6 +298,100 @@ def get_preset(settings):
 def format_minutes(total_minutes):
     h, m = divmod(int(round(total_minutes)), 60)
     return f"{h}h {m}m" if h else f"{m}m"
+
+
+def _clamp_int(value, default, minimum, maximum):
+    """Safely convert a persisted setting value to an integer in range."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def normalize_cycle_settings(settings):
+    """Return a copy of settings with cycle fields clamped to supported bounds.
+
+    Preserves all unrelated and unknown keys so older/newer profiles stay intact.
+    """
+    normalized = dict(settings or {})
+    normalized["focus_minutes"] = _clamp_int(
+        normalized.get("focus_minutes"),
+        DEFAULT_SETTINGS["focus_minutes"],
+        MIN_FOCUS_MINUTES,
+        MAX_FOCUS_MINUTES,
+    )
+    normalized["short_break_minutes"] = _clamp_int(
+        normalized.get("short_break_minutes"),
+        DEFAULT_SETTINGS["short_break_minutes"],
+        MIN_SHORT_BREAK_MINUTES,
+        MAX_SHORT_BREAK_MINUTES,
+    )
+    normalized["long_break_minutes"] = _clamp_int(
+        normalized.get("long_break_minutes"),
+        DEFAULT_SETTINGS["long_break_minutes"],
+        MIN_LONG_BREAK_MINUTES,
+        MAX_LONG_BREAK_MINUTES,
+    )
+    normalized["sessions_until_long_break"] = _clamp_int(
+        normalized.get("sessions_until_long_break"),
+        DEFAULT_SETTINGS["sessions_until_long_break"],
+        MIN_SESSIONS_UNTIL_LONG_BREAK,
+        MAX_SESSIONS_UNTIL_LONG_BREAK,
+    )
+    return normalized
+
+
+def completed_focus_today(sessions, today_iso=None):
+    """Count completed focus sessions recorded for the given local ISO date."""
+    target_date = today_iso or date.today().isoformat()
+    count = 0
+    for entry in sessions or ():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("date") != target_date:
+            continue
+        entry_type = entry.get("type")
+        if entry_type is None or entry_type == "focus":
+            count += 1
+    return count
+
+
+def restore_focus_count(sessions, sessions_until_long_break, today_iso=None):
+    """Restore today's in-cycle focus block count from saved session history."""
+    cycle_total = _clamp_int(
+        sessions_until_long_break,
+        DEFAULT_SETTINGS["sessions_until_long_break"],
+        MIN_SESSIONS_UNTIL_LONG_BREAK,
+        MAX_SESSIONS_UNTIL_LONG_BREAK,
+    )
+    return completed_focus_today(sessions, today_iso) % cycle_total
+
+
+def compute_dot_layout(
+    total,
+    base_dot,
+    available_width,
+    base_spacing=DOT_BASE_SPACING,
+    min_dot=DOT_MIN_SIZE,
+    min_spacing=DOT_MIN_SPACING,
+):
+    """Return (dot_size, spacing, compact) so cycle dots fit without overflow."""
+    total = max(1, int(total))
+    base_dot = max(min_dot, int(base_dot))
+    available_width = max(1, int(available_width))
+    if total * base_dot + (total - 1) * base_spacing <= available_width:
+        return base_dot, base_spacing, False
+    for spacing in range(base_spacing - 1, min_spacing - 1, -1):
+        if total * base_dot + (total - 1) * spacing <= available_width:
+            return base_dot, spacing, False
+    if total > 1:
+        max_dot = (available_width - (total - 1) * min_spacing) // total
+        if max_dot >= min_dot:
+            return min(base_dot, max_dot), min_spacing, False
+    return base_dot, base_spacing, True
 
 
 def session_stats(sessions=None):
@@ -576,7 +683,7 @@ def get_settings():
         saved_colors = saved.get("colors") or {}
         for mode in ("light", "dark"):
             merged_colors[mode].update(saved_colors.get(mode) or {})
-        return merged
+        return normalize_cycle_settings(merged)
     except Exception:
         return _default_settings()
 
@@ -584,6 +691,7 @@ def get_settings():
 def save_settings(settings):
     if not mw or not mw.col:
         return
+    settings = normalize_cycle_settings(settings)
     try:
         mw.col.conf[SETTINGS_CONF_KEY] = settings
         mw.col.setMod()
@@ -652,7 +760,13 @@ class PomodoroTimer(QObject):
         super().__init__()
         self.settings = get_settings()
         self.session_type = "focus"
-        self.focus_count = 0
+        self._state_date = date.today().isoformat()
+        self._col_loaded = bool(mw and mw.col)
+        self.focus_count = restore_focus_count(
+            get_sessions(),
+            self.settings["sessions_until_long_break"],
+            self._state_date,
+        )
         self._phase_started_at = None
         self.running = False
         self._deadline = None
@@ -660,6 +774,34 @@ class PomodoroTimer(QObject):
         self._qtimer = QTimer(self)
         self._qtimer.setInterval(1000)
         self._qtimer.timeout.connect(self._on_tick)
+
+    def sync_from_collection(self):
+        """Hydrate settings and today's completed focus count from mw.col."""
+        self.settings = get_settings()
+        self._state_date = date.today().isoformat()
+        self._col_loaded = bool(mw and mw.col)
+        if not self.running and self._phase_started_at is None:
+            self.focus_count = restore_focus_count(
+                get_sessions(),
+                self.settings["sessions_until_long_break"],
+                self._state_date,
+            )
+            self.remaining_seconds = self.phase_length_seconds()
+        self.tick.emit()
+
+    def refresh_day(self):
+        """Roll over the in-cycle counter when the local calendar date changes."""
+        today = date.today().isoformat()
+        if today == self._state_date:
+            return False
+        self._state_date = today
+        self.focus_count = restore_focus_count(
+            get_sessions(),
+            self.settings["sessions_until_long_break"],
+            today,
+        )
+        self.tick.emit()
+        return True
 
     def phase_length_seconds(self):
         minutes = {
@@ -669,9 +811,29 @@ class PomodoroTimer(QObject):
         }[self.session_type]
         return max(1, int(minutes)) * 60
 
+    def _sync_cycle_settings(self, prev_cycle):
+        """Normalize updated settings and keep in-cycle progress in bounds."""
+        self.refresh_day()
+        self.settings = normalize_cycle_settings(self.settings)
+        new_cycle = self.settings["sessions_until_long_break"]
+        if self.focus_count >= new_cycle:
+            self.focus_count = self.focus_count % new_cycle
+        elif (
+            prev_cycle != new_cycle
+            and not self.running
+            and self._phase_started_at is None
+            and self.session_type == "focus"
+        ):
+            self.focus_count = restore_focus_count(
+                get_sessions(), new_cycle, self._state_date
+            )
+
     def apply_settings(self, settings):
         """Update timer configuration and refresh idle duration immediately."""
+        prev_cycle = self.settings.get("sessions_until_long_break")
         self.settings = settings
+        if hasattr(self, "_sync_cycle_settings"):
+            self._sync_cycle_settings(prev_cycle)
         if not self.running and self._phase_started_at is None:
             self.remaining_seconds = self.phase_length_seconds()
         self.tick.emit()
@@ -679,6 +841,7 @@ class PomodoroTimer(QObject):
     def start(self):
         if self.running:
             return
+        self.refresh_day()
         beginning_phase = self.remaining_seconds >= self.phase_length_seconds()
         if self.session_type == "focus" and self._phase_started_at is None:
             self._phase_started_at = _now_iso()
@@ -700,6 +863,7 @@ class PomodoroTimer(QObject):
         self.tick.emit()
 
     def reset(self):
+        self.refresh_day()
         self.running = False
         self._deadline = None
         self._qtimer.stop()
@@ -719,6 +883,7 @@ class PomodoroTimer(QObject):
     def _on_tick(self):
         if not self.running:
             return
+        self.refresh_day()
         self._update_remaining()
         if self.remaining_seconds <= 0:
             self._complete_phase()
@@ -731,6 +896,7 @@ class PomodoroTimer(QObject):
         self.running = False
         self._deadline = None
         self._qtimer.stop()
+        self.refresh_day()
         if self.session_type == "focus":
             planned = self.settings["focus_minutes"]
             _log_session(self._phase_started_at or _now_iso(), planned, planned)
@@ -741,6 +907,7 @@ class PomodoroTimer(QObject):
         self._advance(auto_start=self.settings.get("auto_start_next_phase", True))
 
     def _advance(self, auto_start=True):
+        self.refresh_day()
         if self.session_type == "focus":
             self.focus_count += 1
             if self.focus_count >= self.settings["sessions_until_long_break"]:
@@ -767,6 +934,10 @@ def get_timer():
     global _timer
     if _timer is None:
         _timer = PomodoroTimer()
+    elif not _timer._col_loaded and mw and mw.col:
+        _timer.sync_from_collection()
+    else:
+        _timer.refresh_day()
     return _timer
 
 
@@ -1197,14 +1368,35 @@ class PomodoroIslandView(_PomoShellFrame):
             if widget:
                 widget.deleteLater()
         state = self._state
-        total = state["cycle_total"]
-        filled = min(state["focus_count"], total)
+        total = max(1, int(state["cycle_total"]))
+        filled = min(max(0, int(state["focus_count"])), total)
         icon_value = self.settings.get("icon") or DEFAULT_ICON
+        preset = self.preset
+        available_width = (
+            preset["window"][0]
+            - ISLAND_OUTER_MARGIN * 2
+            - preset["pad"][0]
+            - preset["pad"][2]
+        )
+        dot_size, dot_spacing, compact = compute_dot_layout(
+            total, preset["dot"], available_width
+        )
+        self.dots_row.setSpacing(dot_spacing)
+        if compact:
+            icon_label = QLabel()
+            icon_label.setPixmap(
+                render_icon_pixmap(_addon_root(), icon_value, self.pal["accent"], preset["dot"])
+            )
+            count_label = QLabel(f"{filled} / {total}")
+            count_label.setObjectName("pomoMeta")
+            self.dots_row.addWidget(icon_label)
+            self.dots_row.addWidget(count_label)
+            return
         for i in range(total):
             label = QLabel()
             filled_slot = i < filled
             color = self.pal["accent"] if filled_slot else self.pal["icon"]
-            label.setPixmap(render_icon_pixmap(_addon_root(), icon_value, color, self.preset["dot"]))
+            label.setPixmap(render_icon_pixmap(_addon_root(), icon_value, color, dot_size))
             if not filled_slot:
                 effect = QGraphicsOpacityEffect(label)
                 effect.setOpacity(0.35)
@@ -1245,7 +1437,12 @@ class PomodoroWidget(QDialog):
         self.setFixedSize(*get_preset(self.timer.settings)["window"])
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(
+            ISLAND_OUTER_MARGIN,
+            ISLAND_OUTER_MARGIN,
+            ISLAND_OUTER_MARGIN,
+            ISLAND_OUTER_MARGIN,
+        )
 
         self.shell = shell = PomodoroIslandView(
             self.timer.settings,
