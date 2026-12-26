@@ -5475,6 +5475,46 @@ def _sidebar_ready_section():
             "default": "",
             "control_style": "designer_color_slot",
         },
+        {
+            "id": "modern_menu_ready_warm_up_filter_mode",
+            "type": "choice",
+            "label": tr("ready_warm_up_deck_filter", "Warm up deck filter"),
+            "desc": tr(
+                "ready_warm_up_deck_filter_desc",
+                "Choose whether Warm up uses all decks, only selected decks, or excludes selected decks.",
+            ),
+            "bind": {
+                "kind": "col",
+                "key": "modern_menu_ready_warm_up_filter_mode",
+            },
+            "default": "all",
+            "advanced": False,
+            "options": [
+                {"value": "all", "label": tr("ready_warm_up_filter_all", "All decks")},
+                {"value": "include", "label": tr("ready_warm_up_filter_include", "Include")},
+                {"value": "exclude", "label": tr("ready_warm_up_filter_exclude", "Exclude")},
+            ],
+        },
+        {
+            "id": "modern_menu_ready_warm_up_decks",
+            "type": "deck_list",
+            "label": tr("ready_warm_up_decks", "Warm up decks"),
+            "desc": tr(
+                "ready_warm_up_decks_desc",
+                "Select decks to include or exclude during Warm up sessions.",
+            ),
+            "bind": {
+                "kind": "col",
+                "key": "modern_menu_ready_warm_up_decks",
+            },
+            "default": [],
+            "advanced": False,
+            "mode_field": "modern_menu_ready_warm_up_filter_mode",
+            "show_when": {
+                "field": "modern_menu_ready_warm_up_filter_mode",
+                "values": ["include", "exclude"],
+            },
+        },
     ]
     for key, label, icon in READY_TO_GO_BUTTONS:
         fields.append(_icon_field(

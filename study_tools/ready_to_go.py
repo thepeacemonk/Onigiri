@@ -8,6 +8,7 @@ selected normal deck and makes the actions safe to trigger repeatedly.
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 from typing import Any
@@ -32,6 +33,7 @@ READY_ACTIONS = {
         "query": "is:learn is:due -is:suspended",
         "deck_name": "Onigiri Ready — Warm up",
         "icon": "lucide-flame.svg",
+        "apply_warm_up_deck_filter": True,
     },
     "today": {
         "label": "Today",
@@ -53,10 +55,139 @@ INTERNAL_DECK_NAMES = frozenset(
     + [TAG_STUDY_DECK_NAME]
 )
 
+WARM_UP_FILTER_MODES = ("all", "include", "exclude")
+WARM_UP_FILTER_MODE_KEY = "modern_menu_ready_warm_up_filter_mode"
+WARM_UP_FILTER_DECKS_KEY = "modern_menu_ready_warm_up_decks"
+
 
 def is_internal_deck_name(name: Any) -> bool:
     """Return whether *name* belongs to a Ready-to-go working deck."""
     return str(name or "") in INTERNAL_DECK_NAMES
+
+
+def normalize_deck_filter_mode(value: Any) -> str:
+    """Return a valid Warm up filter mode, defaulting to ``"all"``."""
+    mode = str(value or "all").strip().lower()
+    return mode if mode in WARM_UP_FILTER_MODES else "all"
+
+
+def normalize_deck_filter_names(values: Any) -> list[str]:
+    """Deduplicate user-selected deck names and strip internal/blank entries."""
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        if not item.strip() or is_internal_deck_name(item):
+            continue
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def list_user_deck_names(col: Any = None) -> list[str]:
+    """Return sorted non-internal deck names from *col* (or ``mw.col``)."""
+    collection = col or getattr(mw, "col", None)
+    if collection is None:
+        return []
+    try:
+        items = collection.decks.all_names_and_ids()
+    except Exception:
+        return []
+    names = [
+        str(getattr(item, "name", "") or "")
+        for item in (items or ())
+    ]
+    return sorted(
+        {name for name in names if name and not is_internal_deck_name(name)},
+        key=str.casefold,
+    )
+
+
+def _quote_deck_clause(name: str, *, exclude: bool = False) -> str:
+    """Format one Anki search clause for *name* with proper quote/slash escaping."""
+    prefix = "-deck:" if exclude else "deck:"
+    return f"{prefix}{json.dumps(name, ensure_ascii=False)}"
+
+
+def build_warm_up_query(
+    base_query: str,
+    mode: Any,
+    deck_names: Any,
+    *,
+    available_deck_names: Any = None,
+) -> tuple[str, str]:
+    """Build the Warm up filtered-deck search string and status code.
+
+    Status values:
+    - ``"ok"``: proceed with the returned query.
+    - ``"no_selection"``: include mode has no configured decks.
+    - ``"missing_decks"``: include mode references only deleted/renamed decks.
+    """
+    normalized_mode = normalize_deck_filter_mode(mode)
+    if normalized_mode == "all":
+        return (base_query, "ok")
+
+    selected = normalize_deck_filter_names(deck_names)
+    if normalized_mode == "include" and not selected:
+        return ("", "no_selection")
+
+    if available_deck_names is not None:
+        available = {
+            str(name)
+            for name in available_deck_names
+            if str(name).strip() and not is_internal_deck_name(name)
+        }
+        selected = [name for name in selected if name in available]
+        if normalized_mode == "include" and not selected:
+            return ("", "missing_decks")
+
+    if normalized_mode == "exclude":
+        if not selected:
+            return (base_query, "ok")
+        clauses = " ".join(_quote_deck_clause(name, exclude=True) for name in selected)
+        return (f"{clauses} {base_query}", "ok")
+
+    if len(selected) == 1:
+        return (f"{_quote_deck_clause(selected[0])} {base_query}", "ok")
+    clauses = " OR ".join(_quote_deck_clause(name) for name in selected)
+    return (f"({clauses}) {base_query}", "ok")
+
+
+def _warm_up_query_for_collection(col: Any, base_query: str) -> tuple[str, str | None]:
+    """Resolve Warm up deck filtering from collection config and live decks."""
+    try:
+        mode = config.get_collection_config(WARM_UP_FILTER_MODE_KEY, "all", col=col)
+        selected = config.get_collection_config(WARM_UP_FILTER_DECKS_KEY, [], col=col)
+    except Exception:
+        mode, selected = "all", []
+
+    available: list[str] | None
+    try:
+        items = col.decks.all_names_and_ids()
+    except Exception:
+        available = None
+    else:
+        available = [
+            str(getattr(item, "name", "") or "")
+            for item in (items or ())
+            if str(getattr(item, "name", "") or "")
+        ]
+
+    query, status = build_warm_up_query(
+        base_query,
+        mode,
+        selected,
+        available_deck_names=available,
+    )
+    if status == "no_selection":
+        return ("", "ready_warm_up_no_decks_selected")
+    if status == "missing_decks":
+        return ("", "ready_warm_up_decks_missing")
+    return (query, None)
 
 
 def restore_internal_cards(col: Any = None) -> bool:
@@ -378,7 +509,11 @@ def _build_and_study(action: dict[str, Any]) -> None:
         if action.get("respect_daily_new_limit"):
             query, limit = _scheduled_new_inbox_spec(col)
             if limit <= 0:
-                return (None, query, 0)
+                return (None, query, 0, "ready_inbox_none_scheduled")
+        elif action.get("apply_warm_up_deck_filter"):
+            query, notice_key = _warm_up_query_for_collection(col, query)
+            if notice_key:
+                return (None, query, 0, notice_key)
         deck_id = DeckId(0)
         try:
             existing_id = col.decks.id_for_name(action["deck_name"])
@@ -387,13 +522,28 @@ def _build_and_study(action: dict[str, Any]) -> None:
                 deck_id = DeckId(existing_id)
         except Exception:
             pass
-        return (col.sched.get_or_create_filtered_deck(deck_id=deck_id), query, limit)
+        return (col.sched.get_or_create_filtered_deck(deck_id=deck_id), query, limit, None)
 
     def save_deck(result: Any) -> None:
-        deck, query, limit = result
+        deck, query, limit, notice_key = result
         if deck is None or limit <= 0:
+            if notice_key == "ready_warm_up_no_decks_selected":
+                message = tr(
+                    "ready_warm_up_no_decks_selected",
+                    "Select at least one deck for Warm up in Settings.",
+                )
+            elif notice_key == "ready_warm_up_decks_missing":
+                message = tr(
+                    "ready_warm_up_decks_missing",
+                    "None of the selected Warm up decks exist in this collection.",
+                )
+            else:
+                message = tr(
+                    "ready_inbox_none_scheduled",
+                    "No new cards scheduled for today.",
+                )
             try:
-                tooltip(tr("ready_inbox_none_scheduled", "No new cards scheduled for today."), parent=mw)
+                tooltip(message, parent=mw)
             except Exception:
                 pass
             return

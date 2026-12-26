@@ -403,6 +403,8 @@
         // A section Reset (or an external patch) replaces the whole layout
         // object, so the list rebuilds rather than nudging one row.
         if (node.__syncButtonOrder) node.__syncButtonOrder();
+      } else if (type === "deck_list") {
+        if (node.__syncDeckList) node.__syncDeckList();
       } else if (type === "font") {
         const label = node.querySelector(".osw-chip-label");
         if (label) {
@@ -456,6 +458,9 @@
           !node.contains(document.activeElement)) {
         node.__syncMessageList();
       }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".osw-deck-filter"), function (node) {
+      if (node.__syncDeckListHint) node.__syncDeckListHint();
     });
   }
 
@@ -13758,6 +13763,148 @@
     return host;
   }
 
+  function renderDeckList(field) {
+    const wrap = el("div", "osw-deck-filter");
+    wrap.setAttribute("data-field", field.id);
+    wrap.setAttribute("data-field-type", "deck_list");
+
+    const head = el("div", "osw-deck-filter-head");
+    const text = el("div", "osw-deck-filter-text");
+    text.appendChild(el("div", "osw-row-label", field.label || ""));
+    if (field.desc) text.appendChild(el("div", "osw-row-desc", field.desc));
+    head.appendChild(text);
+
+    const countBadge = el("span", "osw-deck-filter-count");
+    head.appendChild(countBadge);
+    wrap.appendChild(head);
+
+    const hint = el("div", "osw-deck-filter-hint is-hidden");
+    wrap.appendChild(hint);
+
+    const available = Array.isArray(CTX.collectionDecks)
+      ? CTX.collectionDecks.filter(function (name) { return typeof name === "string" && name.trim(); })
+      : [];
+    const availableSet = {};
+    available.forEach(function (name) { availableSet[name] = true; });
+
+    let query = "";
+    let searchInput = null;
+    if (available.length > 6) {
+      searchInput = document.createElement("input");
+      searchInput.type = "text";
+      searchInput.className = "osw-text-input osw-deck-filter-search";
+      searchInput.placeholder = str("ready_warm_up_decks_search", "Filter decks…");
+      searchInput.setAttribute("aria-label", searchInput.placeholder);
+      searchInput.addEventListener("input", function () {
+        query = String(searchInput.value || "").trim().toLowerCase();
+        renderItems();
+      });
+      wrap.appendChild(searchInput);
+    }
+
+    const list = el("div", "osw-deck-filter-list");
+    list.setAttribute("role", "group");
+    if (field.label) list.setAttribute("aria-label", field.label);
+    wrap.appendChild(list);
+
+    function currentSelection() {
+      const raw = values[field.id];
+      if (!Array.isArray(raw)) return [];
+      const seen = {};
+      const out = [];
+      raw.forEach(function (name) {
+        if (typeof name !== "string" || !name.trim() || seen[name]) return;
+        seen[name] = true;
+        out.push(name);
+      });
+      return out;
+    }
+
+    function updateHint() {
+      const selected = currentSelection();
+      if (selected.length === 0) {
+        countBadge.textContent = str("ready_warm_up_decks_selected_none", "None selected");
+      } else {
+        countBadge.textContent = str("ready_warm_up_decks_selected_count", "{n} selected")
+          .replace("{n}", String(selected.length));
+      }
+      const modeField = field.modeField || "";
+      const activeMode = modeField ? values[modeField] : "";
+      const showIncludeHint = activeMode === "include" && selected.length === 0;
+      hint.textContent = showIncludeHint
+        ? str("ready_warm_up_no_decks_selected", "Select at least one deck for Warm up in Settings.")
+        : "";
+      hint.classList.toggle("is-hidden", !showIncludeHint);
+    }
+
+    function renderItems() {
+      const selected = currentSelection();
+      const selectedSet = {};
+      selected.forEach(function (name) { selectedSet[name] = true; });
+
+      const missing = selected.filter(function (name) { return !availableSet[name]; });
+      const entries = available.map(function (name) {
+        return { name: name, missing: false };
+      }).concat(missing.map(function (name) {
+        return { name: name, missing: true };
+      }));
+
+      list.innerHTML = "";
+      if (!entries.length) {
+        list.appendChild(el("div", "osw-deck-filter-empty",
+          str("ready_warm_up_decks_empty", "No decks available.")));
+        updateHint();
+        return;
+      }
+
+      const filtered = query
+        ? entries.filter(function (entry) { return entry.name.toLowerCase().indexOf(query) !== -1; })
+        : entries;
+
+      if (!filtered.length) {
+        list.appendChild(el("div", "osw-deck-filter-empty",
+          str("ready_warm_up_decks_no_match", "No decks match your search.")));
+        updateHint();
+        return;
+      }
+
+      filtered.forEach(function (entry) {
+        const row = document.createElement("label");
+        row.className = "osw-deck-filter-item" + (entry.missing ? " is-missing" : "");
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "osw-deck-filter-check";
+        checkbox.checked = !!selectedSet[entry.name];
+        checkbox.addEventListener("change", function () {
+          const next = currentSelection().filter(function (name) { return name !== entry.name; });
+          if (checkbox.checked) next.push(entry.name);
+          setValue(field.id, next, { keepDom: true });
+          updateHint();
+          if (entry.missing && !checkbox.checked) renderItems();
+        });
+
+        const nameEl = el("span", "osw-deck-filter-name", entry.name);
+        nameEl.title = entry.name;
+        row.appendChild(checkbox);
+        row.appendChild(nameEl);
+
+        if (entry.missing) {
+          row.appendChild(el("span", "osw-deck-filter-missing",
+            str("ready_warm_up_decks_missing_tag", "Missing")));
+        }
+
+        list.appendChild(row);
+      });
+      updateHint();
+    }
+
+    wrap.__syncDeckList = renderItems;
+    wrap.__syncDeckListHint = updateHint;
+    renderItems();
+    return wrap;
+  }
+
   const FIELD_RENDERERS = {
     oneko_bed_preview: renderOnekoBedPreview,
     oneko_presets: renderOnekoPresets,
@@ -13770,6 +13917,7 @@
     scenario_picker: renderScenarioPicker,
     message_list: renderMessageList,
     button_order: renderButtonOrder,
+    deck_list: renderDeckList,
     image: renderImage,
     image_list: renderImageList,
     color_pair: renderColorPair,
