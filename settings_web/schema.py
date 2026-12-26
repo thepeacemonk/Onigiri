@@ -2978,6 +2978,14 @@ def _reviewer_bottom_bar_section():
             ],
         },
         {
+            "id": "bbar_show_answer_counts", "type": "toggle",
+            "head": False,
+            "label": tr("show_answer_counts_label", "Show counts on Show Answer"),
+            "bind": {"kind": "config", "key": "onigiri_reviewer_show_answer_counts"},
+            "default": True,
+            "show_when": {"field": "bbar_stattxt_mode", "values": ["fixed"]},
+        },
+        {
             "id": "bbar_timer_position", "type": "choice",
             "head": False,
             "label": tr("timer_position_label", "Timer Position"),

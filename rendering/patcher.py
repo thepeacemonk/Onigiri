@@ -8815,6 +8815,9 @@ def generate_reviewer_buttons_css(conf):
     stattxt_mode = conf.get("onigiri_reviewer_stattxt_mode", "hover")
     if stattxt_mode not in {"hover", "inverted", "fixed", "off"}:
         stattxt_mode = "hover"
+    # Only Fixed mode can hide Show Answer counts while keeping intervals always
+    # visible; hover/inverted rely on the counts panel for their swap state.
+    show_answer_counts = True if stattxt_mode != "fixed" else bool(conf.get("onigiri_reviewer_show_answer_counts", True))
     interval_visible = stattxt_mode != "off"
     interval_color_light = conf.get("onigiri_reviewer_stattxt_color_light", "#666666")
     interval_color_dark = conf.get("onigiri_reviewer_stattxt_color_dark", "#aaaaaa")
@@ -9537,6 +9540,7 @@ def generate_reviewer_buttons_css(conf):
         (function() {
             const ANSWER_LABELS = __ONIGIRI_ANSWER_LABELS__;
             const ONIGIRI_TIMER_POSITION = "__ONIGIRI_TIMER_POSITION__";
+            const ONIGIRI_SHOW_ANSWER_COUNTS = __ONIGIRI_SHOW_ANSWER_COUNTS__;
             const ONIGIRI_SHOW_ANSWER_LABEL = __ONIGIRI_SHOW_ANSWER_LABEL__;
             // Anki's native New/Learn/Review counts node lives inside the Show
             // Answer button and is only scraped successfully once per card (any
@@ -9884,7 +9888,8 @@ def generate_reviewer_buttons_css(conf):
                 const timerNode = findOnigiriNativeTimerNode();
                 nativeTimer = timerNode;
                 const timerText = timerNode ? cleanText(timerNode.textContent) : '';
-                const stats = collectPreAnswerCounts(timerNode, timerText);
+                const rawStats = collectPreAnswerCounts(timerNode, timerText);
+                const stats = ONIGIRI_SHOW_ANSWER_COUNTS ? rawStats : [];
 
                 // "off" hides the timer entirely: no pill inside the Show Answer
                 // button and no standalone button in the bottom bar. The native
@@ -9930,7 +9935,7 @@ def generate_reviewer_buttons_css(conf):
                     if (showButton) {
                         showButton.classList.remove('onigiri-has-pre-answer-counts');
                         const counts = showButton.querySelector('.onigiri-pre-answer-counts');
-                        if (counts && !showButton.querySelector('.onigiri-count-pill')) counts.remove();
+                        if (counts && (!ONIGIRI_SHOW_ANSWER_COUNTS || !showButton.querySelector('.onigiri-count-pill'))) counts.remove();
                     }
                     return;
                 }
@@ -10123,6 +10128,7 @@ def generate_reviewer_buttons_css(conf):
             _pre_answer_counts_script
             .replace("__ONIGIRI_TIMER_POSITION__", timer_position)
             .replace("__ONIGIRI_STATS_MODE__", stattxt_mode)
+            .replace("__ONIGIRI_SHOW_ANSWER_COUNTS__", "true" if show_answer_counts else "false")
             .replace("__ONIGIRI_ANSWER_LABELS__", json.dumps({str(index): tr_at(key) for index, key in enumerate(("again_label", "hard_label", "good_label", "easy_label"), 1)}))
             .replace("__ONIGIRI_SHOW_ANSWER_LABEL__", json.dumps(tr_at("show_answer_label")))
         )
@@ -10175,7 +10181,7 @@ def generate_reviewer_buttons_css(conf):
         }}
         #outer > table > tbody > tr {{
             box-sizing: border-box !important;
-            padding: 6px 0 18px !important;
+            padding: 12px 0 !important;
         }}
         #outer > table > tbody > tr > td {{
             padding-top: 0 !important;
