@@ -82,10 +82,10 @@ def apply_drag_drop(payload: Mapping[str, Any]) -> bool:
     if not final_order:
         return False
 
-    mw.col.conf["onigiri_sort_mode"] = "custom"
-    mw.col.conf["onigiri_deck_sort"] = "custom"
-    mw.col.conf["onigiri_custom_deck_order"] = final_order
-    mw.col.setMod()
+    from ..core import config as _onigiri_config
+    _onigiri_config.set_collection_config("onigiri_sort_mode", "custom")
+    _onigiri_config.set_collection_config("onigiri_deck_sort", "custom")
+    _onigiri_config.set_collection_config("onigiri_custom_deck_order", final_order)
     return True
 
 

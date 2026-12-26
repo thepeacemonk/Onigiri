@@ -17959,6 +17959,7 @@
     // New content means a new scrollHeight, so the bottom fade has to be
     // recomputed even though the scroll position went back to the top.
     refreshEdgeFades();
+    if (typeof syncProfileContextTimer === "function") syncProfileContextTimer();
   }
 
   // ── search ─────────────────────────────────────────────────────────────────
@@ -18373,6 +18374,14 @@
   applyRail(false);
   applySettingsComplexity(false);
   setStatus("idle");
+  var profileContextTimer = 0;
+  function syncProfileContextTimer() {
+    if (document.hidden || currentPage !== "profile") {
+      if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
+    } else if (!profileContextTimer) {
+      profileContextTimer = setInterval(refreshLiveProfileContext, 5000);
+    }
+  }
   if (currentPage) showPage(currentPage);
 
   window.onigiriSettings = {
@@ -18433,24 +18442,19 @@
       if (linked) setValue(linked.darkField, next);
     }
   };
-  let profileContextTimer = 0;
-  function syncProfileContextTimer() {
-    if (document.hidden) {
-      if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
-    } else if (!profileContextTimer) {
-      profileContextTimer = setInterval(refreshLiveProfileContext, 5000);
-    }
-  }
   syncProfileContextTimer();
   document.addEventListener("visibilitychange", syncProfileContextTimer);
-  window.addEventListener("focus", refreshLiveProfileContext);
+  function onWindowFocusProfileRefresh() {
+    if (currentPage === "profile") refreshLiveProfileContext();
+  }
+  window.addEventListener("focus", onWindowFocusProfileRefresh);
   window.addEventListener("pagehide", function () {
     if (profileContextTimer) { clearInterval(profileContextTimer); profileContextTimer = 0; }
     stopWidgetGridBackgroundSync();
     if (tabbedFitObserver) { tabbedFitObserver.disconnect(); tabbedFitObserver = null; }
     activeFitTabs = null;
     document.removeEventListener("visibilitychange", syncProfileContextTimer);
-    window.removeEventListener("focus", refreshLiveProfileContext);
+    window.removeEventListener("focus", onWindowFocusProfileRefresh);
     disposeSubtree(null);
   }, { once: true });
   // Qt checks this marker after loadFinished. Removing the HTML guard first

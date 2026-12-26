@@ -16,20 +16,100 @@ def default_reviewer_dock_mode():
     return "island" if uses_kioku_webviews() else "static"
 
 
+_CONFIG_REVISION = 0
+_COL_CONFIG_MISSING = object()
+_COL_CONFIG_CACHE_COL_ID = None
+_COL_CONFIG_CACHE = {}
+_COL_CONFIG_PRELOADED = False
+
+
+def get_config_revision() -> int:
+    """Monotonic revision bumped on any add-on or collection config change."""
+    return _CONFIG_REVISION
+
+
+def bump_config_revision() -> int:
+    global _CONFIG_REVISION
+    _CONFIG_REVISION += 1
+    return _CONFIG_REVISION
+
+
+def invalidate_collection_config_cache() -> None:
+    """Drop cached collection config values and bump the render revision."""
+    global _COL_CONFIG_CACHE_COL_ID, _COL_CONFIG_PRELOADED
+    _COL_CONFIG_CACHE.clear()
+    _COL_CONFIG_CACHE_COL_ID = None
+    _COL_CONFIG_PRELOADED = False
+    bump_config_revision()
+
+
+def _preload_collection_config(collection) -> bool:
+    """Bulk-load the collection's config table in one SQLite query.
+
+    Anki's `col.get_config(key)` crosses Python -> Rust FFI -> SQLite per key,
+    and Onigiri reads 200-400+ keys across a single deck-browser render or
+    Settings open. One bulk read eliminates hundreds of roundtrips while
+    falling back seamlessly to per-key `col.get_config` on older schemas.
+    """
+    db = getattr(collection, "db", None)
+    if db is None:
+        return False
+    try:
+        # CAST(val AS TEXT) ensures Anki's Rust SQLite bridge returns UTF-8
+        # strings instead of serializing BLOB columns as JSON arrays of u8 ints.
+        rows = db.all("SELECT key, CAST(val AS TEXT) FROM config")
+    except Exception:
+        return False
+    loaded = {}
+    for row in rows:
+        try:
+            k, raw = row[0], row[1]
+            if isinstance(raw, (bytes, bytearray)):
+                raw = raw.decode("utf-8")
+            elif isinstance(raw, list):
+                raw = bytes(raw).decode("utf-8")
+            if not isinstance(raw, str):
+                continue
+            loaded[k] = json.loads(raw)
+        except Exception:
+            continue
+    _COL_CONFIG_CACHE.clear()
+    _COL_CONFIG_CACHE.update(loaded)
+    return True
+
+
+def _ensure_col_cache(collection) -> None:
+    global _COL_CONFIG_CACHE_COL_ID, _COL_CONFIG_PRELOADED
+    col_id = id(collection)
+    if _COL_CONFIG_CACHE_COL_ID != col_id:
+        _COL_CONFIG_CACHE.clear()
+        _COL_CONFIG_CACHE_COL_ID = col_id
+        _COL_CONFIG_PRELOADED = _preload_collection_config(collection)
+
+
 def get_collection_config(key, default=None, col=None):
     """Read add-on collection state without Anki's legacy-conf warnings."""
     collection = col or getattr(mw, "col", None)
     if collection is None:
         return default
+    _ensure_col_cache(collection)
+    cached = _COL_CONFIG_CACHE.get(key, _COL_CONFIG_MISSING)
+    if cached is not _COL_CONFIG_MISSING:
+        if cached is None:
+            return default
+        return copy.deepcopy(cached) if isinstance(cached, (dict, list)) else cached
+    if _COL_CONFIG_PRELOADED:
+        return default
     try:
         value = collection.get_config(key)
-        return default if value is None else value
     except (AttributeError, TypeError):
         # Compatibility only for Anki versions predating Collection.get_config.
         try:
-            return collection.conf.get(key, default)
+            value = collection.conf.get(key, None)
         except Exception:
             return default
+    _COL_CONFIG_CACHE[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+    return default if value is None else value
 
 
 def themed_icon_color(key, dark=None):
@@ -49,16 +129,22 @@ def set_collection_config(key, value, col=None):
     collection = col or getattr(mw, "col", None)
     if collection is None:
         return
+    written = False
     try:
         collection.set_config(key, value)
-        return
+        written = True
     except (AttributeError, TypeError):
-        pass
-    try:
-        collection.conf[key] = value
-        collection.setMod()
-    except Exception:
-        pass
+        try:
+            collection.conf[key] = value
+            if hasattr(collection, "setMod"):
+                collection.setMod()
+            written = True
+        except Exception:
+            pass
+    if written:
+        if _COL_CONFIG_CACHE_COL_ID == id(collection):
+            _COL_CONFIG_CACHE[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+        bump_config_revision()
 
 
 def effective_night_mode(conf=None):
@@ -1430,6 +1516,7 @@ def invalidate_config_cache():
     _CONFIG_CACHE_KEY = None
     _CONFIG_CACHE_PROFILE = None
     _CONFIG_STAT_CHECKED_AT = 0.0
+    bump_config_revision()
 
 
 def _config_cache_key():
@@ -1458,6 +1545,7 @@ def _cached_config():
     if _CONFIG_CACHE is None or key != _CONFIG_CACHE_KEY:
         _CONFIG_CACHE = _build_config()
         _CONFIG_CACHE_KEY = key
+        bump_config_revision()
     _CONFIG_CACHE_PROFILE = profile
     return _CONFIG_CACHE
 

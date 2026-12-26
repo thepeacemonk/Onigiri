@@ -89,8 +89,8 @@ def _save_plans(plans: list) -> None:
     if not mw or not mw.col:
         return
     try:
-        mw.col.conf[PREP_STATION_CONF_KEY] = plans
-        mw.col.setMod()
+        from ..core import config as _onigiri_config
+        _onigiri_config.set_collection_config(PREP_STATION_CONF_KEY, plans)
     except Exception as e:
         print(f"Prep Station: save error: {e}")
     _invalidate_plan_pace_cache()

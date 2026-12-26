@@ -815,74 +815,130 @@ def _generate_action_icons_css(conf: dict, addon_package: str) -> str:
 
 # --- Helper functions (copied from patcher.py for self-containment) ---
 
+_PROFILE_ICON_URL_CACHE: dict = {}
+_PROFILE_ICON_URL_CACHE_MAX = 64
+
+
+def _resolve_profile_icon_url(addon_package: str, icon_value: str) -> str:
+    """Resolve a profile picture icon key to its /_addons URL (matching settings.js)."""
+    raw = str(icon_value or "").strip()
+    if not raw or raw.startswith("emoji:"):
+        return ""
+    cache_key = (addon_package, raw)
+    cached = _PROFILE_ICON_URL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    from urllib.parse import quote as _url_quote
+
+    is_system = raw.startswith("system:")
+    icon_name = os.path.basename(raw[7:] if is_system else raw)
+    if not icon_name:
+        return ""
+
+    addon_dir = mw.addonManager.addonsFolder(addon_package)
+    if is_system:
+        candidates = (
+            ("system_files", "system_icons", "available_for_users"),
+            ("system_files", "system_icons", "unavailable_for_users"),
+            ("system_files", "system_icons"),
+        )
+    else:
+        candidates = (
+            ("user_files", "icons"),
+            ("user_files", "custom_deck_icons"),
+            ("system_files", "system_icons", "available_for_users"),
+            ("system_files", "system_icons", "unavailable_for_users"),
+        )
+
+    url = ""
+    encoded_name = _url_quote(icon_name, safe="")
+    for rel_parts in candidates:
+        candidate_path = os.path.join(addon_dir, *rel_parts, icon_name)
+        if os.path.isfile(candidate_path):
+            rel_url = "/".join(rel_parts)
+            url = f"/_addons/{addon_package}/{rel_url}/{encoded_name}"
+            break
+
+    if url:
+        if len(_PROFILE_ICON_URL_CACHE) >= _PROFILE_ICON_URL_CACHE_MAX:
+            _PROFILE_ICON_URL_CACHE.pop(next(iter(_PROFILE_ICON_URL_CACHE)))
+        _PROFILE_ICON_URL_CACHE[cache_key] = url
+    return url
+
+
 def _get_profile_pic_html(user_name: str, addon_package: str, css_class: str = "profile-pic") -> str:
+    """Generate profile picture HTML matching Onigiri Settings preview."""
     is_dark = config.effective_night_mode()
-    mode = _col_conf_get("modern_menu_profile_picture_mode", "image")
+    mode = _col_conf_get("modern_menu_profile_picture_mode", "image") or "image"
     dynamic = bool(_col_conf_get("modern_menu_profile_picture_dynamic_mode", True))
     theme_key = "dark" if is_dark else "light"
-    color = _col_conf_get(f"modern_menu_profile_picture_color_{theme_key}", "#B8BDC3" if is_dark else "#8CACB4") if dynamic else _col_conf_get("modern_menu_profile_picture_color_light", "#8CACB4")
+    default_color = "#B8BDC3" if (dynamic and is_dark) else "#8CACB4"
+    color_key = f"modern_menu_profile_picture_color_{theme_key}" if dynamic else "modern_menu_profile_picture_color_light"
+    color = str(_col_conf_get(color_key, default_color) or default_color)
     if mode == "accent":
         color = "var(--accent-color)"
-    
+
+    try:
+        raw_opacity = _col_conf_get("modern_menu_profile_picture_opacity", 100)
+        opacity_pct = max(0.0, min(100.0, float(100 if raw_opacity is None else raw_opacity)))
+    except (TypeError, ValueError):
+        opacity_pct = 100.0
+    opacity_style = f" opacity: {opacity_pct / 100.0:.3g};" if opacity_pct < 100.0 else ""
+
     if mode in {"accent", "custom"}:
         content = html.escape((user_name[:1] or "U").upper(), quote=False)
-        if mode in {"accent", "custom"}:
-            content_type = _col_conf_get("modern_menu_profile_picture_content_type", "letter")
-            letter = str(_col_conf_get("modern_menu_profile_picture_letter", "") or "").strip()
-            if content_type == "letter" and letter == "...":
-                content = ""
-            elif content_type == "letter" and letter:
-                content = html.escape(letter.upper(), quote=False)
-            elif content_type == "icon":
-                icon_value = str(_col_conf_get("modern_menu_profile_picture_icon", "system:onigiri.svg") or "")
-                if icon_value.startswith("emoji:") and icon_value[6:]:
-                    content = html.escape(icon_value[6:], quote=False)
-                else:
-                    icon_name = os.path.basename(
-                        icon_value[7:] if icon_value.startswith("system:") else icon_value
+        extra_class = ""
+        content_type = _col_conf_get("modern_menu_profile_picture_content_type", "letter") or "letter"
+        letter = str(_col_conf_get("modern_menu_profile_picture_letter", "") or "").strip()
+        if content_type == "letter" and letter == "...":
+            content = ""
+        elif content_type == "letter" and letter:
+            content = html.escape(letter.upper(), quote=False)
+        elif content_type == "icon":
+            raw_icon = str(_col_conf_get("modern_menu_profile_picture_icon", "system:onigiri.svg") or "").strip()
+            icon_value = raw_icon or "system:onigiri.svg"
+            if icon_value.startswith("emoji:") and icon_value[6:]:
+                content = html.escape(icon_value[6:], quote=False)
+                extra_class = " is-avatar-emoji"
+            else:
+                icon_url = _resolve_profile_icon_url(addon_package, icon_value)
+                if icon_url:
+                    safe_url = html.escape(icon_url, quote=True)
+                    icon_color_key = (
+                        f"modern_menu_profile_picture_icon_color_{theme_key}"
+                        if dynamic
+                        else "modern_menu_profile_picture_icon_color_light"
                     )
-                    addon_dir = mw.addonManager.addonsFolder(addon_package)
-                    if icon_value.startswith("system:"):
-                        icon_path = os.path.join(
-                            addon_dir, "system_files", "system_icons",
-                            "available_for_users", icon_name,
-                        )
-                        icon_url = (
-                            f"/_addons/{addon_package}/system_files/system_icons/"
-                            f"available_for_users/{icon_name}"
-                        )
-                    else:
-                        icon_path = os.path.join(addon_dir, "user_files", "icons", icon_name)
-                        icon_url = f"/_addons/{addon_package}/user_files/icons/{icon_name}"
-                    if icon_name and os.path.isfile(icon_path):
-                        safe_url = html.escape(icon_url, quote=True)
-                        icon_color = (
-                            _col_conf_get(
-                                f"modern_menu_profile_picture_icon_color_{theme_key}",
-                                "#FFFFFF",
-                            )
-                            if dynamic
-                            else _col_conf_get("modern_menu_profile_picture_icon_color_light", "#FFFFFF")
-                        )
-                        content = (
-                            '<span class="profile-pic-generated-icon" '
-                            f'style="color: {icon_color}; -webkit-mask-image: url(\'{safe_url}\'); '
-                            f'mask-image: url(\'{safe_url}\')"></span>'
-                        )
-        return f'<span class="{css_class} profile-pic-generated" style="background-color: {color}">{content}</span>'
+                    icon_color = str(_col_conf_get(icon_color_key, "#FFFFFF") or "#FFFFFF")
+                    content = (
+                        '<span class="profile-pic-generated-icon" '
+                        f'style="color: {icon_color}; -webkit-mask-image: url(\'{safe_url}\'); '
+                        f'mask-image: url(\'{safe_url}\')"></span>'
+                    )
+        return (
+            f'<span class="{css_class} profile-pic-generated{extra_class}" '
+            f'style="background-color: {color};{opacity_style}">{content}</span>'
+        )
 
     if dynamic:
-        profile_pic_filename = _col_conf_get(f"modern_menu_profile_picture_{theme_key}", "") or _col_conf_get("modern_menu_profile_picture", "")
+        profile_pic_filename = (
+            _col_conf_get(f"modern_menu_profile_picture_{theme_key}", "")
+            or _col_conf_get("modern_menu_profile_picture", "")
+        )
     else:
         profile_pic_filename = _col_conf_get("modern_menu_profile_picture", "")
 
-    if profile_pic_filename and os.path.exists(os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile", profile_pic_filename)):
-        pic_url = f"/_addons/{addon_package}/user_files/profile/{profile_pic_filename}"
+    if profile_pic_filename and os.path.exists(
+        os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile", profile_pic_filename)
+    ):
+        from urllib.parse import quote as _url_quote
+        pic_url = f"/_addons/{addon_package}/user_files/profile/{_url_quote(str(profile_pic_filename), safe='')}"
     else:
-        default_pic = "onigiri-san.webp"
-        pic_url = f"/_addons/{addon_package}/system_files/profile_default/{default_pic}"
+        pic_url = f"/_addons/{addon_package}/system_files/profile_default/onigiri-san.webp"
 
-    return f'<img src="{pic_url}" class="{css_class}">'
+    style_attr = f' style="{opacity_style.strip()}"' if opacity_style else ""
+    return f'<img src="{pic_url}" class="{css_class}"{style_attr}>'
 
 
 def _chip_color_to_css(color: str) -> str:

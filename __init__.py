@@ -217,7 +217,8 @@ def quiet_state_change_css() -> str:
     """
 
 _WEB_ASSET_VERSION_CACHE = {}
-_WEB_ASSET_STAT_TTL = 2.0
+_WEB_ASSET_STAT_TTL = 5.0
+_WEB_ASSET_CACHE_MAX = 128
 
 
 def versioned_web_asset(filename: str) -> str:
@@ -235,6 +236,8 @@ def versioned_web_asset(filename: str) -> str:
         url = f"{web_assets_root}/{filename}?v={version}"
     except OSError:
         url = f"{web_assets_root}/{filename}"
+    if len(_WEB_ASSET_VERSION_CACHE) >= _WEB_ASSET_CACHE_MAX:
+        _WEB_ASSET_VERSION_CACHE.clear()
     _WEB_ASSET_VERSION_CACHE[filename] = (now, url)
     return url
 
@@ -503,12 +506,12 @@ def inject_menu_files(web_content, context):
             web_content.head += f'<script src="{versioned_web_asset("injector.js")}"></script>'
         web_content.head += f'<script src="{versioned_web_asset("engine.js")}"></script>'
         web_content.head += f'<script src="{versioned_web_asset("MagneticSelect.js")}"></script>'
-        web_content.head += f'<script src="{web_assets_root}/icon_modal.js"></script>'
-        web_content.head += f'<script src="{web_assets_root}/rename_dialog.js"></script>'
-        web_content.head += f'<script src="{versioned_web_asset("move_to_dialog.js")}"></script>'
-        web_content.head += f'<script src="{web_assets_root}/add_subdeck_dialog.js"></script>'
-        web_content.head += f'<script src="{web_assets_root}/create_deck_dialog.js"></script>'
-        web_content.head += f'<script src="{web_assets_root}/delete_deck_dialog.js"></script>'
+        web_content.head += f'<script defer src="{web_assets_root}/icon_modal.js"></script>'
+        web_content.head += f'<script defer src="{web_assets_root}/rename_dialog.js"></script>'
+        web_content.head += f'<script defer src="{versioned_web_asset("move_to_dialog.js")}"></script>'
+        web_content.head += f'<script defer src="{web_assets_root}/add_subdeck_dialog.js"></script>'
+        web_content.head += f'<script defer src="{web_assets_root}/create_deck_dialog.js"></script>'
+        web_content.head += f'<script defer src="{web_assets_root}/delete_deck_dialog.js"></script>'
         if not is_shima:
             web_content.head += f'<script src="{versioned_web_asset("Particles.js")}"></script>'
             web_content.head += f'<script src="{versioned_web_asset("heatmap.js")}"></script>'
@@ -1078,6 +1081,8 @@ def on_profile_did_open():
     Runs when a profile is successfully loaded.
     Logic that requires access to `mw.col` (collection/database/config) goes here.
     """
+    config.invalidate_collection_config_cache()
+    patcher.clear_render_caches()
     # Register Allo Variable (the add-on's default typeface) into Qt so native
     # dialogs that set font-family: 'Allo Variable' in QSS resolve it.
     try:
@@ -1315,6 +1320,8 @@ def on_sync_will_start():
 
 def on_sync_did_finish():
     """Refresh Anki's collection sync indicator."""
+    config.invalidate_collection_config_cache()
+    patcher.clear_render_caches()
     if hasattr(patcher, "invalidate_sync_status_cache"):
         patcher.invalidate_sync_status_cache()
     update_sync_status_indicator(force=True)
@@ -1384,16 +1391,23 @@ def on_onigiri_media_sync_progress(progress):
         print(f"Onigiri Sync: could not open the media snapshot: {exc}")
 
 
-def on_state_change(new_state, old_state):
-    """Called when Anki's state changes - update sync indicator."""
-    _close_kome_inline_embeds()
-    update_sync_status_indicator()
-    # Leaving a screen is a natural, cheap moment to land the game-state
-    # writes that were queued while answering cards.
+def _flush_pending_deferred():
     try:
         safe_storage.flush_pending()
     except Exception as e:
         print(f"[Onigiri] storage flush failed: {e}")
+
+
+def on_state_change(new_state, old_state):
+    """Called when Anki's state changes - update sync indicator."""
+    _close_kome_inline_embeds()
+    update_sync_status_indicator()
+    # Defer game-state fsync/backup rotation to the next event-loop turn so
+    # screen transitions paint immediately without disk-I/O stutter.
+    try:
+        QTimer.singleShot(0, _flush_pending_deferred)
+    except Exception:
+        _flush_pending_deferred()
       
 def on_deck_browser_will_show(deck_browser: DeckBrowser):
     """
@@ -1422,12 +1436,22 @@ def _storage_mirror_on_close():
     manual reinstall or someone deleting the add-on folder.
     """
     _close_kome_inline_embeds(clear_caches=True)
-    pomo_mod = sys.modules.get(f"{__name__}.study_tools.pomodoro")
-    if pomo_mod is not None and hasattr(pomo_mod, "cleanup_on_profile_close"):
-        try:
-            pomo_mod.cleanup_on_profile_close()
-        except Exception as e:
-            print(f"[Onigiri] pomodoro cleanup failed: {e}")
+    _WEB_ASSET_VERSION_CACHE.clear()
+    config.invalidate_collection_config_cache()
+    patcher.clear_render_caches()
+    for mod_suffix, fn_name in (
+        ("study_tools.pomodoro", "cleanup_on_profile_close"),
+        ("bento_widgets.berry", "stop_polling"),
+        ("settings_web.render", "clear_transient_caches"),
+        ("api.widget_settings", "clear_image_uri_cache"),
+    ):
+        mod = sys.modules.get(f"{__name__}.{mod_suffix}")
+        fn = getattr(mod, fn_name, None) if mod is not None else None
+        if callable(fn):
+            try:
+                fn()
+            except Exception as e:
+                print(f"[Onigiri] {mod_suffix}.{fn_name} failed: {e}")
     try:
         safe_storage.flush_pending()
     except Exception as e:
@@ -1632,6 +1656,8 @@ gui_hooks.operation_did_execute.append(lambda *args: update_sync_status_indicato
 # Update sync status when sync status changes
 gui_hooks.sync_will_start.append(on_sync_will_start)
 gui_hooks.deck_browser_will_show_options_menu.append(on_deck_options_shown)
+gui_hooks.state_did_undo.append(lambda *args: config.invalidate_collection_config_cache())
+gui_hooks.theme_did_change.append(lambda *args: config.bump_config_revision())
 # Menu styling disabled per user request
 # gui_hooks.theme_did_change.append(patcher.apply_menu_styling)
 mw.addonManager.setWebExports(__name__, r"(.*)")

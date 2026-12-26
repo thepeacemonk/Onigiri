@@ -849,14 +849,28 @@ def refresh_devices_async():
     mw.taskman.run_in_background(lambda: get_devices(max_age=0), on_done)
 
 
+def stop_polling():
+    global _poll_timer
+    if _poll_timer is not None:
+        try:
+            _poll_timer.stop()
+            _poll_timer.deleteLater()
+        except Exception:
+            pass
+        _poll_timer = None
+    _ICONS_CACHE.clear()
+
+
 def _on_poll_timer():
-    if getattr(mw, "state", "") != "deckBrowser" or mw.isMinimized() or not mw.isActiveWindow():
-        return
     from ..core import config as onigiri_config
 
     grid = (onigiri_config.get_config_readonly().get("onigiriWidgetLayout", {}) or {}).get("grid", {})
-    if "berry" in grid:
-        refresh_devices_async()
+    if "berry" not in grid:
+        stop_polling()
+        return
+    if getattr(mw, "state", "") != "deckBrowser" or mw.isMinimized() or not mw.isActiveWindow():
+        return
+    refresh_devices_async()
 
 
 def _start_polling():

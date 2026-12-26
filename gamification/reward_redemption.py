@@ -133,6 +133,7 @@ class RewardCodeDialog(QDialog):
         self.setWindowTitle(tr("redeem_reward_title"))
         self.setFixedWidth(430)
         self.setModal(True)
+        self.finished.connect(self.deleteLater)
         self._setup_ui()
 
     def _setup_ui(self) -> None:

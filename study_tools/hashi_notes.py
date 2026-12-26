@@ -151,8 +151,8 @@ def _write_all(notes):
     if not mw or not mw.col:
         return
     try:
-        mw.col.conf[CONF_KEY] = notes
-        mw.col.setMod()
+        from ..core import config as _onigiri_config
+        _onigiri_config.set_collection_config(CONF_KEY, notes)
     except Exception as e:
         print(f"Hashi Notes: save error: {e}")
 
@@ -369,8 +369,8 @@ def _write_groups(groups):
     if not mw or not mw.col:
         return
     try:
-        mw.col.conf[CONF_GROUPS_KEY] = groups
-        mw.col.setMod()
+        from ..core import config as _onigiri_config
+        _onigiri_config.set_collection_config(CONF_GROUPS_KEY, groups)
     except Exception as e:
         print(f"Hashi Notes: group save error: {e}")
 

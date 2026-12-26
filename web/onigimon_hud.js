@@ -1984,7 +1984,7 @@
     );
   }
 
-  document.addEventListener("keydown", (event) => {
+  function onHudKeydown(event) {
     if (!enabled) return;
     if (event.key === "Escape" && inspectSide) {
       closeSpriteInspect();
@@ -2005,9 +2005,9 @@
     } else {
       renderVisibility();
     }
-  });
+  }
 
-  document.addEventListener("pointerdown", (event) => {
+  function onHudPointerdown(event) {
     if (!bagOpen || !els) return;
     const path = typeof event.composedPath === "function" ? event.composedPath() : [];
     if (
@@ -2019,14 +2019,29 @@
     }
     bagOpen = false;
     renderBagVisibility();
-  });
+  }
+
+  function onHudResize() {
+    if (els && customPosition) {
+      applyShellPosition();
+    }
+  }
+
+  function cleanupGlobalHudListeners() {
+    document.removeEventListener("keydown", onHudKeydown);
+    document.removeEventListener("pointerdown", onHudPointerdown);
+    if (typeof window.removeEventListener === "function") {
+      window.removeEventListener("resize", onHudResize);
+    }
+    clear();
+  }
+
+  document.addEventListener("keydown", onHudKeydown);
+  document.addEventListener("pointerdown", onHudPointerdown);
 
   if (typeof window.addEventListener === "function") {
-    window.addEventListener("resize", () => {
-      if (els && customPosition) {
-        applyShellPosition();
-      }
-    });
+    window.addEventListener("resize", onHudResize, { passive: true });
+    window.addEventListener("pagehide", cleanupGlobalHudListeners, { once: true });
   }
 
   if (enabled) {

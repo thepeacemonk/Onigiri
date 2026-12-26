@@ -46,7 +46,7 @@ from . import overview_stats
 from ..decks import tree_updater as deck_tree_updater
 from . import heatmap
 from .theme_palette import readable_text
-from ..core.translations import tr as tr_at
+from ..core.translations import tr as tr_at, current_language as _current_language
 from ..core.constants import COLOR_LABELS
 from ..ui_kit.emoji_sprites import asset_for_emoji
 
@@ -55,6 +55,66 @@ from ..ui_kit.emoji_sprites import asset_for_emoji
 tr = tr_at
 
 _OVERVIEW_FORMAT_KEYS = ("deck", "table", "shareLink", "desc")
+
+_CSS_FRAGMENT_CACHE: Dict[tuple, str] = {}
+_CSS_FRAGMENT_CACHE_MAX = 48
+
+
+def _cached_css(name: str, conf_arg: Optional[int] = None, conf_kw: Optional[str] = None):
+    """Memoize a deterministic CSS generator by config revision, theme, and locale."""
+    def _decorator(fn):
+        def _wrapper(*args, **kwargs):
+            if conf_arg is not None or conf_kw is not None:
+                passed_conf = None
+                if conf_kw is not None and conf_kw in kwargs:
+                    passed_conf = kwargs[conf_kw]
+                elif conf_arg is not None and len(args) > conf_arg:
+                    passed_conf = args[conf_arg]
+                if passed_conf is not None and passed_conf is not config.get_config_readonly():
+                    return fn(*args, **kwargs)
+            col = getattr(mw, "col", None)
+            extra = tuple(
+                a for idx, a in enumerate(args) if idx != conf_arg
+            ) + tuple(
+                (k, v) for k, v in sorted(kwargs.items()) if k != conf_kw
+            )
+            key = (
+                name,
+                id(col) if col is not None else 0,
+                config.get_config_revision(),
+                bool(config.effective_night_mode()),
+                _current_language(),
+                extra,
+            )
+            cached = _CSS_FRAGMENT_CACHE.get(key)
+            if cached is not None:
+                return cached
+            result = fn(*args, **kwargs)
+            if len(_CSS_FRAGMENT_CACHE) >= _CSS_FRAGMENT_CACHE_MAX:
+                _CSS_FRAGMENT_CACHE.pop(next(iter(_CSS_FRAGMENT_CACHE)))
+            _CSS_FRAGMENT_CACHE[key] = result
+            return result
+        _wrapper.__name__ = fn.__name__
+        _wrapper.__doc__ = fn.__doc__
+        return _wrapper
+    return _decorator
+
+
+def clear_render_caches() -> None:
+    """Release bounded render caches (profile close, theme reset, sync)."""
+    _CSS_FRAGMENT_CACHE.clear()
+    _ICON_CSS_URI_CACHE.clear()
+    _CACHED_TEXT_FILES.clear()
+    _synapsepro_split_hook_cache.clear()
+    _synapsepro_render_pass_cache.clear()
+    _profile_stats_cache["key"] = None
+    _profile_stats_cache["value"] = None
+    try:
+        onigiri_renderer._PROFILE_ICON_URL_CACHE.clear()
+        onigiri_renderer._STATS_WIDGET_ICON_CACHE.clear()
+        onigiri_renderer._DASHBOARD_STATS_CACHE.clear()
+    except Exception:
+        pass
 
 
 def _selected_deck_ids(col):
@@ -851,18 +911,18 @@ def _synapsepro_overview_background_priority_css(addon_path: str) -> str:
     overview_mode = conf.get("onigiri_overview_bg_mode", "main")
     if overview_mode == "slideshow":
         overview_mode = "image_color"
-    main_mode = mw.col.conf.get("modern_menu_background_mode", "color")
+    main_mode = config.get_collection_config("modern_menu_background_mode", "color")
     has_image_layer = (
         overview_mode == "image_color"
         or (overview_mode == "main" and main_mode in ("image", "image_color", "slideshow"))
     )
 
     if overview_mode == "main":
-        light_color = mw.col.conf.get(
+        light_color = config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
-        dark_color = mw.col.conf.get(
+        dark_color = config.get_collection_config(
             "modern_menu_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--bg"],
         )
@@ -1149,75 +1209,10 @@ def get_sync_status():
         return 'none'
 
 
-def _get_profile_pic_html(user_name: str, addon_package: str, css_class: str = "profile-pic") -> str:    
-    """Generates profile picture HTML (img or default) based on user settings."""
-    is_dark = config.effective_night_mode()
-    mode = mw.col.conf.get("modern_menu_profile_picture_mode", "image")
-    dynamic = bool(mw.col.conf.get("modern_menu_profile_picture_dynamic_mode", True))
-    theme_key = "dark" if is_dark else "light"
-    color = mw.col.conf.get(f"modern_menu_profile_picture_color_{theme_key}", "#B8BDC3" if is_dark else "#8CACB4") if dynamic else mw.col.conf.get("modern_menu_profile_picture_color_light", "#8CACB4")
-    if mode == "accent":
-        color = "var(--accent-color)"
-    
-    if mode in {"accent", "custom"}:
-        content = html.escape((user_name[:1] or "U").upper(), quote=False)
-        if mode in {"accent", "custom"}:
-            content_type = mw.col.conf.get("modern_menu_profile_picture_content_type", "letter")
-            letter = str(mw.col.conf.get("modern_menu_profile_picture_letter", "") or "").strip()
-            if content_type == "letter" and letter == "...":
-                content = ""
-            elif content_type == "letter" and letter:
-                content = html.escape(letter.upper(), quote=False)
-            elif content_type == "icon":
-                icon_value = str(mw.col.conf.get("modern_menu_profile_picture_icon", "system:onigiri.svg") or "")
-                if icon_value.startswith("emoji:") and icon_value[6:]:
-                    content = html.escape(icon_value[6:], quote=False)
-                else:
-                    icon_name = os.path.basename(
-                        icon_value[7:] if icon_value.startswith("system:") else icon_value
-                    )
-                    addon_dir = mw.addonManager.addonsFolder(addon_package)
-                    if icon_value.startswith("system:"):
-                        icon_path = os.path.join(
-                            addon_dir, "system_files", "system_icons",
-                            "available_for_users", icon_name,
-                        )
-                        icon_url = (
-                            f"/_addons/{addon_package}/system_files/system_icons/"
-                            f"available_for_users/{icon_name}"
-                        )
-                    else:
-                        icon_path = os.path.join(addon_dir, "user_files", "icons", icon_name)
-                        icon_url = f"/_addons/{addon_package}/user_files/icons/{icon_name}"
-                    if icon_name and os.path.isfile(icon_path):
-                        safe_url = html.escape(icon_url, quote=True)
-                        icon_color = (
-                            mw.col.conf.get(
-                                f"modern_menu_profile_picture_icon_color_{theme_key}",
-                                "#FFFFFF",
-                            )
-                            if dynamic
-                            else mw.col.conf.get("modern_menu_profile_picture_icon_color_light", "#FFFFFF")
-                        )
-                        content = (
-                            '<span class="profile-pic-generated-icon" '
-                            f'style="color: {icon_color}; -webkit-mask-image: url(\'{safe_url}\'); '
-                            f'mask-image: url(\'{safe_url}\')"></span>'
-                        )
-        return f'<span class="{css_class} profile-pic-generated" style="background-color: {color}">{content}</span>'
-
-    if dynamic:
-        profile_pic_filename = mw.col.conf.get(f"modern_menu_profile_picture_{theme_key}", "") or mw.col.conf.get("modern_menu_profile_picture", "")
-    else:
-        profile_pic_filename = mw.col.conf.get("modern_menu_profile_picture", "")
-
-    if profile_pic_filename and os.path.exists(os.path.join(mw.addonManager.addonsFolder(addon_package), "user_files", "profile", profile_pic_filename)):
-        pic_url = _addon_media_url(addon_package, "profile", profile_pic_filename)
-    else:
-        default_pic = "onigiri-san.webp"
-        pic_url = f"/_addons/{addon_package}/system_files/profile_default/{default_pic}"
-
-    return f'<img src="{pic_url}" class="{css_class}">'
+def _get_profile_pic_html(user_name: str, addon_package: str, css_class: str = "profile-pic") -> str:
+    """Delegate to the single canonical profile picture renderer."""
+    from . import onigiri_renderer
+    return onigiri_renderer._get_profile_pic_html(user_name, addon_package, css_class=css_class)
 
 
 def take_control_of_deck_browser_hook():
@@ -1736,11 +1731,11 @@ def _get_backgrounds_html(addon_package):
     sidebar_text = ""
 
     # --- 1. Process Main Background ---
-    main_mode = mw.col.conf.get("modern_menu_background_mode", "color")
+    main_mode = config.get_collection_config("modern_menu_background_mode", "color")
 
     if main_mode == "image" or main_mode == "image_color":
         main_img_file = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             config.effective_night_mode(),
             dynamic_key=(
@@ -1759,12 +1754,12 @@ def _get_backgrounds_html(addon_package):
     if main_mode == "color" or main_mode == "image_color":
         # Use the correct color for the current theme in the preview swatch
         if config.effective_night_mode():
-            color = mw.col.conf.get(
+            color = config.get_collection_config(
                 "modern_menu_bg_color_dark",
                 config.DEFAULTS["colors"]["dark"]["--bg"],
             )
         else:
-            color = mw.col.conf.get(
+            color = config.get_collection_config(
                 "modern_menu_bg_color_light",
                 config.DEFAULTS["colors"]["light"]["--bg"],
             )
@@ -1775,15 +1770,15 @@ def _get_backgrounds_html(addon_package):
         main_bg_style = "background-color: var(--accent-color);"
 
     # --- 2. Process Sidebar Background ---
-    sidebar_mode = mw.col.conf.get("modern_menu_sidebar_bg_mode", "main")
+    sidebar_mode = config.get_collection_config("modern_menu_sidebar_bg_mode", "main")
 
     if sidebar_mode == "main":
         sidebar_bg_style = "" # Use default card color
     else: # custom
-        sidebar_type = mw.col.conf.get("modern_menu_sidebar_bg_type", "color")
+        sidebar_type = config.get_collection_config("modern_menu_sidebar_bg_type", "color")
         if sidebar_type == "image" or sidebar_type == "image_color":
             sidebar_img_file = config.themed_asset(
-                mw.col.conf.get,
+                config.get_collection_config,
                 "modern_menu_sidebar_bg_image",
                 config.effective_night_mode(),
                 dynamic_key="modern_menu_sidebar_bg_image_theme_mode",
@@ -1796,7 +1791,7 @@ def _get_backgrounds_html(addon_package):
                 sidebar_text = "Image mode selected, but no file chosen."
 
         elif sidebar_type == "slideshow":
-            slideshow_images = mw.col.conf.get("modern_menu_sidebar_slideshow_images", [])
+            slideshow_images = config.get_collection_config("modern_menu_sidebar_slideshow_images", [])
             if slideshow_images:
                 sidebar_img_path = _addon_media_url(addon_package, "sidebar_bg", slideshow_images[0])
                 sidebar_bg_style = f"background-image: url('{sidebar_img_path}');"
@@ -1806,12 +1801,12 @@ def _get_backgrounds_html(addon_package):
         
         if sidebar_type == "color" or sidebar_type == "image_color" or sidebar_type == "slideshow":
             if config.effective_night_mode():
-                color = mw.col.conf.get(
+                color = config.get_collection_config(
                     "modern_menu_sidebar_bg_color_dark",
                     config.DEFAULTS["colors"]["dark"]["--profile-page-bg"],
                 )
             else:
-                color = mw.col.conf.get(
+                color = config.get_collection_config(
                     "modern_menu_sidebar_bg_color_light",
                     config.DEFAULTS["colors"]["light"]["--profile-page-bg"],
                 )
@@ -1978,9 +1973,9 @@ def _get_nook_level_profile_html() -> str:
     except Exception:
         pass
 
-    bar_mode = mw.col.conf.get("onigiri_profile_level_bar_mode", "theme")
+    bar_mode = config.get_collection_config("onigiri_profile_level_bar_mode", "theme")
     if bar_mode == "custom":
-        bar_color = mw.col.conf.get(
+        bar_color = config.get_collection_config(
             "onigiri_profile_level_bar_custom_color",
             config.DEFAULT_PROFILE_LEVEL_COLOR,
         )
@@ -2022,7 +2017,7 @@ def _profile_bg_image_name():
     except Exception:
         is_dark = False
     return _config.themed_asset(
-        mw.col.conf.get,
+        config.get_collection_config,
         "modern_menu_profile_bg_image",
         is_dark,
         dynamic_key="modern_menu_profile_bg_dynamic_mode",
@@ -2032,11 +2027,11 @@ def _profile_bg_image_name():
 def _profile_background_render_parts(addon_package, include_default_image=True):
     container_style = ""
     layer_style = ""
-    bg_mode = mw.col.conf.get("modern_menu_profile_bg_mode", "image")
-    dyn_bg = bool(mw.col.conf.get("modern_menu_profile_bg_dynamic_mode", True))
+    bg_mode = config.get_collection_config("modern_menu_profile_bg_mode", "image")
+    dyn_bg = bool(config.get_collection_config("modern_menu_profile_bg_dynamic_mode", True))
     is_dark = config.effective_night_mode()
     theme_key = "dark" if (is_dark and dyn_bg) else "light"
-    bg_color = mw.col.conf.get(f"modern_menu_profile_bg_color_{theme_key}", "#3C3C3C" if is_dark else "#EEEEEE") or ("#3C3C3C" if is_dark else "#EEEEEE")
+    bg_color = config.get_collection_config(f"modern_menu_profile_bg_color_{theme_key}", "#3C3C3C" if is_dark else "#EEEEEE") or ("#3C3C3C" if is_dark else "#EEEEEE")
 
     if bg_mode == "image":
         bg_image_file = _profile_bg_image_name()
@@ -2049,8 +2044,8 @@ def _profile_background_render_parts(addon_package, include_default_image=True):
             bg_url = ""
         container_style = f"background-color: {bg_color} !important; --profile-image-overlay-bg: transparent;"
         if bg_url:
-            blur = max(0, min(100, int(mw.col.conf.get("modern_menu_profile_bg_blur", 0) or 0)))
-            opacity_value = mw.col.conf.get("modern_menu_profile_bg_opacity", 50)
+            blur = max(0, min(100, int(config.get_collection_config("modern_menu_profile_bg_blur", 0) or 0)))
+            opacity_value = config.get_collection_config("modern_menu_profile_bg_opacity", 50)
             opacity = max(0, min(100, int(100 if opacity_value is None else opacity_value))) / 100.0
             blur_px = blur * 0.2
             scale = 1.0 + (blur_px / 50.0) if blur_px > 0 else 1.0
@@ -2223,8 +2218,7 @@ def _dispatch_webview_js_message(handled, message, context):
         if cmd.startswith("saveSidebarWidth:"):
             try:
                 width = int(cmd.split(":")[1])
-                mw.col.conf["modern_menu_sidebar_width"] = width
-                mw.col.setMod()
+                config.set_collection_config("modern_menu_sidebar_width", width)
             except:
                 pass
             return (True, None)
@@ -2234,18 +2228,16 @@ def _dispatch_webview_js_message(handled, message, context):
                 width = int(float(width_raw))
                 height = int(float(height_raw))
                 if width > 0:
-                    mw.col.conf["modern_menu_sidebar_width"] = width
+                    config.set_collection_config("modern_menu_sidebar_width", width)
                 if height > 0:
-                    mw.col.conf["modern_menu_sidebar_height"] = height
-                mw.col.setMod()
+                    config.set_collection_config("modern_menu_sidebar_height", height)
             except:
                 pass
             return (True, None)
         if cmd.startswith("saveSidebarState:"):
             try:
                 is_collapsed = cmd.split(":")[1] == 'true'
-                mw.col.conf["onigiri_sidebar_collapsed"] = is_collapsed
-                mw.col.setMod()
+                config.set_collection_config("onigiri_sidebar_collapsed", is_collapsed)
             except Exception as e:
                 print(f"Onigiri: Error saving sidebar state: {e}")
             return (True, None)
@@ -2253,9 +2245,8 @@ def _dispatch_webview_js_message(handled, message, context):
         if cmd.startswith("saveDeckFocusState:"):
             try:
                 is_focused = cmd.split(":")[1] == 'true'
-                mw.col.conf["onigiri_deck_focus_mode"] = is_focused
-                mw.col.conf["onigiri_deck_cycle_state"] = 1 if is_focused else 0
-                mw.col.setMod()
+                config.set_collection_config("onigiri_deck_focus_mode", is_focused)
+                config.set_collection_config("onigiri_deck_cycle_state", 1 if is_focused else 0)
             except Exception as e:
                 print(f"Onigiri: Error saving deck focus state: {e}")
             return (True, None)
@@ -2263,9 +2254,8 @@ def _dispatch_webview_js_message(handled, message, context):
             try:
                 value = int(cmd.split(":", 1)[1])
                 value = max(0, min(4, value))
-                mw.col.conf["onigiri_deck_cycle_state"] = value
-                mw.col.conf["onigiri_deck_focus_mode"] = value in (1, 2)
-                mw.col.setMod()
+                config.set_collection_config("onigiri_deck_cycle_state", value)
+                config.set_collection_config("onigiri_deck_focus_mode", value in (1, 2))
             except Exception as e:
                 print(f"Onigiri: Error saving deck cycle state: {e}")
             return (True, None)
@@ -2361,7 +2351,7 @@ def patch_overview():
 	max_hide = conf.get("maxHide", False)
 	flow_mode = conf.get("flowMode", False)
     
-	overview_style = mw.col.conf.get("onigiri_overview_style", "pro")
+	overview_style = config.get_collection_config("onigiri_overview_style", "pro")
 	style_class = "mini-overview" if overview_style == "mini" else "micro-overview" if overview_style == "micro" else ""
 
 	# Keep the Overview's component CSS coupled to the HTML patch. Recent Anki
@@ -2530,14 +2520,14 @@ def patch_overview():
         """
 
 	profile_bar_html = ""
-	profile_type = mw.col.conf.get("modern_menu_profile_type", "bar")
+	profile_type = config.get_collection_config("modern_menu_profile_type", "bar")
 	if conf.get("showOverviewProfileBar", True) and profile_type == "bar":
 		user_name = conf.get("userName", "USER")
 		profile_pic_html = _get_profile_pic_html(user_name, mw.addonManager.addonFromModule(__name__), "profile-pic")
 		restaurant_chip_html = _get_nook_level_chip_html()
-		profile_bg_mode = mw.col.conf.get("modern_menu_profile_bg_mode", "image")
+		profile_bg_mode = config.get_collection_config("modern_menu_profile_bg_mode", "image")
 		bg_class_str = "with-image-bg" if profile_bg_mode == "image" else ""
-		if profile_bg_mode == "image" and not _profile_bg_image_name() and mw.col.conf.get("modern_menu_profile_bg_dynamic_mode", True):
+		if profile_bg_mode == "image" and not _profile_bg_image_name() and config.get_collection_config("modern_menu_profile_bg_dynamic_mode", True):
 			bg_class_str += " dynamic-default-bg"
 		bg_style_str, bg_layer_style = _profile_background_render_parts(mw.addonManager.addonFromModule(__name__))
 		bg_layer_html = f'<div class="profile-bg-layer" style="{bg_layer_style}"></div>' if bg_layer_style else ""
@@ -2598,7 +2588,7 @@ def patch_overview():
 		if overview_style == "micro":
 			rows_html = '<div class="onigiri-micro-counts">' + rows_html + "</div>"
 
-		configured_study_now_text = mw.col.conf.get("modern_menu_studyNowText")
+		configured_study_now_text = config.get_collection_config("modern_menu_studyNowText")
 		# ``Study Now`` is the legacy stored default. Preserve user-written
 		# overrides, but translate the default in the selected add-on language.
 		study_now_text = (
@@ -2657,7 +2647,7 @@ def patch_overview():
 			'</div>'
 		)
 
-		if overview_style == "micro" or mw.col.conf.get("onigiri_overview_compact_actions", False):
+		if overview_style == "micro" or config.get_collection_config("onigiri_overview_compact_actions", False):
 			from .overview_actions import compact_actions
 			table_html = compact_actions(table_html, mw.col.conf, force=overview_style == "micro")
 		return table_html + ankimon_team_overview_html()
@@ -2886,19 +2876,19 @@ def patch_congrats_page():
 
         # 1. Build Profile Bar HTML (if enabled)
         profile_bar_html = ""
-        profile_type = mw.col.conf.get("modern_menu_profile_type", "bar")
+        profile_type = config.get_collection_config("modern_menu_profile_type", "bar")
         if conf.get("showCongratsProfileBar", True) and profile_type == "bar":
             user_name = conf.get("userName", "USER")
             profile_pic_html = _get_profile_pic_html(user_name, addon_package, "profile-pic")
             restaurant_chip_html = _get_nook_level_chip_html()
 
-            profile_bg_mode = mw.col.conf.get("modern_menu_profile_bg_mode", "image")
+            profile_bg_mode = config.get_collection_config("modern_menu_profile_bg_mode", "image")
             bg_class_str = ""
             bg_style_str, bg_layer_style = _profile_background_render_parts(addon_package)
             bg_layer_html = f'<div class="profile-bg-layer" style="{bg_layer_style}"></div>' if bg_layer_style else ""
             if profile_bg_mode == "image":
                 bg_class_str = "with-image-bg"
-                if not _profile_bg_image_name() and mw.col.conf.get("modern_menu_profile_bg_dynamic_mode", True):
+                if not _profile_bg_image_name() and config.get_collection_config("modern_menu_profile_bg_dynamic_mode", True):
                     bg_class_str += " dynamic-default-bg"
 
             profile_bar_html = f"""
@@ -3015,26 +3005,27 @@ def patch_congrats_page():
         Overview._show_finished_screen._onigiri_wrapped = True
 
 
+@_cached_css("deck_browser_backgrounds")
 def generate_deck_browser_backgrounds(addon_path):
     """Generates CSS for the main container background and sidebar."""
     conf = config.get_config_readonly()
     
-    main_mode = mw.col.conf.get("modern_menu_background_mode", "color")
-    main_light_color = mw.col.conf.get(
+    main_mode = config.get_collection_config("modern_menu_background_mode", "color")
+    main_light_color = config.get_collection_config(
         "modern_menu_bg_color_light",
         config.DEFAULTS["colors"]["light"]["--bg"],
     )
-    main_dark_color = mw.col.conf.get(
+    main_dark_color = config.get_collection_config(
         "modern_menu_bg_color_dark",
         config.DEFAULTS["colors"]["dark"]["--bg"],
     )
-    main_blur = mw.col.conf.get("modern_menu_background_blur", 0)
-    main_opacity = mw.col.conf.get("modern_menu_background_opacity", 100)
+    main_blur = config.get_collection_config("modern_menu_background_blur", 0)
+    main_opacity = config.get_collection_config("modern_menu_background_opacity", 100)
 
     # Handle slideshow mode
     if main_mode == "slideshow":
         slideshow_images = config.get_collection_config("modern_menu_slideshow_images", [])
-        slideshow_interval = mw.col.conf.get("modern_menu_slideshow_interval", 10)
+        slideshow_interval = config.get_collection_config("modern_menu_slideshow_interval", 10)
         
         if slideshow_images:
             addon_name = os.path.basename(addon_path)
@@ -3183,13 +3174,13 @@ def generate_deck_browser_backgrounds(addon_path):
             "modern_menu_background_image_mode",
         )
         main_light_img_filename = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             False,
             dynamic_key=main_dynamic_key,
         )
         main_dark_img_filename = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             True,
             dynamic_key=main_dynamic_key,
@@ -3204,23 +3195,23 @@ def generate_deck_browser_backgrounds(addon_path):
         )
         main_container_css += "<style>.main-content { background: transparent !important; }</style>"
 
-    sidebar_mode = mw.col.conf.get("modern_menu_sidebar_bg_mode", "main")
+    sidebar_mode = config.get_collection_config("modern_menu_sidebar_bg_mode", "main")
     sidebar_css = ""
     if sidebar_mode in ('custom', 'independent'):
-        side_mode = mw.col.conf.get("modern_menu_sidebar_bg_type", "color")
-        side_light_color = mw.col.conf.get(
+        side_mode = config.get_collection_config("modern_menu_sidebar_bg_type", "color")
+        side_light_color = config.get_collection_config(
             "modern_menu_sidebar_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--profile-page-bg"],
         )
-        side_dark_color = mw.col.conf.get(
+        side_dark_color = config.get_collection_config(
             "modern_menu_sidebar_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--profile-page-bg"],
         )
         try:
-            side_blur = float(mw.col.conf.get("modern_menu_sidebar_bg_blur", 0) or 0)
+            side_blur = float(config.get_collection_config("modern_menu_sidebar_bg_blur", 0) or 0)
         except (TypeError, ValueError):
             side_blur = 0.0
-        side_opacity = mw.col.conf.get("modern_menu_sidebar_bg_opacity", 100)
+        side_opacity = config.get_collection_config("modern_menu_sidebar_bg_opacity", 100)
         try:
             side_opacity_percent = max(0.0, min(100.0, float(side_opacity)))
         except (TypeError, ValueError):
@@ -3229,12 +3220,12 @@ def generate_deck_browser_backgrounds(addon_path):
         addon_name = os.path.basename(addon_path)
 
         # The source choice is labelled Match Widgets: always inherit its surface.
-        if sidebar_mode == "custom" or mw.col.conf.get("modern_menu_sidebar_sync_box_effect", True):
+        if sidebar_mode == "custom" or config.get_collection_config("modern_menu_sidebar_sync_box_effect", True):
             box_colors = conf.get("colors", {})
             side_light_color = box_colors.get("light", {}).get("--canvas-inset", side_light_color)
             side_dark_color = box_colors.get("dark", {}).get("--canvas-inset", side_dark_color)
             try:
-                side_blur = float(mw.col.conf.get("onigiri_canvas_inset_effect_blur", side_blur) or 0)
+                side_blur = float(config.get_collection_config("onigiri_canvas_inset_effect_blur", side_blur) or 0)
             except (TypeError, ValueError):
                 pass
             try:
@@ -3243,7 +3234,7 @@ def generate_deck_browser_backgrounds(addon_path):
                     min(
                         100.0,
                         float(
-                            mw.col.conf.get(
+                            config.get_collection_config(
                                 "onigiri_canvas_inset_effect_opacity",
                                 side_opacity_percent,
                             )
@@ -3324,8 +3315,8 @@ def generate_deck_browser_backgrounds(addon_path):
                 </style>"""
 
         elif side_mode == "slideshow":
-            slideshow_images = mw.col.conf.get("modern_menu_sidebar_slideshow_images", [])
-            slideshow_interval = mw.col.conf.get("modern_menu_sidebar_slideshow_interval", 10)
+            slideshow_images = config.get_collection_config("modern_menu_sidebar_slideshow_images", [])
+            slideshow_interval = config.get_collection_config("modern_menu_sidebar_slideshow_interval", 10)
             if slideshow_images:
                 image_urls = [_addon_media_url(addon_name, "sidebar_bg", img) for img in slideshow_images]
                 blur_px = side_blur * 0.2
@@ -3457,10 +3448,10 @@ def generate_deck_browser_backgrounds(addon_path):
                     .night-mode .sidebar-left {{ background-color: {_hex_to_rgba(side_dark_color, side_opacity_alpha)} !important; }}
                 </style>"""
     else: # sidebar_mode == 'main'
-        effect_mode = mw.col.conf.get("onigiri_sidebar_main_bg_effect_mode", "opaque")
+        effect_mode = config.get_collection_config("onigiri_sidebar_main_bg_effect_mode", "opaque")
 
         if effect_mode == "glassmorphism":
-            intensity = mw.col.conf.get("onigiri_sidebar_main_bg_effect_intensity", 50)
+            intensity = config.get_collection_config("onigiri_sidebar_main_bg_effect_intensity", 50)
             blur_px = (intensity / 100.0) * 15.0
             alpha = (intensity / 100.0) * 0.3
             main_tint = ("#FFFFFF", "#000000", alpha)
@@ -3482,11 +3473,11 @@ def generate_deck_browser_backgrounds(addon_path):
             </style>
             """
         else: # opaque color overlay
-            intensity = mw.col.conf.get("onigiri_sidebar_opaque_tint_intensity", 30)
+            intensity = config.get_collection_config("onigiri_sidebar_opaque_tint_intensity", 30)
             alpha = intensity / 100.0
             
-            light_color_hex = mw.col.conf.get("onigiri_sidebar_opaque_tint_color_light", "#FFFFFF")
-            dark_color_hex = mw.col.conf.get("onigiri_sidebar_opaque_tint_color_dark", "#1D1D1D")
+            light_color_hex = config.get_collection_config("onigiri_sidebar_opaque_tint_color_light", "#FFFFFF")
+            dark_color_hex = config.get_collection_config("onigiri_sidebar_opaque_tint_color_dark", "#1D1D1D")
             main_tint = (light_color_hex, dark_color_hex, alpha)
 
             light_rgba = _hex_to_rgba(light_color_hex, alpha)
@@ -3536,14 +3527,14 @@ def generate_deck_browser_backgrounds(addon_path):
 
     def _sidebar_int_setting(key, default):
         try:
-            return max(0, int(float(mw.col.conf.get(key, default))))
+            return max(0, int(float(config.get_collection_config(key, default))))
         except (TypeError, ValueError):
             return default
 
     def _sidebar_offset_setting(key, default=0):
         """Read the signed sidebar/widget offset without accepting extremes."""
         try:
-            return max(-240, min(240, int(float(mw.col.conf.get(key, default)))))
+            return max(-240, min(240, int(float(config.get_collection_config(key, default)))))
         except (TypeError, ValueError):
             return default
 
@@ -3570,7 +3561,7 @@ def generate_deck_browser_backgrounds(addon_path):
         _sidebar_int_setting(key, 0) for key in widget_margin_keys
     ]
     sidebar_widget_gap_mode = str(
-        mw.col.conf.get("modern_menu_sidebar_widget_gap_mode", "auto") or "auto"
+        config.get_collection_config("modern_menu_sidebar_widget_gap_mode", "auto") or "auto"
     ).strip().lower()
     sidebar_widget_gap = max(0, _sidebar_offset_setting(
         "modern_menu_sidebar_widget_gap", 0
@@ -3579,7 +3570,7 @@ def generate_deck_browser_backgrounds(addon_path):
         sidebar_margin, sidebar_widget_gap_mode, sidebar_widget_gap
     )
     item_margin_css = ""
-    if any(mw.col.conf.get(key) is not None for key in item_margin_keys):
+    if any(config.get_collection_config(key) is not None for key in item_margin_keys):
         item_margin_css = """
         .sidebar-left .menu-item,
         .sidebar-left .deck-table a.deck {
@@ -3587,7 +3578,7 @@ def generate_deck_browser_backgrounds(addon_path):
         }
         """ % tuple(item_margin_values)
     widget_margin_css = ""
-    if any(mw.col.conf.get(key) is not None for key in widget_margin_keys):
+    if any(config.get_collection_config(key) is not None for key in widget_margin_keys):
         top, right, bottom, left = widget_margin_values
         widget_margin_css = f"""
         .onigiri-widget-container,
@@ -3598,8 +3589,8 @@ def generate_deck_browser_backgrounds(addon_path):
         }}
         """
     if (sidebar_mode == "custom" or
-            (mw.col.conf.get("modern_menu_sidebar_sync_box_effect", True)
-             and not mw.col.conf.get("modern_menu_sidebar_border_custom", False))):
+            (config.get_collection_config("modern_menu_sidebar_sync_box_effect", True)
+             and not config.get_collection_config("modern_menu_sidebar_border_custom", False))):
         sidebar_radius = _sidebar_int_setting("onigiri_canvas_inset_border_radius", sidebar_radius)
         sidebar_stroke = _sidebar_int_setting("onigiri_canvas_inset_border_width", sidebar_stroke)
     sidebar_frame_css = f"""
@@ -3718,11 +3709,11 @@ def _reviewer_base_bg_color(conf):
     mode = conf.get("onigiri_reviewer_bg_mode", "main")
     if mode == "main":
         if night:
-            return mw.col.conf.get(
+            return config.get_collection_config(
                 "modern_menu_bg_color_dark",
                 config.DEFAULTS["colors"]["dark"]["--bg"],
             )
-        return mw.col.conf.get(
+        return config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
@@ -3738,11 +3729,11 @@ def _overview_base_bg_color(conf):
     mode = conf.get("onigiri_overview_bg_mode", "main")
     if mode == "main":
         if night:
-            return mw.col.conf.get(
+            return config.get_collection_config(
                 "modern_menu_bg_color_dark",
                 config.DEFAULTS["colors"]["dark"]["--bg"],
             )
-        return mw.col.conf.get(
+        return config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
@@ -3754,11 +3745,11 @@ def _overview_base_bg_color(conf):
 def _deckbrowser_base_bg_color():
     """The solid color painted behind the deck browser, for the current theme."""
     if _resolve_night_mode():
-        return mw.col.conf.get(
+        return config.get_collection_config(
             "modern_menu_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--bg"],
         )
-    return mw.col.conf.get(
+    return config.get_collection_config(
         "modern_menu_bg_color_light",
         config.DEFAULTS["colors"]["light"]["--bg"],
     )
@@ -3942,17 +3933,17 @@ def generate_reviewer_background_css(addon_path):
     
     if reviewer_mode == "main":
         # Use main background settings (like overview does)
-        mode = mw.col.conf.get("modern_menu_background_mode", "color")
-        light_color = mw.col.conf.get(
+        mode = config.get_collection_config("modern_menu_background_mode", "color")
+        light_color = config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
-        dark_color = mw.col.conf.get(
+        dark_color = config.get_collection_config(
             "modern_menu_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--bg"],
         )
-        blur_val = mw.col.conf.get("modern_menu_background_blur", 0)
-        opacity_val = mw.col.conf.get("modern_menu_background_opacity", 100)
+        blur_val = config.get_collection_config("modern_menu_background_blur", 0)
+        opacity_val = config.get_collection_config("modern_menu_background_opacity", 100)
         
         if mode == "slideshow":
             images = config.get_collection_config("modern_menu_slideshow_images", []) or []
@@ -3960,7 +3951,7 @@ def generate_reviewer_background_css(addon_path):
             return _render_body_slideshow_background_css(
                 "onigiri-reviewer-background-style",
                 image_urls,
-                mw.col.conf.get("modern_menu_slideshow_interval", 10),
+                config.get_collection_config("modern_menu_slideshow_interval", 10),
                 light_color,
                 dark_color,
                 blur_val,
@@ -3995,13 +3986,13 @@ def generate_reviewer_background_css(addon_path):
             "modern_menu_background_image_mode",
         )
         light_img_file = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             False,
             dynamic_key=main_dynamic_key,
         )
         dark_img_file = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             True,
             dynamic_key=main_dynamic_key,
@@ -4114,19 +4105,19 @@ def generate_overview_background_css(addon_path):
 
     if overview_mode == "main":
         # Use main menu background settings
-        main_mode = mw.col.conf.get("modern_menu_background_mode", "color")
-        light_color = mw.col.conf.get(
+        main_mode = config.get_collection_config("modern_menu_background_mode", "color")
+        light_color = config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
-        dark_color = mw.col.conf.get(
+        dark_color = config.get_collection_config(
             "modern_menu_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--bg"],
         )
         
         # Match the full Main Background appearance, including its effects.
-        blur_val = mw.col.conf.get("modern_menu_background_blur", 0)
-        opacity_val = mw.col.conf.get("modern_menu_background_opacity", 100)
+        blur_val = config.get_collection_config("modern_menu_background_blur", 0)
+        opacity_val = config.get_collection_config("modern_menu_background_opacity", 100)
         
         if main_mode in ["image", "image_color"]:
             is_image_mode = True
@@ -4135,13 +4126,13 @@ def generate_overview_background_css(addon_path):
                 "modern_menu_background_image_mode",
             )
             light_img_file = config.themed_asset(
-                mw.col.conf.get,
+                config.get_collection_config,
                 "modern_menu_background_image",
                 False,
                 dynamic_key=main_dynamic_key,
             )
             dark_img_file = config.themed_asset(
-                mw.col.conf.get,
+                config.get_collection_config,
                 "modern_menu_background_image",
                 True,
                 dynamic_key=main_dynamic_key,
@@ -4166,14 +4157,14 @@ def generate_overview_background_css(addon_path):
         light_img_file = config.themed_asset(conf.get, "onigiri_overview_bg_image", False, dynamic_key=dynamic_key)
         dark_img_file = config.themed_asset(conf.get, "onigiri_overview_bg_image", True, dynamic_key=dynamic_key)
 
-    if overview_mode == "main" and mw.col.conf.get("modern_menu_background_mode", "color") == "slideshow":
+    if overview_mode == "main" and config.get_collection_config("modern_menu_background_mode", "color") == "slideshow":
         addon_name = os.path.basename(addon_path)
         images = config.get_collection_config("modern_menu_slideshow_images", []) or []
         image_urls = [_addon_media_url(addon_name, "main_bg", img) for img in images]
         return _render_body_slideshow_background_css(
             "onigiri-overview-background-style",
             image_urls,
-            mw.col.conf.get("modern_menu_slideshow_interval", 10),
+            config.get_collection_config("modern_menu_slideshow_interval", 10),
             light_color,
             dark_color,
             blur_val,
@@ -4319,30 +4310,30 @@ def generate_overview_background_css(addon_path):
 
 def generate_toolbar_background_css(addon_path):
 	"""Generates background CSS for the top and bottom toolbars based on user settings."""
-	toolbar_mode = mw.col.conf.get("onigiri_toolbar_bg_mode", "main")
+	toolbar_mode = config.get_collection_config("onigiri_toolbar_bg_mode", "main")
 
 	if toolbar_mode == "main":
 		# Use main background settings
-		mode = mw.col.conf.get("modern_menu_background_mode", "color")
-		light = mw.col.conf.get(
+		mode = config.get_collection_config("modern_menu_background_mode", "color")
+		light = config.get_collection_config(
 		    "modern_menu_bg_color_light",
 		    config.DEFAULTS["colors"]["light"]["--bg"],
 		)
-		dark = mw.col.conf.get(
+		dark = config.get_collection_config(
 		    "modern_menu_bg_color_dark",
 		    config.DEFAULTS["colors"]["dark"]["--bg"],
 		)
-		image = mw.col.conf.get("modern_menu_background_image", "")
-		blur = mw.col.conf.get("modern_menu_background_blur", 0)
+		image = config.get_collection_config("modern_menu_background_image", "")
+		blur = config.get_collection_config("modern_menu_background_blur", 0)
 		opacity = 100 # Opacity not supported for toolbar custom bg yet
 		image_path = f"user_files/{image}" if image else ""
 	else:
 		# Use toolbar-specific settings
 		mode = toolbar_mode
-		light = mw.col.conf.get("onigiri_toolbar_bg_color_light", "#FFFFFF")
-		dark = mw.col.conf.get("onigiri_toolbar_bg_color_dark", "#2C2C2C")
-		image = mw.col.conf.get("onigiri_toolbar_bg_image", "")
-		blur = mw.col.conf.get("onigiri_toolbar_bg_blur", 0)
+		light = config.get_collection_config("onigiri_toolbar_bg_color_light", "#FFFFFF")
+		dark = config.get_collection_config("onigiri_toolbar_bg_color_dark", "#2C2C2C")
+		image = config.get_collection_config("onigiri_toolbar_bg_image", "")
+		blur = config.get_collection_config("onigiri_toolbar_bg_blur", 0)
 		opacity = 100 # Opacity not supported for toolbar custom bg yet
 		image_path = f"user_files/toolbar_bg/{image}" if image else ""
 
@@ -5067,7 +5058,7 @@ def generate_reviewer_top_bar_html_and_css(include_overview_class=True, css_only
         if not restaurant_conf:
             achievements_conf = conf.get("achievements", {})
             restaurant_conf = achievements_conf.get("restaurant_level", {})
-
+        
         if (not include_overview_class and
             restaurant_conf.get("enabled", False) and
             restaurant_conf.get("show_reviewer_header", False)):
@@ -5108,7 +5099,7 @@ def generate_reviewer_top_bar_html_and_css(include_overview_class=True, css_only
         {progress_html if progress_settings["position"] == "right" else ""}
     </div>
     """
-
+        
         html = f"""
     <div id="onigiri-reviewer-header" class="header">
         {header_buttons}
@@ -5799,12 +5790,12 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
     # Helper to get main window settings
     def get_main_bg_settings():
         # Main settings are in mw.col.conf
-        main_mode = mw.col.conf.get("modern_menu_background_mode", "color")
-        light_c = mw.col.conf.get(
+        main_mode = config.get_collection_config("modern_menu_background_mode", "color")
+        light_c = config.get_collection_config(
             "modern_menu_bg_color_light",
             config.DEFAULTS["colors"]["light"]["--bg"],
         )
-        dark_c = mw.col.conf.get(
+        dark_c = config.get_collection_config(
             "modern_menu_bg_color_dark",
             config.DEFAULTS["colors"]["dark"]["--bg"],
         )
@@ -5815,13 +5806,13 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
             "modern_menu_background_image_mode",
         )
         l_img = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             False,
             dynamic_key=main_dynamic_key,
         )
         d_img = config.themed_asset(
-            mw.col.conf.get,
+            config.get_collection_config,
             "modern_menu_background_image",
             True,
             dynamic_key=main_dynamic_key,
@@ -5870,8 +5861,8 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
         rev_mode = conf.get("onigiri_reviewer_bg_mode", "main")
         if rev_mode == "main":
             return (
-                mw.col.conf.get("modern_menu_background_blur", 0),
-                mw.col.conf.get("modern_menu_background_opacity", 100),
+                config.get_collection_config("modern_menu_background_blur", 0),
+                config.get_collection_config("modern_menu_background_opacity", 100),
             )
         if rev_mode in {"image_color", "slideshow"}:
             return (
@@ -5906,8 +5897,8 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
             overview_mode = "image_color"
         if overview_mode == "main":
             return (
-                mw.col.conf.get("modern_menu_background_blur", 0),
-                mw.col.conf.get("modern_menu_background_opacity", 100),
+                config.get_collection_config("modern_menu_background_blur", 0),
+                config.get_collection_config("modern_menu_background_opacity", 100),
             )
         if overview_mode == "image_color":
             return (
@@ -5927,7 +5918,7 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
                 folder = "reviewer_bg"
             else:
                 images = config.get_collection_config("modern_menu_slideshow_images", []) or []
-                interval = mw.col.conf.get("modern_menu_slideshow_interval", 10)
+                interval = config.get_collection_config("modern_menu_slideshow_interval", 10)
                 folder = "main_bg"
             images = [f"user_files/{folder}/{image}" for image in images]
         return _generate_outer_background_css(
@@ -5942,8 +5933,8 @@ def generate_reviewer_bottom_bar_background_css(addon_path: str) -> str:
         mode, light_color, dark_color, light_img, dark_img = get_main_bg_settings()
         
         # Inherit effects directly; old per-match overrides stay dormant.
-        blur_val = mw.col.conf.get("modern_menu_background_blur", 0)
-        opacity_val = mw.col.conf.get("modern_menu_background_opacity", 100)
+        blur_val = config.get_collection_config("modern_menu_background_blur", 0)
+        opacity_val = config.get_collection_config("modern_menu_background_opacity", 100)
 
         css += render_matched_background(mode, light_color, dark_color, light_img, dark_img, blur_val, opacity_val)
 
@@ -5982,17 +5973,17 @@ def generate_profile_page_background_css():
     """Generates background CSS for the profile page."""
     try:
         if mw and mw.col and mw.col.conf:
-            mode = mw.col.conf.get("onigiri_profile_page_bg_mode", "color")
+            mode = config.get_collection_config("onigiri_profile_page_bg_mode", "color")
             if mode == "gradient":
-                light1 = mw.col.conf.get("onigiri_profile_page_bg_light_color1", "#F5F5F5")
-                light2 = mw.col.conf.get("onigiri_profile_page_bg_light_color2", "#E0E0E0")
-                dark1 = mw.col.conf.get("onigiri_profile_page_bg_dark_color1", "#2C2C2C")
-                dark2 = mw.col.conf.get("onigiri_profile_page_bg_dark_color2", "#1A1A1A")
+                light1 = config.get_collection_config("onigiri_profile_page_bg_light_color1", "#F5F5F5")
+                light2 = config.get_collection_config("onigiri_profile_page_bg_light_color2", "#E0E0E0")
+                dark1 = config.get_collection_config("onigiri_profile_page_bg_dark_color1", "#2C2C2C")
+                dark2 = config.get_collection_config("onigiri_profile_page_bg_dark_color2", "#1A1A1A")
                 light_bg = f"linear-gradient(135deg, {light1}, {light2})"
                 dark_bg = f"linear-gradient(135deg, {dark1}, {dark2})"
             else:
-                light1 = mw.col.conf.get("onigiri_profile_page_bg_light_color1", "#F5F5F5")
-                dark1 = mw.col.conf.get("onigiri_profile_page_bg_dark_color1", "#2C2C2C")
+                light1 = config.get_collection_config("onigiri_profile_page_bg_light_color1", "#F5F5F5")
+                dark1 = config.get_collection_config("onigiri_profile_page_bg_dark_color1", "#2C2C2C")
                 light_bg = light1
                 dark_bg = dark1
         else:
@@ -6068,6 +6059,7 @@ def generate_profile_bar_fix_css():
 </style>
 """
 
+@_cached_css("icon_size")
 def generate_icon_size_css():
     """
     Generates CSS to control the size of various icons based on user settings.
@@ -6094,12 +6086,12 @@ def generate_icon_size_css():
 
     css_rules = []
     action_button_size = icon_configs["action_button"]["default"]
-    for key, config in icon_configs.items():
+    for key, icon_cfg in icon_configs.items():
         config_key = f"modern_menu_icon_size_{key}"
-        size = mw.col.conf.get(config_key, config["default"])
+        size = config.get_collection_config(config_key, icon_cfg["default"])
         if key == "action_button":
             action_button_size = size
-        selector = config["selector"]
+        selector = icon_cfg["selector"]
         css_rules.append(f"{selector} {{ width: {size}px; height: {size}px; }}")
 
     # Exposed as a CSS variable so the collapsed sidebar-toolbar mode (which
@@ -6110,10 +6102,10 @@ def generate_icon_size_css():
     # Count badge (deck new/learn/review pill) size. The base rule in menu.css
     # expresses height/min-width/padding in em relative to the badge font-size,
     # so scaling only the font-size grows the whole pill proportionally.
-    badge_size_key = mw.col.conf.get("modern_menu_count_badge_size", "small")
+    badge_size_key = config.get_collection_config("modern_menu_count_badge_size", "small")
     if badge_size_key == "custom":
         # Custom stores an absolute badge font-size in px.
-        badge_font = f"{mw.col.conf.get('modern_menu_count_badge_size_custom_px', 16)}px"
+        badge_font = f"{config.get_collection_config('modern_menu_count_badge_size_custom_px', 16)}px"
     else:
         badge_em = {"small": 0.75, "medium": 0.98, "big": 1.2}.get(badge_size_key, 0.75)
         badge_font = f"{badge_em}em"
@@ -6127,6 +6119,7 @@ def generate_icon_size_css():
 _ICON_CSS_URI_CACHE = {}
 
 
+@_cached_css("icon_css", conf_arg=1, conf_kw="conf")
 def generate_icon_css(addon_package, conf):
     all_icon_selectors = {
         "options": "td.opts a", "folder": "tr.is-folder a.deck::before, .onigiri-drag-preview.is-folder a.deck::before",
@@ -6192,7 +6185,7 @@ def generate_icon_css(addon_package, conf):
         _ICON_CSS_URI_CACHE[path] = (key, uri)
         return uri
 
-    hide_defaults = mw.col.conf.get("modern_menu_hide_default_icons", False)
+    hide_defaults = config.get_collection_config("modern_menu_hide_default_icons", False)
 
     css_rules = []
     for key, selector in all_icon_selectors.items():
@@ -6215,20 +6208,20 @@ def generate_icon_css(addon_package, conf):
              # BUT we need to be careful not to conflict with the specific hide toggles.
              pass
 
-        if key == "folder" and mw.col.conf.get("modern_menu_hide_folder_icon", False):
+        if key == "folder" and config.get_collection_config("modern_menu_hide_folder_icon", False):
             css_rules.append(f"{selector} {{ display: none !important; }}")
             continue
-        if key == "subdeck" and mw.col.conf.get("modern_menu_hide_subdeck_icon", False):
+        if key == "subdeck" and config.get_collection_config("modern_menu_hide_subdeck_icon", False):
             css_rules.append(f"{selector} {{ display: none !important; }}")
             continue
-        if key == "deck" and mw.col.conf.get("modern_menu_hide_deck_icon", False):
+        if key == "deck" and config.get_collection_config("modern_menu_hide_deck_icon", False):
             css_rules.append(f"{selector} {{ display: none !important; }}")
             continue
-        if key == "filtered_deck" and mw.col.conf.get("modern_menu_hide_filtered_deck_icon", False):
+        if key == "filtered_deck" and config.get_collection_config("modern_menu_hide_filtered_deck_icon", False):
             css_rules.append(f"{selector} {{ display: none !important; }}")
             continue
 
-        filename = mw.col.conf.get(f"modern_menu_icon_{key}", "")
+        filename = config.get_collection_config(f"modern_menu_icon_{key}", "")
         url = ""
         if filename:
             if key == "retention_star" and (filename.startswith("emoji:") or (len(filename) <= 8 and "." not in filename and not filename.startswith("system:"))):
@@ -6399,8 +6392,8 @@ def generate_icon_css(addon_package, conf):
 
 
     # --- Get URLs for collapse icons ---
-    closed_icon_file = mw.col.conf.get("modern_menu_icon_collapse_closed", "")
-    open_icon_file = mw.col.conf.get("modern_menu_icon_collapse_open", "")
+    closed_icon_file = config.get_collection_config("modern_menu_icon_collapse_closed", "")
+    open_icon_file = config.get_collection_config("modern_menu_icon_collapse_open", "")
 
     def configured_icon_path(icon_file):
         if not icon_file:
@@ -6589,6 +6582,7 @@ def generate_conditional_css(conf):
 	if not styles: return ""
 	return f"<style id='modern-menu-conditional-styles'>{' '.join(styles)}</style>"
 
+@_cached_css("font_css")
 def generate_font_css(addon_package):
     """Generates @font-face rules and CSS variables for selected fonts."""
     # Font settings are written through Collection.set_config() by the WebUI.
@@ -7132,14 +7126,14 @@ def generate_font_css(addon_package):
     profile_name_font_css = ""
     profile_name_font_info = all_fonts.get(profile_name_font_key)
     if (
-        profile_name_font_key != "system"
+        role_font_keys.get("profile_name", "sync") == "sync"
+        and profile_name_font_key != "system"
         and profile_name_font_info
         and profile_name_font_info.get("family")
     ):
         profile_name_font_css = (
             ".profile-bar .profile-name, .onigiri-sidebar-profile-body h2, "
-            ".onigiri-profile .opro-name, .onigiri-profile .opro-level, "
-            ".onigiri-profile .opro-lv "
+            ".onigiri-profile .opro-name "
             "{{ font-family: '{family}', "
             "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif !important; }}"
         ).format(family=profile_name_font_info["family"])
@@ -7373,12 +7367,12 @@ def _onigiri_css_color_with_alpha(color, alpha):
 
 
 def _box_effect_values():
-	effect_mode = mw.col.conf.get("onigiri_canvas_inset_effect_mode", "none")
-	effect_intensity = mw.col.conf.get("onigiri_canvas_inset_effect_intensity", 50)
-	if "onigiri_canvas_inset_effect_blur" in mw.col.conf or "onigiri_canvas_inset_effect_opacity" in mw.col.conf:
-		blur = int(mw.col.conf.get("onigiri_canvas_inset_effect_blur", 0) or 0)
+	effect_mode = config.get_collection_config("onigiri_canvas_inset_effect_mode", "none")
+	effect_intensity = config.get_collection_config("onigiri_canvas_inset_effect_intensity", 50)
+	if config.get_collection_config("onigiri_canvas_inset_effect_blur") is not None or config.get_collection_config("onigiri_canvas_inset_effect_opacity") is not None:
+		blur = int(config.get_collection_config("onigiri_canvas_inset_effect_blur", 0) or 0)
 		opacity = _onigiri_int_style_value(
-			mw.col.conf.get("onigiri_canvas_inset_effect_opacity", 100), 100
+			config.get_collection_config("onigiri_canvas_inset_effect_opacity", 100), 100
 		)
 	else:
 		if effect_mode == "glassmorphism":
@@ -7392,11 +7386,12 @@ def _box_effect_values():
 			opacity = 100
 	blur = max(0, min(100, blur))
 	opacity = max(0, min(100, opacity))
-	radius = max(0, min(60, _onigiri_int_style_value(mw.col.conf.get("onigiri_canvas_inset_border_radius", 20), 20)))
-	stroke = max(0, min(10, _onigiri_int_style_value(mw.col.conf.get("onigiri_canvas_inset_border_width", 1), 1)))
+	radius = max(0, min(60, _onigiri_int_style_value(config.get_collection_config("onigiri_canvas_inset_border_radius", 20), 20)))
+	stroke = max(0, min(10, _onigiri_int_style_value(config.get_collection_config("onigiri_canvas_inset_border_width", 1), 1)))
 	return blur, opacity, radius, stroke
 
 
+@_cached_css("box_effect_button_vars", conf_arg=0, conf_kw="conf")
 def generate_box_effect_button_vars_css(conf=None, selector=":root", night_selector=None):
 	if conf is None:
 		conf = config.get_config_readonly()
@@ -7572,6 +7567,7 @@ def _mix_colors(c1, c2, ratio):
 
 	return f"rgba({int(r)}, {int(g)}, {int(b)}, {a:.2f})"
 
+@_cached_css("dynamic_css", conf_arg=0, conf_kw="conf")
 def generate_dynamic_css(conf, include_font_css=True):
 	# ADDED to get the add-on's path for font files
 	addon_package = mw.addonManager.addonFromModule(__name__)
@@ -7581,12 +7577,12 @@ def generate_dynamic_css(conf, include_font_css=True):
 		generate_font_css(addon_package) if include_font_css else ""
 	)
 
-	effect_mode = mw.col.conf.get("onigiri_canvas_inset_effect_mode", "none")
-	effect_intensity = mw.col.conf.get("onigiri_canvas_inset_effect_intensity", 50)
-	if "onigiri_canvas_inset_effect_blur" in mw.col.conf or "onigiri_canvas_inset_effect_opacity" in mw.col.conf:
-		box_effect_blur = int(mw.col.conf.get("onigiri_canvas_inset_effect_blur", 0) or 0)
+	effect_mode = config.get_collection_config("onigiri_canvas_inset_effect_mode", "none")
+	effect_intensity = config.get_collection_config("onigiri_canvas_inset_effect_intensity", 50)
+	if config.get_collection_config("onigiri_canvas_inset_effect_blur") is not None or config.get_collection_config("onigiri_canvas_inset_effect_opacity") is not None:
+		box_effect_blur = int(config.get_collection_config("onigiri_canvas_inset_effect_blur", 0) or 0)
 		box_effect_opacity = _onigiri_int_style_value(
-			mw.col.conf.get("onigiri_canvas_inset_effect_opacity", 100), 100
+			config.get_collection_config("onigiri_canvas_inset_effect_opacity", 100), 100
 		)
 	else:
 		if effect_mode == "glassmorphism":
@@ -7608,8 +7604,8 @@ def generate_dynamic_css(conf, include_font_css=True):
 		except Exception:
 			return fallback
 
-	box_effect_radius = max(0, min(60, _int_style_value(mw.col.conf.get("onigiri_canvas_inset_border_radius", 20), 20)))
-	box_effect_stroke = max(0, min(10, _int_style_value(mw.col.conf.get("onigiri_canvas_inset_border_width", 1), 1)))
+	box_effect_radius = max(0, min(60, _int_style_value(config.get_collection_config("onigiri_canvas_inset_border_radius", 20), 20)))
+	box_effect_stroke = max(0, min(10, _int_style_value(config.get_collection_config("onigiri_canvas_inset_border_width", 1), 1)))
 
 	def _apply_canvas_inset_effect(colors: dict):
 		"""Applies the box opacity setting to --canvas-inset color."""
@@ -7646,10 +7642,10 @@ def generate_dynamic_css(conf, include_font_css=True):
 	overview_style = conf.get("overview_style", {}) if isinstance(conf.get("overview_style", {}), dict) else {}
 	overview_colors = overview_style.get("colors", {}) if isinstance(overview_style.get("colors", {}), dict) else {}
 	overview_sync = bool(overview_style.get("sync_box_effect", False))
-	overview_blur = box_effect_blur if overview_sync else max(0, min(100, int(overview_style.get("blur", mw.col.conf.get("onigiri_overview_effect_blur", 0)) or 0)))
-	overview_opacity = box_effect_opacity if overview_sync else max(0, min(100, _int_style_value(overview_style.get("opacity", mw.col.conf.get("onigiri_overview_effect_opacity", 100)), 100)))
-	overview_radius = box_effect_radius if overview_sync else max(0, min(60, _int_style_value(overview_style.get("radius", mw.col.conf.get("onigiri_overview_border_radius", 20)), 20)))
-	overview_stroke = box_effect_stroke if overview_sync else max(0, min(10, _int_style_value(overview_style.get("stroke", mw.col.conf.get("onigiri_overview_border_width", 1)), 1)))
+	overview_blur = box_effect_blur if overview_sync else max(0, min(100, int(overview_style.get("blur", config.get_collection_config("onigiri_overview_effect_blur", 0)) or 0)))
+	overview_opacity = box_effect_opacity if overview_sync else max(0, min(100, _int_style_value(overview_style.get("opacity", config.get_collection_config("onigiri_overview_effect_opacity", 100)), 100)))
+	overview_radius = box_effect_radius if overview_sync else max(0, min(60, _int_style_value(overview_style.get("radius", config.get_collection_config("onigiri_overview_border_radius", 20)), 20)))
+	overview_stroke = box_effect_stroke if overview_sync else max(0, min(10, _int_style_value(overview_style.get("stroke", config.get_collection_config("onigiri_overview_border_width", 1)), 1)))
 
 	def _overview_color(mode: str, key: str, fallback_key: str, fallback: str) -> str:
 		mode_colors = overview_colors.get(mode, {}) if isinstance(overview_colors.get(mode, {}), dict) else {}
@@ -7870,16 +7866,16 @@ def generate_dynamic_css(conf, include_font_css=True):
 	# synced. Resolve that role itself (rather than only Small titles) so a
 	# customized Widget Fonts title, such as Prep Station's, stays identical.
 	sw_label_base_size = max(8, min(72, _int_style_value(
-		mw.col.conf.get(
+		config.get_collection_config(
 			"onigiri_font_size_widget_title",
-			mw.col.conf.get("onigiri_font_size_small_title", 15),
+			config.get_collection_config("onigiri_font_size_small_title", 15),
 		),
 		15,
 	)))
 	sw_value_base_size = max(8, min(72, _int_style_value(
-		mw.col.conf.get(
+		config.get_collection_config(
 			"onigiri_font_size_widget_small",
-			mw.col.conf.get("onigiri_font_size_main", 14),
+			config.get_collection_config("onigiri_font_size_main", 14),
 		),
 		14,
 	)))
@@ -8221,9 +8217,9 @@ def generate_dynamic_css(conf, include_font_css=True):
 	light_rules = "\n".join([f"    {key}: {value} !important;" for key, value in light_colors.items()])
 	dark_rules = "\n".join([f"    {key}: {value} !important;" for key, value in dark_colors.items()])
 	
-	dyn_bg = bool(mw.col.conf.get("modern_menu_profile_bg_dynamic_mode", True))
-	profile_light_color = mw.col.conf.get("modern_menu_profile_bg_color_light", "#EEEEEE")
-	profile_dark_color = mw.col.conf.get("modern_menu_profile_bg_color_dark", "#3C3C3C") if dyn_bg else profile_light_color
+	dyn_bg = bool(config.get_collection_config("modern_menu_profile_bg_dynamic_mode", True))
+	profile_light_color = config.get_collection_config("modern_menu_profile_bg_color_light", "#EEEEEE")
+	profile_dark_color = config.get_collection_config("modern_menu_profile_bg_color_dark", "#3C3C3C") if dyn_bg else profile_light_color
 	light_rules += f"\n    --profile-bg-custom-color: {profile_light_color} !important;"
 	dark_rules += f"\n    --profile-bg-custom-color: {profile_dark_color} !important;"
 
@@ -8603,7 +8599,7 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
         try:
             favorites = mw.col.get_config("onigiri_favorite_decks") or []
         except Exception:
-            favorites = mw.col.conf.get("onigiri_favorite_decks", [])
+            favorites = config.get_collection_config("onigiri_favorite_decks", [])
         # Row IDs are strings. Build the lookup once, without changing the
         # collection's ordered list or retaining it across renders.
         favorites = frozenset(did for did in (favorites or ()) if isinstance(did, str))
@@ -8617,7 +8613,7 @@ def _onigiri_render_deck_node(self, node, ctx) -> str:
         try:
             deck_marks = mw.col.get_config("onigiri_deck_marks") or {}
         except Exception:
-            deck_marks = mw.col.conf.get("onigiri_deck_marks", {})
+            deck_marks = config.get_collection_config("onigiri_deck_marks", {})
         setattr(ctx, "onigiri_deck_marks", deck_marks)
     mark_colors = getattr(ctx, "onigiri_mark_colors", None)
     if mark_colors is None:
@@ -8935,6 +8931,7 @@ def apply_patches():
 
 
 
+@_cached_css("reviewer_font_css")
 def generate_reviewer_font_css(addon_package):
     """Return Reviewer-page typography for Anki's separate bottom webview."""
     base_key = config.get_collection_config("onigiri_font_main", "system") or "system"
@@ -9025,6 +9022,7 @@ def generate_reviewer_font_css(addon_package):
     """
 
 
+@_cached_css("reviewer_buttons_css", conf_arg=0, conf_kw="conf")
 def generate_reviewer_buttons_css(conf):
     """Generates CSS/JS for Onigiri reviewer bottom-bar buttons."""
     css = []
@@ -10470,6 +10468,7 @@ def generate_reviewer_buttons_css(conf):
 
 
 _CACHED_TEXT_FILES = {}
+_CACHED_TEXT_FILES_MAX = 32
 
 
 def _read_cached_text_file(path: str) -> str:
@@ -10482,6 +10481,8 @@ def _read_cached_text_file(path: str) -> str:
         return cached[1]
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
+    if len(_CACHED_TEXT_FILES) >= _CACHED_TEXT_FILES_MAX:
+        _CACHED_TEXT_FILES.pop(next(iter(_CACHED_TEXT_FILES)))
     _CACHED_TEXT_FILES[path] = (mtime, text)
     return text
 def _onigiri_render_deck_tree(self, *args, **kwargs):

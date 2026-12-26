@@ -504,9 +504,13 @@ class SettingsWebDialog(QDialog):
 
     def _show_load_error(self):
         """Show a styled native failure state instead of a blank WebView."""
-        if self._closed or self._page_ready:
+        if self._closed or self._page_ready or self._startup_failed:
             return
         self._startup_failed = True
+        try:
+            self._load_watchdog.stop()
+        except Exception:
+            pass
         self.web.hide()
         palette = render.palette(render.is_dark())
         message = QLabel(
@@ -1437,6 +1441,10 @@ class SettingsWebDialog(QDialog):
                 web.cleanup()
             except Exception:
                 pass
+        try:
+            render.clear_transient_caches()
+        except Exception:
+            pass
         try:
             self.deleteLater()
         except Exception:

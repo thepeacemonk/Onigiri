@@ -38,29 +38,13 @@ class MissingBinding(Exception):
 
 
 def _col_get(col, key, default=None):
-    """Read via the modern col.get_config, falling back to the deprecated
-    col.conf dict. Mirrors onigiri_renderer._col_conf_get — the real UI reads
-    collection config this way, so writes must go through the matching
-    _col_set below or the WebUI and the real render disagree on the value."""
-    try:
-        value = col.get_config(key)
-        return default if value is None else value
-    except Exception:
-        try:
-            return col.conf.get(key, default)
-        except Exception:
-            return default
+    """Read collection config via the shared cached accessor."""
+    return config.get_collection_config(key, default, col=col)
 
 
 def _col_set(col, key, value):
-    """Use the supported setter; use legacy storage only when it is absent."""
-    setter = getattr(col, "set_config", None)
-    if callable(setter):
-        setter(key, value)
-        return
-    col.conf[key] = value
-    if hasattr(col, "setMod"):
-        col.setMod()
+    """Write collection config via the shared accessor (keeps cache & revision in sync)."""
+    config.set_collection_config(key, value, col=col)
 
 
 class Store:

@@ -515,7 +515,7 @@ window.OnigiriEngine = {
     bindGlobalSelectionKeys: function () {
         if (document.body.dataset.onigiriMultiSelectKeysBound) return;
         document.body.dataset.onigiriMultiSelectKeysBound = 'true';
-        document.addEventListener('keydown', (event) => {
+        const onKeydown = (event) => {
             const target = event.target;
             if (target?.closest?.('dialog.onigiri-merge-backdrop[open]')) return;
             const isTyping = target && (
@@ -531,7 +531,19 @@ window.OnigiriEngine = {
             if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 'a') {
                 if (this.selectAllDecks()) event.preventDefault();
             }
-        }, true);
+        };
+        document.addEventListener('keydown', onKeydown, true);
+        window.addEventListener('pagehide', () => {
+            document.removeEventListener('keydown', onKeydown, true);
+            if (this._quickMenuDismissTimer) {
+                clearTimeout(this._quickMenuDismissTimer);
+                this._quickMenuDismissTimer = null;
+            }
+            if (typeof this._quickMenuDismissCleanup === 'function') {
+                this._quickMenuDismissCleanup();
+                this._quickMenuDismissCleanup = null;
+            }
+        }, { once: true });
     },
 
     visibleDeckRows: function () {
@@ -839,11 +851,15 @@ window.OnigiriEngine = {
             }
         });
 
-        document.addEventListener('click', (event) => {
+        const onDocClickClearMulti = (event) => {
             if (this._multiSelectedDecks.size === 0) return;
             if (event.target.closest('#deck-list-container, .onigiri-quick-menu, #onigiri-multiselect-badge, .onigiri-merge-backdrop')) return;
             this.clearMultiSelection();
-        });
+        };
+        document.addEventListener('click', onDocClickClearMulti);
+        window.addEventListener('pagehide', () => {
+            document.removeEventListener('click', onDocClickClearMulti);
+        }, { once: true });
 
         // --- Quick deck context menu ---
         this.deckListContainer.addEventListener('contextmenu', (event) => {
@@ -860,7 +876,7 @@ window.OnigiriEngine = {
 
         if (!document.body.dataset.onigiriFilterStateBound) {
             document.body.dataset.onigiriFilterStateBound = 'true';
-            document.addEventListener('click', (event) => {
+            const onDocFilterClick = (event) => {
                 const clickable = event.target.closest('[onclick]');
                 if (!clickable) return;
                 const onclick = clickable.getAttribute('onclick') || '';
@@ -875,7 +891,11 @@ window.OnigiriEngine = {
                     window.ONIGIRI_CONFIG.filters.marked = !window.ONIGIRI_CONFIG.filters.marked;
                     this.applyFilterButtonStates();
                 }
-            }, true);
+            };
+            document.addEventListener('click', onDocFilterClick, true);
+            window.addEventListener('pagehide', () => {
+                document.removeEventListener('click', onDocFilterClick, true);
+            }, { once: true });
         }
 
         // Delegate to the stable container instead of binding each new handle.

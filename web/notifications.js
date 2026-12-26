@@ -484,9 +484,22 @@
         },
     };
 
-    window.addEventListener("onigiri-reviewer-header-offset", () => {
+    function onHeaderOffset() {
         syncReviewerState(findStack());
-    });
+    }
+    window.addEventListener("onigiri-reviewer-header-offset", onHeaderOffset);
+    window.addEventListener("pagehide", () => {
+        window.removeEventListener("onigiri-reviewer-header-offset", onHeaderOffset);
+        const stack = findStack();
+        if (stack) {
+            stack.querySelectorAll(".onigiri-notification-card, .onigiri-mini-notification").forEach((card) => {
+                if (card.__onigiriHideTimer) {
+                    window.clearTimeout(card.__onigiriHideTimer);
+                    card.__onigiriHideTimer = 0;
+                }
+            });
+        }
+    }, { once: true });
 
     window.OnigiriNotifications = api;
 })();

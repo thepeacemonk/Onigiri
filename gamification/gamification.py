@@ -208,36 +208,27 @@ class GamificationData:
                 f"{state['taiyaki_coins']}:onigiri_secret_salt_2024".encode()
             ).hexdigest()
 
-    def save(self, immediate: bool = False) -> bool:
-        """Save data to JSON file.
-
-        Every answered card updates XP and Nook Rush progress, so writing
-        straight through meant an fsync plus two file copies per review. The
-        write is queued instead and coalesced by safe_storage; pass
-        ``immediate=True`` when the file has to be on disk right away (profile
-        close, sync, handing the file to another reader).
-        """
+    def _build_save_payload(self, data_path: str) -> Optional[Dict[str, Any]]:
         self.last_updated = datetime.now().isoformat()
-        
-        # Prepare the new data for the keys we manage
+
         new_data = {
             'achievements': [safe_storage.dataclass_payload(ach) for ach in self.achievements.values()],
             'daily_specials': [safe_storage.dataclass_payload(special) for special in self.daily_specials],
             'restaurant_level': asdict(self.restaurant_data),
             'last_updated': self.last_updated
         }
-        
-        # Untouched legacy files keep their original shape until progression
-        # is initialized by the Nook manager.
+
         if new_data['restaurant_level']['xp_multiplier'] is None:
             new_data['restaurant_level'].pop('xp_multiplier')
 
-        data_path = self._get_data_path()
-        pending = safe_storage.pending_payload(data_path)
         current_stat = self._file_stat(data_path)
+        has_saved_baseline = (
+            getattr(self, "_last_saved_path", None) == data_path
+            and isinstance(getattr(self, "_last_saved_data", None), dict)
+        )
         if (
             self._load_failed
-            and not isinstance(pending, dict)
+            and not has_saved_baseline
             and current_stat is not None
             and current_stat[1] > 2
         ):
@@ -245,20 +236,15 @@ class GamificationData:
                 f"Onigiri: refusing to overwrite {data_path} after failed load "
                 "to protect saved progress."
             )
-            return False
+            return None
 
         final_data = {}
-
-        # Try to read existing data to preserve other keys. Reuse our cached
-        # in-memory baseline only while the file on disk has not changed, so
-        # updates from other writers are never clobbered.
-        if isinstance(pending, dict):
-            final_data = dict(pending)
-        elif (
-            getattr(self, "_last_saved_path", None) == data_path
-            and isinstance(getattr(self, "_last_saved_data", None), dict)
-            and getattr(self, "_last_saved_stat", None) is not None
-            and current_stat == self._last_saved_stat
+        if (
+            has_saved_baseline
+            and (
+                getattr(self, "_last_saved_stat", None) is None
+                or current_stat == self._last_saved_stat
+            )
         ):
             final_data = dict(self._last_saved_data)
         elif os.path.exists(data_path):
@@ -266,9 +252,6 @@ class GamificationData:
                 data_path, default={}, label="Your Onigiri progress"
             ) or {}
 
-        # Preserve legacy nested metadata as well as top-level extension keys.
-        # Keep the legacy coin integrity token synchronized whenever present so
-        # older releases or synced devices can never treat a valid balance as stale.
         previous_restaurant = final_data.get('restaurant_level', {})
         if isinstance(previous_restaurant, dict):
             merged_restaurant = dict(previous_restaurant)
@@ -276,19 +259,40 @@ class GamificationData:
             self._refresh_coin_token(merged_restaurant)
             new_data['restaurant_level'] = merged_restaurant
 
-        # Update with our managed data
         final_data.update(new_data)
         self._last_saved_path = data_path
         self._last_saved_data = final_data
+        return final_data
 
-        if immediate:
-            if safe_storage.atomic_write_json(data_path, final_data):
-                self._last_saved_stat = self._file_stat(data_path)
-                return True
+    def save(self, immediate: bool = False) -> bool:
+        """Save data to JSON file.
+
+        Every answered card updates XP and Nook Rush progress, so writing
+        straight through meant an fsync plus two file copies per review. The
+        write (and its dataclass serialization) is queued and coalesced by
+        safe_storage; pass ``immediate=True`` when the file has to be on disk
+        right away (profile close, sync, handing the file to another reader).
+        """
+        data_path = self._get_data_path()
+        if not immediate:
+            if self._load_failed and not (
+                getattr(self, "_last_saved_path", None) == data_path
+                and isinstance(getattr(self, "_last_saved_data", None), dict)
+            ):
+                current_stat = self._file_stat(data_path)
+                if current_stat is not None and current_stat[1] > 2:
+                    return False
             self._last_saved_stat = None
-            # Transient file lock (e.g. antivirus/cloud sync): queue a retry so
-            # redeemed/earned coins are never silently dropped on disk.
-            return safe_storage.schedule_write_json(data_path, final_data)
+            return safe_storage.schedule_write_json_factory(
+                data_path, lambda p=data_path: self._build_save_payload(p)
+            )
+
+        final_data = self._build_save_payload(data_path)
+        if final_data is None:
+            return False
+        if safe_storage.atomic_write_json(data_path, final_data):
+            self._last_saved_stat = self._file_stat(data_path)
+            return True
         self._last_saved_stat = None
         return safe_storage.schedule_write_json(data_path, final_data)
 

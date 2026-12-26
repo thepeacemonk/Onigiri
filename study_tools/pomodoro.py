@@ -730,8 +730,8 @@ def save_settings(settings):
         return
     settings = normalize_cycle_settings(settings)
     try:
-        mw.col.conf[SETTINGS_CONF_KEY] = settings
-        mw.col.setMod()
+        from ..core import config as _onigiri_config
+        _onigiri_config.set_collection_config(SETTINGS_CONF_KEY, settings)
     except Exception as e:
         print(f"Pomodoro: settings save error: {e}")
     _write_json_mirror("settings.json", settings)
@@ -766,8 +766,8 @@ def _log_session(started_at, planned_minutes, actual_minutes, mode="time", plann
     if not mw or not mw.col:
         return
     try:
-        mw.col.conf[SESSIONS_CONF_KEY] = sessions
-        mw.col.setMod()
+        from ..core import config as _onigiri_config
+        _onigiri_config.set_collection_config(SESSIONS_CONF_KEY, sessions)
     except Exception as e:
         print(f"Pomodoro: session log error: {e}")
     _write_json_mirror("sessions.json", sessions)

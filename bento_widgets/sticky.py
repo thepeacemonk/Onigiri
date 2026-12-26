@@ -1277,7 +1277,7 @@ def _widget_script() -> str:
     }});
 
     if (!interactive) {{
-        window.addEventListener('message', function(ev) {{
+        const onMessage = function(ev) {{
             if (ev.source !== window.parent) return;
             const data = ev.data;
             if (!data || typeof data !== 'object') return;
@@ -1286,7 +1286,11 @@ def _widget_script() -> str:
             }} else if (data.type === 'onigiri-sticky-sync' && data.state && Array.isArray(data.state.notes)) {{
                 syncCardsSmoothly(data.state);
             }}
-        }});
+        }};
+        window.addEventListener('message', onMessage);
+        window.addEventListener('pagehide', function() {{
+            window.removeEventListener('message', onMessage);
+        }}, {{ once: true }});
     }}
 }})();
 </script>

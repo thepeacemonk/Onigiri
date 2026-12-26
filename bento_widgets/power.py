@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
@@ -13,7 +14,9 @@ from . import common
 
 WIDGET_ID = "power"
 ICONS_DIR = os.path.join(common.ASSETS_DIR, "power_icons")
-_BATTERY_CACHE_TTL = 15.0
+_BATTERY_CACHE_TTL = 30.0
+_BATTERY_LOCK = threading.Lock()
+_BATTERY_REFRESHING = False
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "layout": "layout1",
@@ -64,7 +67,7 @@ def _read_battery_macos() -> Optional[Tuple[int, bool, Optional[int]]]:
             ["/usr/bin/pmset", "-g", "batt"],
             capture_output=True,
             text=True,
-            timeout=3,
+            timeout=1.5,
             check=False,
         )
     except Exception:
@@ -185,17 +188,9 @@ def _load_icon(name: str) -> str:
     return ""
 
 
-def get_battery_info(max_age: float = _BATTERY_CACHE_TTL) -> Optional[dict]:
-    now = time.monotonic()
-    if _BATTERY_CACHE["valid"] and (now - _BATTERY_CACHE["time"]) < max_age:
-        cached = _BATTERY_CACHE["info"]
-        return dict(cached) if cached is not None else None
-
-    raw = _read_raw_battery()
+def _format_battery_info(raw: Optional[Tuple[int, bool, Optional[int]]]) -> Optional[dict]:
     if raw is None:
-        _BATTERY_CACHE.update({"time": now, "info": None, "valid": True})
         return None
-
     percent_raw, power_plugged, secs_left = raw
     percent = max(0, min(100, int(percent_raw)))
     is_full = percent >= 100 and power_plugged
@@ -217,7 +212,7 @@ def get_battery_info(max_age: float = _BATTERY_CACHE_TTL) -> Optional[dict]:
         else:
             time_left_long = "On battery"
 
-    info = {
+    return {
         "percent": percent,
         "charging": bool(power_plugged),
         "status_text": status_text,
@@ -225,8 +220,44 @@ def get_battery_info(max_age: float = _BATTERY_CACHE_TTL) -> Optional[dict]:
         "is_fully_charged": is_full,
         "icon_name": icon_name,
     }
-    _BATTERY_CACHE.update({"time": now, "info": info, "valid": True})
-    return dict(info)
+
+
+def _refresh_battery_async() -> None:
+    global _BATTERY_REFRESHING
+    with _BATTERY_LOCK:
+        if _BATTERY_REFRESHING:
+            return
+        _BATTERY_REFRESHING = True
+
+    def _worker() -> None:
+        global _BATTERY_REFRESHING
+        try:
+            info = _format_battery_info(_read_raw_battery())
+            with _BATTERY_LOCK:
+                _BATTERY_CACHE.update({"time": time.monotonic(), "info": info, "valid": True})
+        finally:
+            with _BATTERY_LOCK:
+                _BATTERY_REFRESHING = False
+
+    threading.Thread(target=_worker, name="OnigiriPowerPoll", daemon=True).start()
+
+
+def get_battery_info(max_age: float = _BATTERY_CACHE_TTL) -> Optional[dict]:
+    now = time.monotonic()
+    with _BATTERY_LOCK:
+        valid = bool(_BATTERY_CACHE["valid"])
+        age = now - float(_BATTERY_CACHE["time"])
+        cached = _BATTERY_CACHE["info"]
+    if valid:
+        if age >= max_age:
+            # Stale-while-revalidate: never block the Qt UI thread on pmset/subprocess.
+            _refresh_battery_async()
+        return dict(cached) if cached is not None else None
+
+    info = _format_battery_info(_read_raw_battery())
+    with _BATTERY_LOCK:
+        _BATTERY_CACHE.update({"time": now, "info": info, "valid": True})
+    return dict(info) if info is not None else None
 
 
 def _preview_battery_info(charging: bool = False) -> dict:

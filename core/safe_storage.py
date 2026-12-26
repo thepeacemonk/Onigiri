@@ -276,6 +276,14 @@ def _rotate_backup(path):
         print(f"Onigiri storage: could not rotate backup for {path}: {exc}")
 
 
+class _PreSerializedJson:
+    """Immutable pre-serialized JSON text for zero-copy queued atomic writes."""
+    __slots__ = ("text",)
+
+    def __init__(self, text: str):
+        self.text = text
+
+
 def atomic_write_json(path, data, mirror=True):
     """
     Write ``data`` to ``path`` so the file is either the old contents or the
@@ -293,7 +301,10 @@ def atomic_write_json(path, data, mirror=True):
     tmp = f"{path}.tmp{os.getpid()}"
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, ensure_ascii=False)
+            if isinstance(data, _PreSerializedJson):
+                handle.write(data.text)
+            else:
+                json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
     except Exception as exc:
@@ -358,10 +369,10 @@ def schedule_write_json(path, data, delay_ms=_DEFAULT_WRITE_DELAY_MS):
     lost. Callers that must see the file on disk immediately (or that are about
     to hand the file to another process) should call atomic_write_json().
     """
-    # Round-tripping through json.dumps/loads is far cheaper
-    # than copy.deepcopy on large nested dicts while guaranteeing isolation.
+    # Pre-serialize once into an immutable string: isolates caller mutations
+    # without paying json.loads() now AND a second json.dump() on flush.
     try:
-        snapshot = json.loads(json.dumps(data, ensure_ascii=False))
+        snapshot = _PreSerializedJson(json.dumps(data, indent=2, ensure_ascii=False))
     except Exception:
         snapshot = copy.deepcopy(data)
 
@@ -411,6 +422,11 @@ def pending_payload(path):
     with _STATE_LOCK:
         entry = _PENDING_WRITES.get(_pending_key(path))
         data = entry[1] if entry is not None else None
+    if isinstance(data, _PreSerializedJson):
+        try:
+            return json.loads(data.text)
+        except Exception:
+            return None
     return data() if callable(data) else data
 
 
@@ -431,6 +447,10 @@ def flush_pending(path=None):
             except Exception as exc:
                 print(f"Onigiri storage: could not serialize {target}: {exc}")
                 success = False
+                continue
+            if data is None:
+                with _STATE_LOCK:
+                    _PENDING_WRITES.pop(key, None)
                 continue
         if not atomic_write_json(target, data):
             success = False

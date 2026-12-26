@@ -840,8 +840,7 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
     if cmd.startswith("saveSidebarState:"):
         try:
             value = cmd.split(":", 1)[1].lower() == "true"
-            mw.col.conf["onigiri_sidebar_collapsed"] = value
-            mw.col.setMod()
+            config.set_collection_config("onigiri_sidebar_collapsed", value)
         except Exception as e:
             print(f"Onigiri: Error saving sidebar state: {e}")
         return (True, None)
@@ -849,9 +848,8 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
     if cmd.startswith("saveDeckFocusState:"):
         try:
             value = cmd.split(":", 1)[1].lower() == "true"
-            mw.col.conf["onigiri_deck_focus_mode"] = value
-            mw.col.conf["onigiri_deck_cycle_state"] = 1 if value else 0
-            mw.col.setMod()
+            config.set_collection_config("onigiri_deck_focus_mode", value)
+            config.set_collection_config("onigiri_deck_cycle_state", 1 if value else 0)
         except Exception as e:
             print(f"Onigiri: Error saving deck focus state: {e}")
         return (True, None)
@@ -860,9 +858,8 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
         try:
             value = int(cmd.split(":", 1)[1])
             value = max(0, min(4, value))
-            mw.col.conf["onigiri_deck_cycle_state"] = value
-            mw.col.conf["onigiri_deck_focus_mode"] = value in (1, 2)
-            mw.col.setMod()
+            config.set_collection_config("onigiri_deck_cycle_state", value)
+            config.set_collection_config("onigiri_deck_focus_mode", value in (1, 2))
         except Exception as e:
             print(f"Onigiri: Error saving deck cycle state: {e}")
         return (True, None)
@@ -871,8 +868,7 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
         try:
             value = int(float(cmd.split(":", 1)[1]))
             if value > 0:
-                mw.col.conf["modern_menu_sidebar_width"] = value
-                mw.col.setMod()
+                config.set_collection_config("modern_menu_sidebar_width", value)
         except Exception as e:
             print(f"Onigiri: Error saving sidebar width: {e}")
         return (True, None)
@@ -883,10 +879,9 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             width = int(float(width_raw))
             height = int(float(height_raw))
             if width > 0:
-                mw.col.conf["modern_menu_sidebar_width"] = width
+                config.set_collection_config("modern_menu_sidebar_width", width)
             if height > 0:
-                mw.col.conf["modern_menu_sidebar_height"] = height
-            mw.col.setMod()
+                config.set_collection_config("modern_menu_sidebar_height", height)
         except Exception as e:
             print(f"Onigiri: Error saving sidebar size: {e}")
         return (True, None)
@@ -894,13 +889,12 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
     if cmd in ("onigiri_filter_favourites", "onigiri_filter_favorites"):
         try:
             current = bool(
-                mw.col.conf.get("onigiri_show_favourites", False)
-                or mw.col.conf.get("onigiri_show_favorites", False)
+                config.get_collection_config("onigiri_show_favourites", False)
+                or config.get_collection_config("onigiri_show_favorites", False)
             )
             next_value = not current
-            mw.col.conf["onigiri_show_favourites"] = next_value
-            mw.col.conf["onigiri_show_favorites"] = next_value
-            mw.col.setMod()
+            config.set_collection_config("onigiri_show_favourites", next_value)
+            config.set_collection_config("onigiri_show_favorites", next_value)
             if isinstance(context, DeckBrowser):
                 context._render_data = None
                 context._renderPage()
@@ -911,9 +905,8 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
 
     if cmd == "onigiri_filter_marked":
         try:
-            current = bool(mw.col.conf.get("onigiri_show_marked", False))
-            mw.col.conf["onigiri_show_marked"] = not current
-            mw.col.setMod()
+            current = bool(config.get_collection_config("onigiri_show_marked", False))
+            config.set_collection_config("onigiri_show_marked", not current)
             if isinstance(context, DeckBrowser):
                 context._render_data = None
                 context._renderPage()
@@ -1029,8 +1022,7 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
                 favorites.append(deck_id)
             
             # Save the change to Anki's configuration
-            mw.col.conf["onigiri_favorite_decks"] = favorites
-            mw.col.setMod() # This line is CRITICAL
+            config.set_collection_config("onigiri_favorite_decks", favorites)
             
             # Re-render the page so both the deck tree and Favorites widget
             # immediately reflect the updated collection configuration.
@@ -1053,9 +1045,8 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             }
             if sort_mode not in valid_modes:
                 sort_mode = "default"
-            mw.col.conf["onigiri_sort_mode"] = sort_mode
-            mw.col.conf["onigiri_deck_sort"] = sort_mode
-            mw.col.setMod()
+            config.set_collection_config("onigiri_sort_mode", sort_mode)
+            config.set_collection_config("onigiri_deck_sort", sort_mode)
             _refresh_deck_browser(context)
             labels = {
                 "default": tr("sort_default_order"),
@@ -1298,13 +1289,14 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
         try:
             _, deck_id, mark_key = cmd.split(":", 2)
             valid_marks = {"red", "blue", "green", "yellow"}
-            marks = mw.col.conf.get("onigiri_deck_marks", {})
+            marks = config.get_collection_config("onigiri_deck_marks", {})
+            if not isinstance(marks, dict):
+                marks = {}
             if mark_key in valid_marks:
                 marks[str(deck_id)] = mark_key
             else:
                 marks.pop(str(deck_id), None)
-            mw.col.conf["onigiri_deck_marks"] = marks
-            mw.col.setMod()
+            config.set_collection_config("onigiri_deck_marks", marks)
             _refresh_deck_browser(context)
             return (True, None)
         except Exception as e:
@@ -1551,8 +1543,7 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             for did in dids:
                 if did not in favorites and len(favorites) < 10:
                     favorites.append(did)
-            mw.col.conf["onigiri_favorite_decks"] = favorites
-            mw.col.setMod()
+            config.set_collection_config("onigiri_favorite_decks", favorites)
             _refresh_deck_browser(context)
         except Exception as e:
             print(f"Onigiri: Error bulk favoriting decks: {e}")
@@ -1563,10 +1554,10 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
         try:
             payload = json.loads(unquote(cmd.split(":", 1)[1]))
             dids = {str(did) for did in payload.get("dids", [])}
-            mw.col.conf["onigiri_favorite_decks"] = [
-                did for did in _conf_list("onigiri_favorite_decks") if did not in dids
-            ]
-            mw.col.setMod()
+            config.set_collection_config(
+                "onigiri_favorite_decks",
+                [did for did in _conf_list("onigiri_favorite_decks") if did not in dids],
+            )
             _refresh_deck_browser(context)
         except Exception as e:
             print(f"Onigiri: Error bulk unfavoriting decks: {e}")
@@ -1579,14 +1570,15 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             dids = [str(did) for did in payload.get("dids", [])]
             mark_key = str(payload.get("mark", "none"))
             valid_marks = {"red", "blue", "green", "yellow"}
-            marks = mw.col.conf.get("onigiri_deck_marks", {})
+            marks = config.get_collection_config("onigiri_deck_marks", {})
+            if not isinstance(marks, dict):
+                marks = {}
             for did in dids:
                 if mark_key in valid_marks:
                     marks[did] = mark_key
                 else:
                     marks.pop(did, None)
-            mw.col.conf["onigiri_deck_marks"] = marks
-            mw.col.setMod()
+            config.set_collection_config("onigiri_deck_marks", marks)
             _refresh_deck_browser(context)
         except Exception as e:
             print(f"Onigiri: Error bulk marking decks: {e}")
@@ -1603,13 +1595,12 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             except Exception:
                 _prefix, widget_id, deck_id = cmd.split(":", 2)
 
-            saved_decks = mw.col.conf.get("onigiri_learner_stats_decks", {})
+            saved_decks = config.get_collection_config("onigiri_learner_stats_decks", {})
             if not isinstance(saved_decks, dict):
                 saved_decks = {}
             saved_decks[widget_id] = deck_id
 
-            mw.col.conf["onigiri_learner_stats_decks"] = saved_decks
-            mw.col.setMod()
+            config.set_collection_config("onigiri_learner_stats_decks", saved_decks)
 
             try:
                 from . import learner_stats_widget
@@ -1636,13 +1627,12 @@ def handle_webview_cmd(handled: Tuple[bool, Any], cmd: str, context) -> Tuple[bo
             if view not in ("grouped", "bars", "donut"):
                 view = "grouped"
 
-            saved_views = mw.col.conf.get("onigiri_learner_stats_view", {})
+            saved_views = config.get_collection_config("onigiri_learner_stats_view", {})
             if not isinstance(saved_views, dict):
                 saved_views = {}
             saved_views[widget_id] = view
 
-            mw.col.conf["onigiri_learner_stats_view"] = saved_views
-            mw.col.setMod()
+            config.set_collection_config("onigiri_learner_stats_view", saved_views)
             return (True, None)
         except Exception as e:
             print(f"Onigiri: Error saving learner stats view: {e}")

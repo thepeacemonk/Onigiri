@@ -146,6 +146,24 @@ def _read_text_cached(path, label):
 _FILE_DATA_URI_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB cap for inline data URIs
 
 
+def clear_transient_caches():
+    """Release heavy transient caches when Settings closes or profile unloads."""
+    global _FILE_DATA_URI_CACHE_BYTES
+    _FILE_DATA_URI_CACHE.clear()
+    _FILE_DATA_URI_CACHE_BYTES = 0
+    _TEXT_ASSET_CACHE.clear()
+    _STRIPPED_CSS_CACHE.clear()
+
+
+def _versioned_web_uri(filename):
+    path = os.path.join(ADDON_ROOT, "web", filename)
+    uri = addon_uri(f"web/{filename}")
+    try:
+        return f"{uri}?v={os.stat(path).st_mtime_ns}"
+    except OSError:
+        return uri
+
+
 def _file_data_uri_cached(path, mime, max_bytes=None):
     global _FILE_DATA_URI_CACHE_BYTES
     try:
@@ -1724,6 +1742,34 @@ def render(
             f"<head>\n{title_tag}{base_html}{extra_head}",
             1,
         )
+    loc_script = web_localization_script()
+    context = build_context(store, pages, initial_page=initial_page, localization_script=loc_script)
+    boot_background = palette(dark).get("outer", "#ffffff")
+    if standalone:
+        # Serve large static stylesheets and scripts over Anki's local media
+        # server so QWebEngineView caches parsed CSSOM / V8 bytecode across
+        # opens and setHtml() IPC shrinks by ~1.5 MB.
+        external_css = "\n".join(
+            f'<link rel="stylesheet" href="{_versioned_web_uri(name)}">'
+            for name in ("settings.css", "reviewer_buttons_shared.css", "overview_micro.css")
+        )
+        external_js = "\n".join(
+            f'<script src="{_versioned_web_uri(name)}"></script>'
+            for name in ("Particles.js", "heatmap.js", "notifications.js", "reviewer_dock.js", "settings.js")
+        )
+        return (
+            template
+            .replace("</head>", f"{external_css}\n{loc_script}</head>", 1)
+            .replace("/*__ONIGIRI_FONT_FACE__*/", font_face_css())
+            .replace("/*__ONIGIRI_REAL_WIDGET_CSS__*/", real_widget_css())
+            .replace("/*__ONIGIRI_SETTINGS_CSS__*/", "")
+            .replace("/*__ONIGIRI_HEATMAP_JS__*/", "")
+            .replace("/*__ONIGIRI_NOTIFICATIONS_JS__*/", "")
+            .replace("/*__ONIGIRI_SETTINGS_JS__*/", "")
+            .replace("</body>", f"{external_js}\n</body>", 1)
+            .replace("/*__ONIGIRI_SETTINGS_CONTEXT__*/null", safe_json(context))
+            .replace("/*__ONIGIRI_BOOT_BACKGROUND__*/", boot_background)
+        )
     css = _strip_css_cached(
         "settings_css_bundle",
         read_web_asset("settings.css") + "\n" + read_web_asset("reviewer_buttons_shared.css") + "\n" + read_web_asset("overview_micro.css"),
@@ -1731,9 +1777,6 @@ def render(
     js = read_web_asset("reviewer_dock.js") + "\n" + read_web_asset("settings.js")
     heatmap_js = read_web_asset("Particles.js") + "\n" + read_web_asset("heatmap.js")
     notifications_js = read_web_asset("notifications.js")
-    loc_script = web_localization_script()
-    context = build_context(store, pages, initial_page=initial_page, localization_script=loc_script)
-    boot_background = palette(dark).get("outer", "#ffffff")
     return (
         template
         .replace("</head>", loc_script + "</head>", 1)

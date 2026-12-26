@@ -762,6 +762,98 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
             });
         }
 
+        function drawAnimatedColumns(width, height, lift) {
+            // Draw intro frames directly on ctx without allocating ~730 Path2D
+            // objects per animation frame; settled frames (lift === 1) still
+            // build and cache Path2D geometry once for precise hit-testing.
+            const sin = TERRAIN_SIN, cos = TERRAIN_COS;
+            const sinTilt = TERRAIN_SIN_TILT, cosTilt = TERRAIN_COS_TILT;
+            const relief = 4.2 * lift * sinTilt;
+            const scale = Math.min(Math.max(1, width - 18) / (weeks * cos + 7 * Math.abs(sin)),
+                Math.max(1, height - 18) / (terrainBoardDepth * cosTilt + relief));
+            const halfWeeks = weeks / 2;
+            const halfW = width / 2;
+            const halfH = height / 2;
+            const halfRelief = relief / 2;
+            const halfWidth = scale * (cos + sin) / 2;
+            const outlines = getOutlines();
+            const shadeCache = new Map();
+
+            for (let di = 0; di < orderedTiles.length; di++) {
+                const day = orderedTiles[di];
+                const rise = day.height * lift;
+                const risePx = scale * rise * sinTilt;
+                const color = (day.future ? palette.due : palette.reviews)[day.level];
+                const ax = day.col + 0.5 - halfWeeks;
+                const az = day.row + 0.5 - 3.5;
+                const anchorX = halfW + scale * (ax * cos - az * sin);
+                const leftX = anchorX - halfWidth;
+                const rightX = anchorX + halfWidth;
+                const shadeKey = Math.round(leftX * 2);
+                let shade = shadeCache.get(shadeKey);
+                if (!shade) {
+                    shade = ctx.createLinearGradient(leftX, 0, rightX, 0);
+                    shade.addColorStop(0, 'rgba(0, 0, 0, 0.10)');
+                    shade.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
+                    shadeCache.set(shadeKey, shade);
+                }
+
+                // Sides pass
+                ctx.beginPath();
+                for (let oi = 0; oi < outlines.length; oi++) {
+                    const { outline, strips } = outlines[oi];
+                    const n = outline.length;
+                    ensureScratch(n);
+                    const fx = scratchFx;
+                    const fy = scratchFy;
+                    for (let i = 0; i < n; i++) {
+                        const px = day.col + 0.08 + outline[i][0] * 0.84 - halfWeeks;
+                        const pz = day.row + 0.08 + outline[i][1] * 0.84 - 3.5;
+                        fx[i] = halfW + scale * (px * cos - pz * sin);
+                        fy[i] = halfH + scale * ((px * sin + pz * cos) * cosTilt + halfRelief);
+                    }
+                    for (let si = 0; si < strips.length; si++) {
+                        const indices = strips[si];
+                        const m = indices.length;
+                        ctx.moveTo(fx[indices[0]], fy[indices[0]] - risePx);
+                        for (let k = 1; k < m; k++) ctx.lineTo(fx[indices[k]], fy[indices[k]] - risePx);
+                        for (let k = m - 1; k >= 0; k--) ctx.lineTo(fx[indices[k]], fy[indices[k]]);
+                        ctx.closePath();
+                    }
+                }
+                ctx.fillStyle = color;
+                ctx.fill();
+                ctx.fillStyle = shade;
+                ctx.fill();
+
+                // Top pass
+                ctx.beginPath();
+                for (let oi = 0; oi < outlines.length; oi++) {
+                    const { outline } = outlines[oi];
+                    const n = outline.length;
+                    ensureScratch(n);
+                    const fx = scratchFx;
+                    const fy = scratchFy;
+                    for (let i = 0; i < n; i++) {
+                        const px = day.col + 0.08 + outline[i][0] * 0.84 - halfWeeks;
+                        const pz = day.row + 0.08 + outline[i][1] * 0.84 - 3.5;
+                        fx[i] = halfW + scale * (px * cos - pz * sin);
+                        fy[i] = halfH + scale * ((px * sin + pz * cos) * cosTilt + halfRelief);
+                    }
+                    ctx.moveTo(fx[0], fy[0] - risePx);
+                    for (let i = 1; i < n; i++) ctx.lineTo(fx[i], fy[i] - risePx);
+                    ctx.closePath();
+                }
+                ctx.fillStyle = color;
+                ctx.fill('evenodd');
+                if (day.today) {
+                    ctx.strokeStyle = palette.highlight;
+                    ctx.lineWidth = 0.8;
+                    ctx.stroke();
+                }
+            }
+        }
+
         function paint(now) {
             frame = 0;
             if (!canvas.isConnected || !footprint) return;
@@ -783,11 +875,6 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                 lift = motion.matches ? 1 : 1 - (1 - progress) ** 3;
                 if (lift === 1) intro = null;
             }
-            const key = `${width}:${height}:${backingWidth}:${backingHeight}:${lift}`;
-            if (projectionKey !== key) {
-                columns = projectColumns(width, height, lift);
-                projectionKey = key;
-            }
 
             if (!palette) {
                 const style = window.getComputedStyle(grid);
@@ -799,6 +886,18 @@ window.OnigiriHeatmap = window.OnigiriHeatmap || {};
                     due: ramp('--heatmap-future-', '#777'),
                     highlight: read('--fg', '#222')
                 };
+            }
+
+            if (lift < 1) {
+                drawAnimatedColumns(width, height, lift);
+                if (intro !== null) schedule();
+                return;
+            }
+
+            const key = `${width}:${height}:${backingWidth}:${backingHeight}:1`;
+            if (projectionKey !== key) {
+                columns = projectColumns(width, height, 1);
+                projectionKey = key;
             }
 
             active = pointed ? hit(pointed, rect) : keyboardDay;
