@@ -2383,7 +2383,7 @@ def patch_overview():
             .overview-center-container.mini-overview {
                 align-self: flex-start !important;
                 box-sizing: border-box;
-                padding-top: 58px !important;
+                padding-top: var(--onigiri-overview-header-offset, 58px) !important;
                 padding-bottom: 12px !important;
             }
 
