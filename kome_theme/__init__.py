@@ -2,6 +2,7 @@
 
 import datetime
 import html
+import json
 import math
 import os
 import sys
@@ -9,7 +10,7 @@ import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
-from aqt import mw
+from aqt import gui_hooks, mw
 from ..core.translations import tr, web_localization_script, web_direction_script, current_locale
 from aqt.deckbrowser import DeckBrowser, DeckBrowserContent
 from aqt.editor import Editor, EditorMode
@@ -595,7 +596,9 @@ def on_webview_will_set_content(web_content: WebContent, context: Optional[Any])
         # Always supply the full tree for __adDeckList.render().
         shared_tree = None
         try:
-            shared_tree = mw.col.sched.deck_due_tree()
+            shared_tree = getattr(getattr(context, "_render_data", None), "tree", None)
+            if shared_tree is None:
+                shared_tree = mw.col.sched.deck_due_tree()
         except Exception:
             shared_tree = None
         try:
@@ -2094,17 +2097,83 @@ def _resolved_deck_icon(
     }
 
 
+_PROGRESS_TTL = 60
+_progress_cache = None
+_progress_pending = None
+_progress_generation = 0
+
+
+def _invalidate_deck_progress(*_args):
+    global _progress_cache, _progress_generation
+    _progress_cache = None
+    _progress_generation += 1
+
+
+def _on_deck_progress_operation(changes, _handler):
+    if getattr(changes, "card", False) or getattr(changes, "deck", False):
+        _invalidate_deck_progress()
+
+
 def _deck_card_progress_by_deck():
+    if _progress_cache is not None:
+        collection_id, expires, counts = _progress_cache
+        if collection_id == id(mw.col) and time.monotonic() < expires:
+            return counts
+    return None
+
+
+def _request_deck_progress(deck_browser):
+    global _progress_pending
+    col = mw.col
+    if col is None or _deck_card_progress_by_deck() is not None:
+        return
+    if _progress_pending is not None:
+        return
+
+    from ..rendering.overview_stats import collect_deck_card_progress
+
+    generation = _progress_generation
+
+    def on_done(future):
+        global _progress_cache, _progress_pending
+        _progress_pending = None
+        if generation != _progress_generation or mw.col is not col:
+            if mw.state == "deckBrowser" and mw.col is not None:
+                _request_deck_progress(deck_browser)
+            return
+        try:
+            counts = future.result()
+        except Exception:
+            return
+        _progress_cache = (id(col), time.monotonic() + _PROGRESS_TTL, counts)
+        if mw.state != "deckBrowser":
+            return
+        tree = getattr(getattr(deck_browser, "_render_data", None), "tree", None)
+        if tree is None:
+            return
+        percentages = {
+            row["did"]: row.get("progress_percent")
+            for row in _full_deck_tree_payload(tree=tree, progress_only=True)
+        }
+        deck_browser.web.eval(
+            f"window.__adDeckList?.updateProgress({json.dumps(percentages)})"
+        )
+
+    _progress_pending = True
     try:
-        from ..rendering.overview_stats import collect_deck_card_progress
-
-        return collect_deck_card_progress(mw.col)
+        mw.taskman.run_in_background(lambda: collect_deck_card_progress(col), on_done)
     except Exception:
-        # Unknown progress must stay unknown, never become a fabricated 100%.
-        return None
+        _progress_pending = None
 
 
-def _full_deck_tree_payload(tree=None) -> list:
+gui_hooks.operation_did_execute.append(_on_deck_progress_operation)
+gui_hooks.reviewer_did_answer_card.append(_invalidate_deck_progress)
+gui_hooks.sync_did_finish.append(_invalidate_deck_progress)
+gui_hooks.state_did_undo.append(_invalidate_deck_progress)
+gui_hooks.profile_will_close.append(_invalidate_deck_progress)
+
+
+def _full_deck_tree_payload(tree=None, *, progress_only=False) -> list:
     """Flat list of EVERY deck (top + descendants), tagged with depth and
     counts. Used to render the home-page deck list with the same JS render
     path as the congrats "Keep going" list — both pages feed an identical
@@ -2113,9 +2182,9 @@ def _full_deck_tree_payload(tree=None) -> list:
     try:
         if tree is None:
             tree = mw.col.sched.deck_due_tree()
-        studied = _studied_today_by_deck()
+        studied = {} if progress_only else _studied_today_by_deck()
         card_progress = _deck_card_progress_by_deck()
-        stored_icons = _custom_deck_icons()
+        stored_icons = {} if progress_only else _custom_deck_icons()
         try:
             current_did = int(mw.col.decks.get_current_id())
         except Exception:
@@ -2178,7 +2247,7 @@ def _full_deck_tree_payload(tree=None) -> list:
                     bool(getattr(node, "collapsed", False)) and bool(kids)
                 ),
             }
-            icon = _resolved_deck_icon(did, stored_icons)
+            icon = None if progress_only else _resolved_deck_icon(did, stored_icons)
             if card_progress is not None:
                 learned, pool = card_progress.get(did, (0, 0))
                 direct_children = [child for child in kid_rows if child["depth"] == depth + 1]
@@ -2199,6 +2268,7 @@ def _full_deck_tree_payload(tree=None) -> list:
 
 
 def on_deck_browser_did_render(deck_browser: DeckBrowser) -> None:
+    _request_deck_progress(deck_browser)
     # The deck browser re-shows the bottom strip and Anki (re)sets the window
     # title around render; re-assert our state on the next event-loop tick so
     # our in-page actions stand alone and the title/active-section stick.

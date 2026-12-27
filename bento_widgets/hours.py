@@ -462,16 +462,14 @@ def generate_html(config: dict) -> str:
                 const gmtOffsetMinutes = {gmt_offset_minutes};
                 const use12Hour = {use_12_hour};
                 const styleMode = {style!r};
+                if (window.__onigiriHoursCleanup) window.__onigiriHoursCleanup();
                 const root = document.getElementById('watch-container');
                 if (!root) return;
-                if (window.__onigiriHoursCleanup) window.__onigiriHoursCleanup();
-                if (root.dataset.hrBound !== '1') {{
-                    root.dataset.hrBound = '1';
-                    root.addEventListener('click', function() {{
-                        root.dataset.showSec = root.dataset.showSec === '1' ? '0' : '1';
-                        tick();
-                    }});
+                function toggleSeconds() {{
+                    root.dataset.showSec = root.dataset.showSec === '1' ? '0' : '1';
+                    tick();
                 }}
+                root.addEventListener('click', toggleSeconds);
                 const weekEl = document.getElementById('hr-weekday');
                 const dateEl = document.getElementById('hr-date');
                 const ampmEl = document.getElementById('watch-ampm');
@@ -486,12 +484,22 @@ def generate_html(config: dict) -> str:
                 const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
                 const mons = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
                 let prevH = null, prevM = null, prevWeek = null, prevDate = null, prevAmpm = null;
-                let timer = 0;
+                let timer = 0, hourFlip = 0, minuteFlip = 0;
+                function finishFlip() {{ this.classList.remove('flipping'); }}
 
                 function pad(n) {{ return n < 10 ? '0' + n : '' + n; }}
                 function cleanup() {{
                     if (timer) {{ clearInterval(timer); timer = 0; }}
+                    window.removeEventListener('pagehide', cleanup);
                     document.removeEventListener('visibilitychange', onVis);
+                    root.removeEventListener('click', toggleSeconds);
+                    if (hourFlip) clearTimeout(hourFlip);
+                    if (minuteFlip) clearTimeout(minuteFlip);
+                    for (const node of [fh, fm]) {{
+                        if (!node) continue;
+                        node.removeEventListener('animationend', finishFlip);
+                        node.classList.remove('flipping');
+                    }}
                     if (window.__onigiriHoursCleanup === cleanup) delete window.__onigiriHoursCleanup;
                 }}
                 function tick() {{
@@ -524,13 +532,13 @@ def generate_html(config: dict) -> str:
                             else {{
                                 if (hh !== prevH) {{
                                     fh.classList.add('flipping');
-                                    setTimeout(() => {{ if (fh.isConnected) fh.textContent = hh; }}, 260);
-                                    fh.addEventListener('animationend', () => fh.classList.remove('flipping'), {{ once: true }});
+                                    hourFlip = setTimeout(() => {{ hourFlip = 0; if (fh.isConnected) fh.textContent = hh; }}, 260);
+                                    fh.addEventListener('animationend', finishFlip, {{ once: true }});
                                 }}
                                 if (mm !== prevM) {{
                                     fm.classList.add('flipping');
-                                    setTimeout(() => {{ if (fm.isConnected) fm.textContent = mm; }}, 260);
-                                    fm.addEventListener('animationend', () => fm.classList.remove('flipping'), {{ once: true }});
+                                    minuteFlip = setTimeout(() => {{ minuteFlip = 0; if (fm.isConnected) fm.textContent = mm; }}, 260);
+                                    fm.addEventListener('animationend', finishFlip, {{ once: true }});
                                 }}
                             }}
                         }}

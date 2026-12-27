@@ -8,6 +8,7 @@ import colorsys
 import copy
 import os
 import re
+import sys
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
@@ -108,10 +109,48 @@ WIDGET_SPECS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-_FONT_CACHE: Dict[tuple, str] = {}
-_DATA_URI_CACHE: "OrderedDict[tuple, str]" = OrderedDict()
-_DATA_URI_CACHE_MAX = 32
+class _AssetCache:
+    """Bound preview strings by actual Python size and replace stale versions."""
+
+    def __init__(self, budget: int):
+        self.budget = budget
+        self.size = 0
+        self.entries = OrderedDict()
+
+    def get(self, key, signature):
+        entry = self.entries.get(key)
+        if entry is None or entry[0] != signature:
+            return None
+        self.entries.move_to_end(key)
+        return entry[1]
+
+    def put(self, key, signature, value):
+        old = self.entries.pop(key, None)
+        if old is not None:
+            self.size -= sys.getsizeof(old[1])
+        size = sys.getsizeof(value)
+        if size > self.budget:
+            return
+        while len(self.entries) >= 32 or self.size + size > self.budget:
+            _, evicted = self.entries.popitem(last=False)
+            self.size -= sys.getsizeof(evicted[1])
+        self.entries[key] = (signature, value)
+        self.size += size
+
+    def clear(self):
+        self.entries.clear()
+        self.size = 0
+
+
+_FONT_CACHE = _AssetCache(8 * 1024 * 1024)
+_DATA_URI_CACHE = _AssetCache(16 * 1024 * 1024)
 _TEXT_CACHE: Dict[str, str] = {}
+
+
+def clear_asset_caches() -> None:
+    _FONT_CACHE.clear()
+    _DATA_URI_CACHE.clear()
+    _TEXT_CACHE.clear()
 
 
 def deep_merge(base: dict, overlay: dict) -> dict:
@@ -222,10 +261,10 @@ def load_file_data_uri(path: str) -> str:
         st = os.stat(path)
     except OSError:
         return ""
-    cache_key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
-    cached = _DATA_URI_CACHE.get(cache_key)
+    cache_key = os.path.abspath(path)
+    signature = (st.st_mtime_ns, st.st_size)
+    cached = _DATA_URI_CACHE.get(cache_key, signature)
     if cached is not None:
-        _DATA_URI_CACHE.move_to_end(cache_key)
         return cached
     ext = os.path.splitext(path)[1].lower()
     mime = {
@@ -242,10 +281,7 @@ def load_file_data_uri(path: str) -> str:
         with open(path, "rb") as handle:
             encoded = base64.b64encode(handle.read()).decode("ascii")
         uri = f"data:{mime};base64,{encoded}"
-        _DATA_URI_CACHE[cache_key] = uri
-        _DATA_URI_CACHE.move_to_end(cache_key)
-        while len(_DATA_URI_CACHE) > _DATA_URI_CACHE_MAX:
-            _DATA_URI_CACHE.popitem(last=False)
+        _DATA_URI_CACHE.put(cache_key, signature, uri)
         return uri
     except OSError:
         return ""
@@ -315,9 +351,11 @@ def font_face_css_for_path(family_name: str, path: str, *, inline_data_uri: bool
     safe_family = str(family_name).replace("\\", "").replace("'", "\\'").replace("\n", " ").strip()
     if not safe_family:
         return ""
-    key = ("path", safe_family, os.path.abspath(path), st.st_mtime_ns, st.st_size, bool(inline_data_uri))
-    if key in _FONT_CACHE:
-        return _FONT_CACHE[key]
+    key = (safe_family, os.path.abspath(path), bool(inline_data_uri))
+    signature = (st.st_mtime_ns, st.st_size)
+    cached = _FONT_CACHE.get(key, signature)
+    if cached is not None:
+        return cached
     ext = os.path.splitext(path)[1].lower()
     fmt, mime = {
         ".woff2": ("woff2", "font/woff2"),
@@ -333,7 +371,7 @@ def font_face_css_for_path(family_name: str, path: str, *, inline_data_uri: bool
                 f"@font-face {{ font-family: '{safe_family}'; "
                 f"src: url('{url}') format('{fmt}'); font-display: swap; }}"
             )
-            _FONT_CACHE[key] = rule
+            _FONT_CACHE.put(key, signature, rule)
             return rule
         except Exception:
             pass
@@ -344,7 +382,7 @@ def font_face_css_for_path(family_name: str, path: str, *, inline_data_uri: bool
             f"@font-face {{ font-family: '{safe_family}'; "
             f"src: url(data:{mime};charset=utf-8;base64,{encoded}) format('{fmt}'); font-display: swap; }}"
         )
-        _FONT_CACHE[key] = rule
+        _FONT_CACHE.put(key, signature, rule)
         return rule
     except OSError:
         return ""

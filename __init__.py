@@ -1442,6 +1442,7 @@ def _storage_mirror_on_close():
     for mod_suffix, fn_name in (
         ("study_tools.pomodoro", "cleanup_on_profile_close"),
         ("bento_widgets.berry", "stop_polling"),
+        ("bento_widgets.common", "clear_asset_caches"),
         ("settings_web.render", "clear_transient_caches"),
         ("api.widget_settings", "clear_image_uri_cache"),
     ):

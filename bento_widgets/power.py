@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
-import threading
 import time
 from typing import Any, Dict, Optional, Tuple
+
+from aqt import mw
 
 from . import common
 
 WIDGET_ID = "power"
 ICONS_DIR = os.path.join(common.ASSETS_DIR, "power_icons")
 _BATTERY_CACHE_TTL = 30.0
-_BATTERY_LOCK = threading.Lock()
 _BATTERY_REFRESHING = False
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -223,41 +224,50 @@ def _format_battery_info(raw: Optional[Tuple[int, bool, Optional[int]]]) -> Opti
 
 
 def _refresh_battery_async() -> None:
+    # Only the OS probe runs on a worker. Cache and webview access stay on Qt.
     global _BATTERY_REFRESHING
-    with _BATTERY_LOCK:
-        if _BATTERY_REFRESHING:
-            return
-        _BATTERY_REFRESHING = True
+    if _BATTERY_REFRESHING or not getattr(mw, "taskman", None):
+        return
+    _BATTERY_REFRESHING = True
 
-    def _worker() -> None:
+    def on_done(future):
         global _BATTERY_REFRESHING
+        _BATTERY_REFRESHING = False
         try:
-            info = _format_battery_info(_read_raw_battery())
-            with _BATTERY_LOCK:
-                _BATTERY_CACHE.update({"time": time.monotonic(), "info": info, "valid": True})
-        finally:
-            with _BATTERY_LOCK:
-                _BATTERY_REFRESHING = False
+            info = _format_battery_info(future.result())
+        except Exception as exc:
+            print(f"Onigiri [Power]: battery read failed: {exc}")
+            info = None
+        previous = _BATTERY_CACHE["info"]
+        valid = _BATTERY_CACHE["valid"]
+        _BATTERY_CACHE.update(time=time.monotonic(), info=info, valid=True)
+        if valid and previous == info:
+            return
+        if getattr(mw, "state", "") != "deckBrowser":
+            return
+        web = getattr(getattr(mw, "deckBrowser", None), "web", None)
+        if web is None:
+            return
+        html = _battery_html(get_config(), info) if info else ""
+        web.eval(
+            "(() => {const tile=document.querySelector('[data-bento-widget=power]');"
+            "if(!tile)return;"
+            f"const html={json.dumps(html)};"
+            "if(html)tile.innerHTML=html;else tile.remove();})();"
+        )
 
-    threading.Thread(target=_worker, name="OnigiriPowerPoll", daemon=True).start()
+    try:
+        mw.taskman.run_in_background(_read_raw_battery, on_done, uses_collection=False)
+    except Exception as exc:
+        _BATTERY_REFRESHING = False
+        print(f"Onigiri [Power]: could not schedule battery read: {exc}")
 
 
 def get_battery_info(max_age: float = _BATTERY_CACHE_TTL) -> Optional[dict]:
-    now = time.monotonic()
-    with _BATTERY_LOCK:
-        valid = bool(_BATTERY_CACHE["valid"])
-        age = now - float(_BATTERY_CACHE["time"])
-        cached = _BATTERY_CACHE["info"]
-    if valid:
-        if age >= max_age:
-            # Stale-while-revalidate: never block the Qt UI thread on pmset/subprocess.
-            _refresh_battery_async()
-        return dict(cached) if cached is not None else None
-
-    info = _format_battery_info(_read_raw_battery())
-    with _BATTERY_LOCK:
-        _BATTERY_CACHE.update({"time": now, "info": info, "valid": True})
-    return dict(info) if info is not None else None
+    if not _BATTERY_CACHE["valid"] or time.monotonic() - _BATTERY_CACHE["time"] >= max_age:
+        _refresh_battery_async()
+    cached = _BATTERY_CACHE["info"]
+    return dict(cached) if cached is not None else None
 
 
 def _preview_battery_info(charging: bool = False) -> dict:
@@ -580,13 +590,17 @@ def generate_html(config: dict, battery_info: dict, is_dark: bool, for_grid: boo
     """
 
 
-def render_widget_html(row_span: int = 2, col_span: int = 1, conf: dict | None = None) -> str:
-    cfg = get_config(conf)
-    info = get_battery_info()
-    if not info:
-        return ""
+def _battery_html(cfg: dict, info: dict) -> str:
     is_dark = _resolve_dark(cfg, common.is_dark_mode())
     return generate_html(cfg, info, is_dark, for_grid=True)
+
+
+def render_widget_html(row_span: int = 2, col_span: int = 1, conf: dict | None = None) -> str:
+    info = get_battery_info()
+    if info is not None:
+        return _battery_html(get_config(conf), info)
+    # Keep a mount point for a cold read. Devices without a battery keep no tile.
+    return '<span hidden aria-busy="true"></span>' if _BATTERY_REFRESHING else ""
 
 
 def render_preview(config: dict, variant: str = "battery", theme: str = "light") -> dict:

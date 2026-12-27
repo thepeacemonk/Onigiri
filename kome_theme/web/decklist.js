@@ -567,6 +567,15 @@
     }
   }
 
+  function updateProgress(percentages) {
+    document.querySelectorAll('.ad-list--home .ad-list-row').forEach(function (row) {
+      var did = row.getAttribute('data-did');
+      if (!Object.prototype.hasOwnProperty.call(percentages, did)) return;
+      var cell = row.querySelector('.ad-list-progress');
+      if (cell) cell.outerHTML = progressHTML(percentages[did]);
+    });
+  }
+
   window.__adDeckList = {
     CHEV_SVG: CHEV_SVG,
     GEAR_HTML: GEAR_HTML,
@@ -582,5 +591,6 @@
     paintChev: paintChev,
     annotateParents: annotateParents,
     render: render,
+    updateProgress: updateProgress,
   };
 })();

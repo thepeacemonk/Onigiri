@@ -153,6 +153,8 @@ def clear_transient_caches():
     _FILE_DATA_URI_CACHE_BYTES = 0
     _TEXT_ASSET_CACHE.clear()
     _STRIPPED_CSS_CACHE.clear()
+    from ..bento_widgets import common
+    common.clear_asset_caches()
 
 
 def _versioned_web_uri(filename):

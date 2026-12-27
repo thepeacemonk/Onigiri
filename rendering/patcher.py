@@ -107,8 +107,8 @@ def clear_render_caches() -> None:
     _CACHED_TEXT_FILES.clear()
     _synapsepro_split_hook_cache.clear()
     _synapsepro_render_pass_cache.clear()
-    _profile_stats_cache["key"] = None
-    _profile_stats_cache["value"] = None
+    _profile_stats_cache["html"] = ""
+    _profile_stats_cache["timestamp"] = 0
     try:
         onigiri_renderer._PROFILE_ICON_URL_CACHE.clear()
         onigiri_renderer._STATS_WIDGET_ICON_CACHE.clear()
