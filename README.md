@@ -127,11 +127,11 @@ Onigiri takes ongoing time and care to maintain. If it has made your study routi
 </p>
 
 <p align="center">
-  <img src=".github/slide_7.svg" alt="Slide 7" width="100%">
+  <img src=".github/slide_extra.svg" alt="Extra slide" width="100%">
 </p>
 
 <p align="center">
-  <img src=".github/slide_extra.svg" alt="Extra slide" width="100%">
+  <img src=".github/slide_7.svg" alt="Slide 7" width="100%">
 </p>
 
 <a href="https://github.com/thepeacemonk/Onigiri/issues">
